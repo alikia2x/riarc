@@ -179,24 +179,6 @@ struct ArcKeycapHintPill: View {
 	}
 }
 
-struct ArcPressableButtonStyle: ButtonStyle {
-	var pressedScale: CGFloat = 0.96
-	var pressedOpacity: Double = 0.88
-
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-	func makeBody(configuration: Configuration) -> some View {
-		let shouldAnimate = !reduceMotion && !ArcMotion.shouldReduceMotion
-		configuration.label
-			.scaleEffect(configuration.isPressed && shouldAnimate ? pressedScale : 1.0)
-			.opacity(configuration.isPressed ? pressedOpacity : 1.0)
-			.animation(
-				shouldAnimate ? .easeOut(duration: 0.10) : nil,
-				value: configuration.isPressed
-			)
-	}
-}
-
 struct ArcModalButton: View {
 	let title: String
 	let role: ArcModalButtonRole
@@ -291,7 +273,7 @@ struct ArcModalButton: View {
 			)
 			.contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 		}
-		.buttonStyle(ArcPressableButtonStyle())
+		.buttonStyle(.plain)
 		.disabled(!isEnabled)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
@@ -1182,11 +1164,11 @@ struct EditPinnedURLModalView: View {
 
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Edit Pinned URL")
-					.font(.system(size: 17, weight: .bold))
+					.font(.system(size: 16, weight: .bold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
 				Text("This is what opens first when you click this tab or its favicon.")
-					.font(.system(size: 13.5, weight: .regular))
+					.font(.system(size: 13, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.lineSpacing(3)
 					.fixedSize(horizontal: false, vertical: true)
@@ -1230,7 +1212,7 @@ struct EditPinnedURLModalView: View {
 					.foregroundColor(Color.red.opacity(0.92))
 			}
 
-			HStack(spacing: 10) {
+			HStack(spacing: 8) {
 				Spacer(minLength: 0)
 
 				ArcModalButton(
@@ -1431,7 +1413,7 @@ struct QuitConfirmationModalView: View {
 							? "1 active download will be cancelled."
 							: "\(activeDownloadCount) active downloads will be cancelled."
 					)
-					.font(.system(size: 12.5))
+					.font(.system(size: 13))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.fixedSize(horizontal: false, vertical: true)
 				}
@@ -1545,7 +1527,7 @@ struct DeleteSpaceModalView: View {
 
 			VStack(alignment: .leading, spacing: 9) {
 				Text("Delete your \u{201C}\(spaceName)\u{201D} Space?")
-					.font(.system(size: 16.5, weight: .semibold))
+					.font(.system(size: 16, weight: .bold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
 				Text("This will archive all the tabs and folders inside it.")
@@ -1555,7 +1537,7 @@ struct DeleteSpaceModalView: View {
 					.fixedSize(horizontal: false, vertical: true)
 			}
 
-			HStack(spacing: 10) {
+			HStack(spacing: 8) {
 				Spacer(minLength: 0)
 
 				ArcModalButton(

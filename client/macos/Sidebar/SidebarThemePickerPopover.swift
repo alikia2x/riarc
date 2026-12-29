@@ -36,11 +36,11 @@ struct SidebarThemePickerPopover: View {
 	}
 
 	static let wheelRadiusRatio: Double = 0.45
-	static let panelWidth: CGFloat = 316
+	static let panelWidth: CGFloat = 286
 	static let panelCornerRadius: CGFloat = 16
-	private static let padWidth: CGFloat = 294
-	private static let padHeight: CGFloat = 296
-	private static let padCornerRadius: CGFloat = 12
+	private static let padWidth: CGFloat = 270
+	private static let padHeight: CGFloat = 264
+	private static let padCornerRadius: CGFloat = 11
 	private static let primaryHandleDiameter: CGFloat = 36
 	private static let secondaryHandleDiameter: CGFloat = 22
 	private static let presetSettleSpring = Animation.spring(response: 0.27, dampingFraction: 0.65)
@@ -86,8 +86,8 @@ struct SidebarThemePickerPopover: View {
 		VStack(spacing: 0) {
 			colorPad
 				.frame(width: Self.padWidth, height: Self.padHeight)
-				.padding(.top, 11)
-				.padding(.horizontal, 11)
+				.padding(.top, 8)
+				.padding(.horizontal, 8)
 
 			ThemePresetStrip(
 				page: $presetPage,
@@ -99,10 +99,10 @@ struct SidebarThemePickerPopover: View {
 					applyDefaultTheme()
 				}
 			)
-			.padding(.horizontal, 12)
-			.padding(.top, 16)
+			.padding(.horizontal, 10)
+			.padding(.top, 12)
 
-			HStack(spacing: 14) {
+			HStack(spacing: 12) {
 				WavyIntensitySlider(
 					value: Binding(
 						get: { theme.intensityFactor },
@@ -114,7 +114,7 @@ struct SidebarThemePickerPopover: View {
 					),
 					isDark: panelIsDark
 				)
-				.frame(height: 48)
+				.frame(height: 44)
 
 				RotaryGrainDial(
 					value: Binding(
@@ -127,11 +127,11 @@ struct SidebarThemePickerPopover: View {
 					),
 					isDark: panelIsDark
 				)
-				.frame(width: 62, height: 62)
+				.frame(width: 56, height: 56)
 			}
-			.padding(.horizontal, 16)
-			.padding(.top, 14)
-			.padding(.bottom, 16)
+			.padding(.horizontal, 14)
+			.padding(.top, 10)
+			.padding(.bottom, 12)
 		}
 		.frame(width: Self.panelWidth)
 		.background(
@@ -285,16 +285,6 @@ struct SidebarThemePickerPopover: View {
 						.allowsHitTesting(!handleCoversBottomBar && !isDraggingPad)
 				}
 				.zIndex(1)
-
-				if !hasColor {
-					Text("Tap to pick a color for this space")
-						.font(.system(size: 12, weight: .medium))
-						.foregroundColor(foregroundInk.opacity(panelIsDark ? 0.48 : 0.42))
-						.multilineTextAlignment(.center)
-						.padding(.horizontal, 28)
-						.allowsHitTesting(false)
-						.zIndex(1)
-				}
 
 				if hasColor {
 					ForEach(Array(zip(rig.stops, stopIDs).enumerated()), id: \.element.1) { index, pair in
@@ -1899,8 +1889,8 @@ private struct ThemePresetStrip: View {
 
 	@State private var hoveredChevronDelta: Int?
 
-	private static let dotSize: CGFloat = 22
-	private static let dotGap: CGFloat = 5.5
+	private static let dotSize: CGFloat = 20
+	private static let dotGap: CGFloat = 4.5
 	private static let chevronWidth: CGFloat = 22
 	private static let pageSlideSpring = Animation.spring(response: 0.30, dampingFraction: 0.92)
 
@@ -2162,7 +2152,6 @@ struct RotaryGrainDial: View {
 
 	@State private var isHovering = false
 	@State private var isDragging = false
-	@State private var activeTexture: BrowserAppearance.NoiseTexture = BrowserAppearance.activeNoiseTexture
 
 	static let maxNoise: Double = 0.15
 	static let dotCount: Int = 18
@@ -2248,7 +2237,7 @@ struct RotaryGrainDial: View {
 									: Color.black.opacity(0.06 + 0.16 * normalized)
 							)
 
-						Image(nsImage: BrowserAppearance.noiseTileImage(for: activeTexture))
+						Image(nsImage: BrowserAppearance.noiseTileImage)
 							.resizable(resizingMode: .tile)
 							.opacity(discOpacity)
 							.clipShape(Circle())
@@ -2261,12 +2250,7 @@ struct RotaryGrainDial: View {
 						)
 				}
 				.frame(width: discDiameter, height: discDiameter)
-				.contentShape(Circle())
-				.onTapGesture {
-					activeTexture = BrowserAppearance.cycleNoiseTexture()
-				}
-				.help("Texture: \(activeTexture.title) (Click to cycle)")
-				.zIndex(2)
+				.allowsHitTesting(false)
 
 				Capsule(style: .continuous)
 					.fill(Color.white)
@@ -2274,7 +2258,6 @@ struct RotaryGrainDial: View {
 					.rotationEffect(.radians(Double(angle + .pi / 2)))
 					.shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 1)
 					.position(x: knobX, y: knobY)
-					.zIndex(1)
 			}
 			.overlay(
 				RotaryDialScrollWheelOverlay { delta in
@@ -2291,17 +2274,13 @@ struct RotaryGrainDial: View {
 			.gesture(
 				DragGesture(minimumDistance: 0)
 					.onChanged { drag in
-						let dx = drag.location.x - center.x
-						let dy = drag.location.y - center.y
-						let dist = hypot(dx, dy)
-						if !isDragging && dist < discDiameter * 0.48 {
-							return
-						}
 						let wasDragging = isDragging
 						if !isDragging {
 							isDragging = true
 							syncCursor()
 						}
+						let dx = drag.location.x - center.x
+						let dy = drag.location.y - center.y
 						var theta = atan2(dy, dx) + .pi / 2
 						if theta < 0 { theta += 2 * .pi }
 						let angleFraction = min(1.0, max(0.0, Double(theta / (2 * .pi))))
@@ -2315,12 +2294,6 @@ struct RotaryGrainDial: View {
 						syncCursor()
 					}
 			)
-			.onAppear {
-				activeTexture = BrowserAppearance.activeNoiseTexture
-			}
-			.onReceive(NotificationCenter.default.publisher(for: BrowserAppearance.noiseTextureDidChangeNotification)) { _ in
-				activeTexture = BrowserAppearance.activeNoiseTexture
-			}
 			.onDisappear {
 				if isHovering || isDragging {
 					isHovering = false
@@ -2335,7 +2308,7 @@ struct RotaryGrainDial: View {
 			}
 		}
 		.accessibilityLabel(Text("Theme Grain"))
-		.accessibilityValue(Text("\(activeTexture.title), \(Int((min(1, max(0, value / Self.maxNoise)) * 100).rounded()))%"))
+		.accessibilityValue(Text("\(Int((min(1, max(0, value / Self.maxNoise)) * 100).rounded()))%"))
 	}
 
 	private func syncCursor() {

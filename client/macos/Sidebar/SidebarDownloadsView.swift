@@ -479,7 +479,7 @@ private struct QuickStackRowView: View {
 									.foregroundColor(Color(nsColor: colors.toolbarIcon))
 									.frame(width: 20, height: 20)
 							}
-							.buttonStyle(ArcPressableButtonStyle())
+							.buttonStyle(.plain)
 							.help(record.isPaused ? "Resume Download" : "Pause Download")
 							.accessibilityLabel(Text(record.isPaused ? "Resume \(record.fileName)" : "Pause \(record.fileName)"))
 
@@ -489,7 +489,7 @@ private struct QuickStackRowView: View {
 									.foregroundColor(Color(nsColor: colors.closeIcon))
 									.frame(width: 20, height: 20)
 							}
-							.buttonStyle(ArcPressableButtonStyle())
+							.buttonStyle(.plain)
 							.help("Cancel Download")
 							.accessibilityLabel(Text("Cancel \(record.fileName)"))
 						} else {
@@ -500,7 +500,7 @@ private struct QuickStackRowView: View {
 										.foregroundColor(Color(nsColor: colors.toolbarIcon))
 										.frame(width: 20, height: 20)
 								}
-								.buttonStyle(ArcPressableButtonStyle())
+								.buttonStyle(.plain)
 								.help("Reveal in Finder")
 								.accessibilityLabel(Text("Reveal \(item.fileName) in Finder"))
 							}
@@ -511,7 +511,7 @@ private struct QuickStackRowView: View {
 									.foregroundColor(Color(nsColor: colors.closeIcon))
 									.frame(width: 20, height: 20)
 							}
-							.buttonStyle(ArcPressableButtonStyle())
+							.buttonStyle(.plain)
 							.help("Dismiss")
 							.accessibilityLabel(Text("Dismiss \(item.fileName)"))
 						}
@@ -698,7 +698,7 @@ struct SidebarFullDownloadsView: View {
 							Button("Reset Filters") {
 								selectedKinds.removeAll()
 							}
-							.buttonStyle(ArcPressableButtonStyle())
+							.buttonStyle(.plain)
 							.font(.system(size: 11.5, weight: .medium))
 							.foregroundColor(secondaryInk)
 						}
@@ -708,7 +708,7 @@ struct SidebarFullDownloadsView: View {
 								model.clearCompletedDownloads()
 								isFiltering = false
 							}
-							.buttonStyle(ArcPressableButtonStyle())
+							.buttonStyle(.plain)
 							.font(.system(size: 11.5, weight: .medium))
 							.foregroundColor(secondaryInk)
 						}
@@ -716,7 +716,7 @@ struct SidebarFullDownloadsView: View {
 				}
 			}
 			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
-			.padding(.top, HistoryLayoutMetrics.headerTopInset)
+			.padding(.top, embedded ? HistoryLayoutMetrics.embeddedHeaderTopInset : HistoryLayoutMetrics.headerTopInset)
 			.padding(.bottom, HistoryLayoutMetrics.headerBottomInset)
 
 			if dateSections.isEmpty {
@@ -847,22 +847,22 @@ private struct FullDownloadRowView: View {
 				QuickLookThumbnailView(
 					filePath: record.targetPath,
 					fallbackIcon: fallbackIcon,
-					size: CGSize(width: 32, height: 32),
-					cornerRadius: 6,
+					size: CGSize(width: 30, height: 30),
+					cornerRadius: 5,
 					fillAspect: false
 				)
-				.frame(width: 32, height: 32)
+				.frame(width: 30, height: 30)
 				.opacity(isMissingCompletedFile ? 0.52 : 1.0)
 
 				VStack(alignment: .leading, spacing: HistoryLayoutMetrics.rowTitleSubtitleSpacing) {
 					Text(record.fileName)
-						.font(.system(size: embedded ? HistoryLayoutMetrics.rowTitleFontSize : 12.5, weight: .regular))
+						.font(.system(size: HistoryLayoutMetrics.rowTitleFontSize, weight: .medium))
 						.foregroundColor(isMissingCompletedFile ? secondaryInk : primaryInk)
 						.lineLimit(1)
 						.truncationMode(.tail)
 
 					Text(DownloadFormatting.librarySubtitle(for: record, fileExists: !isMissingCompletedFile))
-						.font(.system(size: embedded ? HistoryLayoutMetrics.rowSubtitleFontSize : 11))
+						.font(.system(size: HistoryLayoutMetrics.rowSubtitleFontSize))
 						.foregroundColor(isMissingCompletedFile ? secondaryInk.opacity(0.75) : secondaryInk)
 						.lineLimit(1)
 						.truncationMode(.tail)
@@ -876,7 +876,7 @@ private struct FullDownloadRowView: View {
 				}
 
 				if record.state == .inProgress || hovered {
-					HStack(spacing: 2) {
+					HStack(spacing: 4) {
 						if record.state == .inProgress {
 							Button {
 								if record.isPaused {
@@ -886,22 +886,22 @@ private struct FullDownloadRowView: View {
 								}
 							} label: {
 								Image(systemName: record.isPaused ? "play.circle" : "pause.circle")
-									.font(.system(size: 14))
+									.font(.system(size: 13))
 									.foregroundColor(primaryInk)
-									.frame(width: 28, height: 28)
+									.frame(width: 22, height: 22)
 							}
-							.buttonStyle(ArcPressableButtonStyle())
+							.buttonStyle(.plain)
 							.focusable(false)
 							.help(record.isPaused ? "Resume Download" : "Pause Download")
 							.accessibilityLabel(Text(record.isPaused ? "Resume \(record.fileName)" : "Pause \(record.fileName)"))
 
 							Button(action: onCancel) {
 								Image(systemName: "xmark.circle")
-									.font(.system(size: 14))
+									.font(.system(size: 13))
 									.foregroundColor(secondaryInk)
-									.frame(width: 28, height: 28)
+									.frame(width: 22, height: 22)
 							}
-							.buttonStyle(ArcPressableButtonStyle())
+							.buttonStyle(.plain)
 							.focusable(false)
 							.help("Cancel Download")
 							.accessibilityLabel(Text("Cancel \(record.fileName)"))
@@ -909,22 +909,22 @@ private struct FullDownloadRowView: View {
 							if canRetry {
 								Button(action: onRetry) {
 									Image(systemName: "arrow.clockwise")
-										.font(.system(size: 13, weight: .medium))
+										.font(.system(size: 12.5, weight: .medium))
 										.foregroundColor(primaryInk)
-										.frame(width: 28, height: 28)
+										.frame(width: 22, height: 22)
 								}
-								.buttonStyle(ArcPressableButtonStyle())
+								.buttonStyle(.plain)
 								.focusable(false)
 								.help("Retry Download")
 								.accessibilityLabel(Text("Retry \(record.fileName)"))
 							} else if fileExists {
 								Button(action: onReveal) {
 									Image(systemName: "folder")
-										.font(.system(size: 13.5))
+										.font(.system(size: 12.5))
 										.foregroundColor(secondaryInk)
-										.frame(width: 28, height: 28)
+										.frame(width: 22, height: 22)
 								}
-								.buttonStyle(ArcPressableButtonStyle())
+								.buttonStyle(.plain)
 								.focusable(false)
 								.help("Reveal in Finder")
 								.accessibilityLabel(Text("Reveal \(record.fileName) in Finder"))
@@ -932,11 +932,11 @@ private struct FullDownloadRowView: View {
 
 							Button(action: onRemove) {
 								Image(systemName: "trash")
-									.font(.system(size: 13.5))
+									.font(.system(size: 12.5))
 									.foregroundColor(secondaryInk)
-									.frame(width: 28, height: 28)
+									.frame(width: 22, height: 22)
 							}
-							.buttonStyle(ArcPressableButtonStyle())
+							.buttonStyle(.plain)
 							.focusable(false)
 							.help("Remove Download")
 							.accessibilityLabel(Text("Remove \(record.fileName)"))
@@ -950,7 +950,7 @@ private struct FullDownloadRowView: View {
 			}
 		}
 		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
-		.frame(minHeight: embedded ? HistoryLayoutMetrics.rowHeight : 46)
+		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 		.background(
 			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)

@@ -586,9 +586,9 @@ private struct ProfilesSettingsPane: View {
 				.lineSpacing(2)
 				.fixedSize(horizontal: false, vertical: true)
 
-			HStack(alignment: .top, spacing: 18) {
+			HStack(alignment: .top, spacing: 16) {
 				profileMasterList
-					.frame(width: 228)
+					.frame(width: 214)
 
 				if let profile = viewModel.selectedProfile {
 					profileDetailColumn(for: profile)
@@ -607,12 +607,12 @@ private struct ProfilesSettingsPane: View {
 		VStack(spacing: 0) {
 			HStack {
 				Text("Your Profiles")
-					.font(.system(size: 12.5, weight: .semibold))
+					.font(.system(size: 11.5, weight: .semibold))
 					.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 				Spacer()
 			}
-			.padding(.horizontal, 14)
-			.padding(.vertical, 10)
+			.padding(.horizontal, 12)
+			.padding(.vertical, 9)
 
 			SettingsRowDivider(isDark: isDark)
 
@@ -660,13 +660,13 @@ private struct ProfilesSettingsPane: View {
 										.font(.system(size: 11))
 										.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 								}
-								.padding(.horizontal, 12)
-								.padding(.vertical, 9)
+								.padding(.horizontal, 10)
+								.padding(.vertical, 7)
 								.background(
-									RoundedRectangle(cornerRadius: 8, style: .continuous)
+									RoundedRectangle(cornerRadius: 7, style: .continuous)
 										.fill(isSelected ? Color.accentColor.opacity(isDark ? 0.24 : 0.14) : Color.clear)
 								)
-								.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+								.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 							}
 							.buttonStyle(.plain)
 						}
@@ -734,11 +734,11 @@ private struct ProfilesSettingsPane: View {
 			.padding(.vertical, 5)
 		}
 		.background(
-			RoundedRectangle(cornerRadius: 12, style: .continuous)
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
 				.fill(SettingsSurfacePalette.cardBackground(isDark: isDark))
 		)
 		.overlay(
-			RoundedRectangle(cornerRadius: 12, style: .continuous)
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
 				.strokeBorder(SettingsSurfacePalette.cardBorder(isDark: isDark), lineWidth: 0.75)
 		)
 	}
@@ -853,10 +853,10 @@ private struct ProfilesSettingsPane: View {
 				}
 
 				Text("Your Data and Settings")
-					.font(.system(size: 12.5, weight: .semibold))
+					.font(.system(size: 11.5, weight: .semibold))
 					.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 					.padding(.leading, 4)
-					.padding(.top, 4)
+					.padding(.top, 2)
 
 				SettingsCard(isDark: isDark) {
 					ForEach(Array(ChromiumSettingsDestination.profileDataLinks.enumerated()), id: \.element.id) { index, destination in
@@ -1445,19 +1445,19 @@ private struct ShortcutsSettingsPane: View {
 						.buttonStyle(.plain)
 					}
 				}
-				.padding(.horizontal, 14)
-				.padding(.vertical, 11)
+				.padding(.horizontal, 12)
+				.padding(.vertical, 9)
 
 				SettingsRowDivider(isDark: isDark)
 
 				HStack {
 					Text(viewModel.shortcutSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Default Shortcuts" : "Matching Shortcuts")
-						.font(.system(size: 11.5, weight: .semibold))
+						.font(.system(size: 11, weight: .semibold))
 						.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 					Spacer()
 				}
-				.padding(.horizontal, 14)
-				.padding(.vertical, 8)
+				.padding(.horizontal, 12)
+				.padding(.vertical, 7)
 
 				SettingsRowDivider(isDark: isDark)
 
@@ -1705,7 +1705,7 @@ private struct ShortcutsSettingsPane: View {
 private struct ArcDecorativeKeycap: View {
 	let symbol: String
 	let isSmiley: Bool
-	var size: CGFloat = 54
+	var size: CGFloat = 48
 	var isMuted: Bool = false
 
 	private var capWidth: CGFloat {
@@ -1848,8 +1848,8 @@ private struct ShortcutRowView: View {
 			}
 			.buttonStyle(.plain)
 		}
-		.padding(.horizontal, 14)
-		.padding(.vertical, 10)
+		.padding(.horizontal, 12)
+		.padding(.vertical, 8)
 		.background(isSelected ? Color.accentColor.opacity(isDark ? 0.20 : 0.11) : Color.clear)
 		.contentShape(Rectangle())
 		.onTapGesture {
@@ -2059,11 +2059,11 @@ private struct SettingsCard<Content: View>: View {
 			content
 		}
 		.background(
-			RoundedRectangle(cornerRadius: 12, style: .continuous)
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
 				.fill(SettingsSurfacePalette.cardBackground(isDark: isDark))
 		)
 		.overlay(
-			RoundedRectangle(cornerRadius: 12, style: .continuous)
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
 				.strokeBorder(SettingsSurfacePalette.cardBorder(isDark: isDark), lineWidth: 0.75)
 		)
 	}
@@ -2104,8 +2104,8 @@ private struct SettingsToggleRow: View {
 				.toggleStyle(.switch)
 				.controlSize(.small)
 		}
-		.padding(.horizontal, 16)
-		.padding(.vertical, 12)
+		.padding(.horizontal, 14)
+		.padding(.vertical, 10)
 	}
 }
 
@@ -2118,7 +2118,7 @@ private struct SettingsIconToggleRow: View {
 	let isDark: Bool
 
 	var body: some View {
-		HStack(spacing: 12) {
+		HStack(spacing: 11) {
 			SettingsColorIconBadge(symbolName: symbolName, color: badgeColor)
 
 			VStack(alignment: .leading, spacing: 2) {
@@ -2140,8 +2140,8 @@ private struct SettingsIconToggleRow: View {
 				.toggleStyle(.switch)
 				.controlSize(.small)
 		}
-		.padding(.horizontal, 16)
-		.padding(.vertical, 12)
+		.padding(.horizontal, 14)
+		.padding(.vertical, 10)
 	}
 }
 
@@ -2156,7 +2156,7 @@ private struct SettingsLinkRow: View {
 	var body: some View {
 		let rgb = destination.badgeColor
 		Button(action: action) {
-			HStack(spacing: 12) {
+			HStack(spacing: 11) {
 				SettingsColorIconBadge(
 					symbolName: destination.symbolName,
 					color: Color(red: rgb.r, green: rgb.g, blue: rgb.b)
@@ -2176,8 +2176,8 @@ private struct SettingsLinkRow: View {
 							.opacity(disabled ? 0.30 : 0.65)
 					)
 			}
-			.padding(.horizontal, 16)
-			.padding(.vertical, 11)
+			.padding(.horizontal, 14)
+			.padding(.vertical, 9)
 			.background((hovered && !disabled) ? Color.white.opacity(isDark ? 0.05 : 0.45) : Color.clear)
 			.contentShape(Rectangle())
 		}
@@ -2193,11 +2193,11 @@ private struct SettingsColorIconBadge: View {
 
 	var body: some View {
 		ZStack {
-			RoundedRectangle(cornerRadius: 7, style: .continuous)
+			RoundedRectangle(cornerRadius: 6, style: .continuous)
 				.fill(color)
-				.frame(width: 26, height: 26)
+				.frame(width: 22, height: 22)
 			Image(systemName: symbolName)
-				.font(.system(size: 13, weight: .semibold))
+				.font(.system(size: 11, weight: .semibold))
 				.foregroundColor(.white)
 		}
 		.accessibilityHidden(true)

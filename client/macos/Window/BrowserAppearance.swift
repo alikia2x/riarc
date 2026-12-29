@@ -41,7 +41,7 @@ struct BrowserColors {
 	}
 	var commandBorder: NSColor { gray(dark: 0.32, light: 0.73, alpha: 0.9) }
 	var commandText: NSColor { gray(dark: 0.94, light: 0.10) }
-	var hover: NSColor { overlay(dark: 0.15, light: 0.10) }
+	var hover: NSColor { overlay(dark: 0.09, light: 0.055) }
 	var selected: NSColor { overlay(dark: 0.17, light: 0.10) }
 	var selectedHover: NSColor { overlay(dark: 0.21, light: 0.13) }
 	var location: NSColor { overlay(dark: 0.10, light: 0.065) }
@@ -55,7 +55,7 @@ struct BrowserColors {
 	var stageBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.08) }
 	var windowBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.11) : NSColor(white: 0.0, alpha: 0.07) }
 	var stageShadowOpacity: Float { isDark ? 0.28 : 0.10 }
-	var activeTabFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.20) : NSColor(white: 1.0, alpha: 0.86) }
+	var activeTabFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.18) : NSColor(white: 1.0, alpha: 0.95) }
 	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 1.0, alpha: 0.99) }
 	var activeTabText: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.96) : NSColor(white: 0.0, alpha: 0.90) }
 	var activeTabSecondaryText: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.72) : NSColor(white: 0.0, alpha: 0.55) }
@@ -813,13 +813,11 @@ enum BrowserAppearance {
 			let r = min(1.0, baseR * (1.0 - mixWhite) + mixWhite)
 			let g = min(1.0, baseG * (1.0 - mixWhite) + mixWhite)
 			let b = min(1.0, baseB * (1.0 - mixWhite) + mixWhite)
-			let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-			let mono = min(1.0, max(0.32, luma * 0.55 + 0.26))
 			return TrafficLightRestingStyle(
 				usesLightInk: true,
-				nativeButtonAlpha: 0.0,
-				coreFillColor: NSColor(srgbRed: mono, green: mono, blue: mono, alpha: 0.92),
-				coreStrokeColor: NSColor.white.withAlphaComponent(0.08)
+				nativeButtonAlpha: 0.44,
+				coreFillColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 0.90),
+				coreStrokeColor: NSColor.white.withAlphaComponent(0.06)
 			)
 		}
 
@@ -827,13 +825,11 @@ enum BrowserAppearance {
 		let r = max(0.0, baseR * (1.0 - mixBlack))
 		let g = max(0.0, baseG * (1.0 - mixBlack))
 		let b = max(0.0, baseB * (1.0 - mixBlack))
-		let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-		let mono = min(0.76, max(0.54, luma * 0.72 + 0.06))
 		return TrafficLightRestingStyle(
 			usesLightInk: false,
-			nativeButtonAlpha: 0.0,
-			coreFillColor: NSColor(srgbRed: mono, green: mono, blue: mono, alpha: 0.90),
-			coreStrokeColor: NSColor.black.withAlphaComponent(0.06)
+			nativeButtonAlpha: 0.26,
+			coreFillColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 0.92),
+			coreStrokeColor: NSColor.black.withAlphaComponent(0.04)
 		)
 	}
 
@@ -952,69 +948,7 @@ enum BrowserAppearance {
 		CATransaction.commit()
 	}
 
-	enum NoiseTexture: String, CaseIterable, Sendable {
-		case grain
-		case sand
-		case denim
-		case tweed
-
-		var title: String {
-			switch self {
-			case .grain: return "Grain"
-			case .sand: return "Sand"
-			case .denim: return "Denim"
-			case .tweed: return "Tweed"
-			}
-		}
-
-		var next: NoiseTexture {
-			let all = Self.allCases
-			guard let idx = all.firstIndex(of: self) else { return .grain }
-			return all[(idx + 1) % all.count]
-		}
-	}
-
-	static let noiseTextureDidChangeNotification = Notification.Name("org.riarc.noiseTextureDidChange")
-
-	private(set) static var activeNoiseTexture: NoiseTexture = .grain
-
-	@discardableResult
-	static func cycleNoiseTexture() -> NoiseTexture {
-		activeNoiseTexture = activeNoiseTexture.next
-		NotificationCenter.default.post(name: noiseTextureDidChangeNotification, object: nil)
-		return activeNoiseTexture
-	}
-
-	static func setNoiseTexture(_ texture: NoiseTexture) {
-		guard activeNoiseTexture != texture else { return }
-		activeNoiseTexture = texture
-		NotificationCenter.default.post(name: noiseTextureDidChangeNotification, object: nil)
-	}
-
-	private static var noiseTileImageCache: [NoiseTexture: NSImage] = [:]
-	private static var noisePatternCGColorCache: [NoiseTexture: CGColor] = [:]
-
-	static func noiseTileImage(for texture: NoiseTexture) -> NSImage {
-		if let cached = noiseTileImageCache[texture] {
-			return cached
-		}
-		let generated = buildNoiseTileImage(for: texture)
-		noiseTileImageCache[texture] = generated
-		return generated
-	}
-
-	static func noisePatternCGColor(for texture: NoiseTexture) -> CGColor? {
-		if let cached = noisePatternCGColorCache[texture] {
-			return cached
-		}
-		let img = noiseTileImage(for: texture)
-		guard !img.representations.isEmpty else { return nil }
-		let color = NSColor(patternImage: img).cgColor
-		noisePatternCGColorCache[texture] = color
-		return color
-	}
-
-	private static func buildNoiseTileImage(for texture: NoiseTexture) -> NSImage {
+	static let noiseTileImage: NSImage = {
 		let side = 256
 		let half = side / 2
 		let tileSize = NSSize(width: half, height: half)
@@ -1035,51 +969,27 @@ enum BrowserAppearance {
 			return image
 		}
 
-		// Deterministic xorshift zero-mean monochrome textures at 2 pixels per point (128x128pt tile).
-		var seed: UInt32
-		switch texture {
-		case .grain: seed = 0x2545_F491
-		case .sand: seed = 0x9E37_79B9
-		case .denim: seed = 0x7F4A_7C15
-		case .tweed: seed = 0x517C_C1B7
-		}
+		// Deterministic xorshift zero-mean triangular-distributed monochrome film grain
+		// at 2 pixels per point (128x128pt tile) for subtle velvety matte texture without
+		// visible tile repetition or harsh binary salt-and-pepper speckles.
+		var seed: UInt32 = 0x2545_F491
 		func nextByte() -> Double {
 			seed ^= seed << 13
 			seed ^= seed >> 17
 			seed ^= seed << 5
 			return Double((seed >> 8) & 0xFF) / 255.0
 		}
-		for y in 0..<side {
-			for x in 0..<side {
-				let raw = (nextByte() + nextByte()) - 1.0 // Triangular in [-1, 1], mean 0.
-				let centered: Double
-				switch texture {
-				case .grain:
-					centered = raw
-				case .sand:
-					// Slightly sharper high-frequency speckles grouped by subtle 2x2 drift.
-					let cluster = sin(Double(x) * 0.45) * cos(Double(y) * 0.45) * 0.20
-					centered = max(-1.0, min(1.0, raw * 1.15 + cluster))
-				case .denim:
-					// Subtle diagonal twill weave.
-					let twill = sin(Double(x + y) * 0.785398) * 0.42
-					centered = max(-1.0, min(1.0, raw * 0.62 + twill))
-				case .tweed:
-					// Fine crosshatch herringbone pattern.
-					let warp = ((x % 8) < 4 ? 0.26 : -0.26)
-					let weft = ((y % 8) < 4 ? 0.24 : -0.24)
-					let weave = ((x + y) % 4 == 0 ? 0.16 : -0.10)
-					centered = max(-1.0, min(1.0, raw * 0.48 + warp * weft * 3.0 + weave))
-				}
-				let i = y * side + x
-				let alpha = UInt8(min(255.0, max(0.0, (abs(centered) * 255.0).rounded())))
-				data2x[i * 2] = centered >= 0.0 ? alpha : 0
-				data2x[i * 2 + 1] = alpha
-			}
+		for i in 0..<(side * side) {
+			let centered = (nextByte() + nextByte()) - 1.0 // Triangular in [-1, 1], mean 0.
+			let alpha = UInt8(min(255.0, max(0.0, (abs(centered) * 255.0).rounded())))
+			data2x[i * 2] = centered >= 0.0 ? alpha : 0
+			data2x[i * 2 + 1] = alpha
 		}
 		rep2x.size = tileSize
 		image.addRepresentation(rep2x)
 
+		// Dedicated 1x representation averaged 2x2 from the 2x tile so 1x displays
+		// render smooth velvety matte grain without harsh aliasing.
 		if let rep1x = NSBitmapImageRep(
 			bitmapDataPlanes: nil,
 			pixelsWide: half,
@@ -1110,13 +1020,10 @@ enum BrowserAppearance {
 		}
 
 		return image
-	}
+	}()
 
-	static var noiseTileImage: NSImage {
-		noiseTileImage(for: activeNoiseTexture)
-	}
-
-	static var noisePatternCGColor: CGColor? {
-		noisePatternCGColor(for: activeNoiseTexture)
-	}
+	static let noisePatternCGColor: CGColor? = {
+		guard !noiseTileImage.representations.isEmpty else { return nil }
+		return NSColor(patternImage: noiseTileImage).cgColor
+	}()
 }

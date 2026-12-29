@@ -23,7 +23,6 @@ final class StagePeekCardModel: ObservableObject {
 	var onOpenInSplit: (() -> Void)?
 	var onCopyURL: (() -> Void)?
 	var onDismiss: (() -> Void)?
-	var onSwipedRightToDismiss: (() -> Void)?
 
 	var displayHost: String {
 		if let host = URL(string: urlString)?.host, !host.isEmpty {
@@ -43,13 +42,13 @@ struct StagePeekActionRailView: View {
 
 	static let buttonSize: CGFloat = 36
 	static let buttonSpacing: CGFloat = 12
-	static let expandedMaxWidth: CGFloat = 156
+	static let shadowBleed: CGFloat = 8
 
 	var body: some View {
-		VStack(alignment: .trailing, spacing: Self.buttonSpacing) {
-			PeekRailPillButton(
+		VStack(spacing: Self.buttonSpacing) {
+			PeekRailCircleButton(
 				symbol: "xmark",
-				label: "Close",
+				tooltip: "Close",
 				symbolSize: 12.5,
 				symbolWeight: .semibold,
 				accessibilityLabel: "Close Peek",
@@ -57,9 +56,9 @@ struct StagePeekActionRailView: View {
 				action: onRequestClose
 			)
 
-			PeekRailPillButton(
+			PeekRailCircleButton(
 				symbol: "arrow.up.left.and.arrow.down.right",
-				label: "Expand",
+				tooltip: "Expand to Tab",
 				symbolSize: 12,
 				symbolWeight: .semibold,
 				accessibilityLabel: "Expand Peek to Tab",
@@ -68,9 +67,9 @@ struct StagePeekActionRailView: View {
 			)
 
 			if model.canOpenInSplit {
-				PeekRailPillButton(
+				PeekRailCircleButton(
 					symbol: "square.split.2x1",
-					label: "Split View",
+					tooltip: "Open in Split View",
 					symbolSize: 13.5,
 					symbolWeight: .medium,
 					accessibilityLabel: "Open Peek in Split View",
@@ -80,9 +79,9 @@ struct StagePeekActionRailView: View {
 				}
 			}
 
-			PeekRailPillButton(
+			PeekRailCircleButton(
 				symbol: copiedRecently ? "checkmark" : "link",
-				label: copiedRecently ? "Copied" : "Copy URL",
+				tooltip: copiedRecently ? "Copied" : "Copy URL",
 				symbolSize: 12.5,
 				symbolWeight: .semibold,
 				accessibilityLabel: "Copy Peek URL",
@@ -95,14 +94,13 @@ struct StagePeekActionRailView: View {
 				}
 			}
 		}
-		.padding(6)
-		.frame(width: Self.expandedMaxWidth, alignment: .trailing)
+		.padding(Self.shadowBleed)
 	}
 }
 
-private struct PeekRailPillButton: View {
+private struct PeekRailCircleButton: View {
 	let symbol: String
-	let label: String
+	let tooltip: String
 	let symbolSize: CGFloat
 	let symbolWeight: Font.Weight
 	let accessibilityLabel: String
@@ -110,7 +108,6 @@ private struct PeekRailPillButton: View {
 	let action: () -> Void
 
 	@State private var hovered = false
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private var surfaceFill: Color {
 		if isDark {
@@ -129,52 +126,34 @@ private struct PeekRailPillButton: View {
 
 	var body: some View {
 		Button(action: action) {
-			HStack(spacing: hovered ? 7 : 0) {
-				if hovered {
-					Text(label)
-						.font(.system(size: 12, weight: .semibold))
-						.foregroundColor(foregroundColor)
-						.lineLimit(1)
-						.padding(.leading, 12)
-						.transition(.opacity.combined(with: .move(edge: .trailing)))
-				}
-
-				Image(systemName: symbol)
-					.font(.system(size: symbolSize, weight: symbolWeight))
-					.foregroundColor(foregroundColor)
-					.frame(
-						width: StagePeekActionRailView.buttonSize,
-						height: StagePeekActionRailView.buttonSize
-					)
-			}
-			.frame(height: StagePeekActionRailView.buttonSize)
-			.background(
-				Capsule(style: .continuous)
-					.fill(surfaceFill)
-			)
-			.overlay(
-				Capsule(style: .continuous)
-					.strokeBorder(borderColor, lineWidth: 0.75)
-			)
-			.shadow(
-				color: Color.black.opacity(isDark ? 0.42 : 0.18),
-				radius: hovered ? 10 : 6,
-				x: 0,
-				y: 3
-			)
-			.contentShape(Capsule(style: .continuous))
+			Image(systemName: symbol)
+				.font(.system(size: symbolSize, weight: symbolWeight))
+				.foregroundColor(foregroundColor)
+				.frame(
+					width: StagePeekActionRailView.buttonSize,
+					height: StagePeekActionRailView.buttonSize
+				)
+				.background(
+					Circle()
+						.fill(surfaceFill)
+				)
+				.overlay(
+					Circle()
+						.strokeBorder(borderColor, lineWidth: 0.75)
+				)
+				.shadow(
+					color: Color.black.opacity(isDark ? 0.42 : 0.18),
+					radius: hovered ? 8 : 6,
+					x: 0,
+					y: 3
+				)
+				.contentShape(Circle())
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
-		.onHover { hovering in
-			if reduceMotion {
-				hovered = hovering
-			} else {
-				withAnimation(.spring(response: 0.20, dampingFraction: 0.84)) {
-					hovered = hovering
-				}
-			}
-		}
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+		.help(tooltip)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}
 }
@@ -182,12 +161,11 @@ private struct PeekRailPillButton: View {
 final class StagePeekContainerView: NSView {
 	static let topBarHeight: CGFloat = 0
 	static let cardCornerRadius: CGFloat = 12
-	static let verticalMargin: CGFloat = 20
+	static let verticalMargin: CGFloat = 12
 	static let widthFraction: CGFloat = 0.80
-	static let railCardGap: CGFloat = 14
+	static let railCardGap: CGFloat = 12
+	static let railOuterMargin: CGFloat = 12
 	static let shadowRadius: CGFloat = 22
-	static let swipeDismissThreshold: CGFloat = 110
-
 	let model = StagePeekCardModel()
 	let recoveryModel = StageRecoveryOverlayModel()
 	let peekHostView = StageWebHostView()
@@ -199,7 +177,6 @@ final class StagePeekContainerView: NSView {
 	private(set) var isHTML5FullScreen = false
 	private(set) var isDismissing = false
 	private(set) var isExpanding = false
-	private(set) var swipeOffsetX: CGFloat = 0
 	private var animationToken: UInt64 = 0
 	private var restingCardFrame: NSRect = .zero
 
@@ -306,11 +283,9 @@ final class StagePeekContainerView: NSView {
 			cancelAnimationsAndResetLayers()
 			isDismissing = false
 			isExpanding = false
-			swipeOffsetX = 0
 			isHidden = false
 		} else if !isDismissing && !isExpanding {
 			cancelAnimationsAndResetLayers()
-			swipeOffsetX = 0
 			isHidden = true
 		}
 		updateLoadingBar()
@@ -325,7 +300,6 @@ final class StagePeekContainerView: NSView {
 		let expectedToken = animationToken
 		isDismissing = false
 		isExpanding = false
-		swipeOffsetX = 0
 		isHidden = false
 		updateLoadingBar()
 		needsLayout = true
@@ -426,7 +400,6 @@ final class StagePeekContainerView: NSView {
 			return
 		}
 
-		let startFrame = cardView.frame
 		let targetFrame = bounds
 		let targetRadius = ContentStageView.cornerRadius
 
@@ -446,7 +419,6 @@ final class StagePeekContainerView: NSView {
 			guard let self, self.animationToken == expectedToken else { return }
 			self.isExpanding = false
 			self.cancelAnimationsAndResetLayers()
-			self.cardView.frame = startFrame
 			completion()
 		})
 	}
@@ -540,112 +512,6 @@ final class StagePeekContainerView: NSView {
 			forKey: "peekRailOpacity"
 		)
 		CATransaction.commit()
-	}
-
-	// MARK: - Horizontal Two-Finger Rubberband & Swipe-Right Dismiss
-
-	override func scrollWheel(with event: NSEvent) {
-		guard model.isPresented, !isHTML5FullScreen, !isDismissing, !isExpanding else {
-			super.scrollWheel(with: event)
-			return
-		}
-		guard event.hasPreciseScrollingDeltas, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else {
-			super.scrollWheel(with: event)
-			return
-		}
-		let phase = event.phase != [] ? event.phase : event.momentumPhase
-		handleSwipeGesture(deltaX: event.scrollingDeltaX, phase: phase)
-	}
-
-	func handleSwipeGesture(deltaX: CGFloat, phase: NSEvent.Phase) {
-		guard model.isPresented, !isHTML5FullScreen, !isDismissing, !isExpanding else { return }
-		if phase.contains(.began) {
-			swipeOffsetX = 0
-		}
-		if phase.contains(.began) || phase.contains(.changed) {
-			let nextRaw = swipeOffsetX + deltaX
-			// Rightward swipe moves card smoothly; leftward swipe applies tight rubberband resistance.
-			if nextRaw >= 0 {
-				swipeOffsetX = nextRaw
-			} else {
-				swipeOffsetX = nextRaw * 0.22
-			}
-			applySwipeVisualOffset(swipeOffsetX)
-		} else if phase.contains(.ended) || phase.contains(.cancelled) {
-			let threshold = max(Self.swipeDismissThreshold, bounds.width * 0.18)
-			if swipeOffsetX >= threshold {
-				swipeRightToDismiss()
-			} else {
-				springBackSwipeOffset()
-			}
-		}
-	}
-
-	private func applySwipeVisualOffset(_ offsetX: CGFloat) {
-		let base = restingCardFrame
-		guard base.width > 0 else { return }
-		let progress = min(1.0, max(0.0, offsetX / max(1, bounds.width * 0.5)))
-		let colors = model.colors
-		let baseDim: CGFloat = colors.isDark ? 0.48 : 0.32
-		CATransaction.begin()
-		CATransaction.setDisableActions(true)
-		cardView.frame = NSRect(x: base.minX + offsetX, y: base.minY, width: base.width, height: base.height)
-		layer?.backgroundColor = NSColor.black.withAlphaComponent(baseDim * (1.0 - progress * 0.85)).cgColor
-		actionRailHostingView.alphaValue = max(0, 1.0 - progress * 2.2)
-		CATransaction.commit()
-	}
-
-	private func springBackSwipeOffset() {
-		swipeOffsetX = 0
-		let colors = model.colors
-		let baseDim: CGFloat = colors.isDark ? 0.48 : 0.32
-		guard ArcMotion.shouldAnimate(window: window) else {
-			applySwipeVisualOffset(0)
-			return
-		}
-		NSAnimationContext.runAnimationGroup { context in
-			context.duration = 0.20
-			context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-			cardView.animator().frame = restingCardFrame
-			actionRailHostingView.animator().alphaValue = 1.0
-			layer?.backgroundColor = NSColor.black.withAlphaComponent(baseDim).cgColor
-		}
-	}
-
-	private func swipeRightToDismiss() {
-		animationToken &+= 1
-		let expectedToken = animationToken
-		isDismissing = true
-		let finish = { [weak self] in
-			guard let self else { return }
-			self.swipeOffsetX = 0
-			self.isDismissing = false
-			if let onSwiped = self.model.onSwipedRightToDismiss {
-				onSwiped()
-			} else {
-				self.model.onDismiss?()
-			}
-		}
-		guard ArcMotion.shouldAnimate(window: window) else {
-			finish()
-			return
-		}
-		let exitFrame = NSRect(
-			x: bounds.maxX + 28,
-			y: restingCardFrame.minY,
-			width: restingCardFrame.width,
-			height: restingCardFrame.height
-		)
-		NSAnimationContext.runAnimationGroup({ context in
-			context.duration = 0.18
-			context.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
-			cardView.animator().frame = exitFrame
-			actionRailHostingView.animator().alphaValue = 0.0
-			layer?.backgroundColor = NSColor.clear.cgColor
-		}, completionHandler: { [weak self] in
-			guard let self, self.animationToken == expectedToken else { return }
-			finish()
-		})
 	}
 
 	func cancelAnimationsAndResetLayers() {
@@ -762,15 +628,16 @@ final class StagePeekContainerView: NSView {
 		}
 
 		// Arc ModalV2HostView proportions: 80% stage width, full height minus 24pt (12pt top/bottom margin).
-		let maxCardWidthForRail = max(280, bounds.width - (Self.railCardGap + StagePeekActionRailView.buttonSize + 20) * 2)
+		// On narrow stages, shrink the card symmetrically so the external right rail never overlaps the card.
+		let minRailSideClearance = Self.railCardGap + StagePeekActionRailView.buttonSize + Self.railOuterMargin
+		let maxCardWidthForRail = max(160, bounds.width - minRailSideClearance * 2)
 		let desiredWidth = (bounds.width * Self.widthFraction).rounded()
-		let cardWidth = min(max(320, bounds.width - 36), max(desiredWidth, min(320, maxCardWidthForRail)))
-		let clampedCardWidth = bounds.width >= 520 ? min(cardWidth, bounds.width - 108) : cardWidth
+		let cardWidth = min(desiredWidth, maxCardWidthForRail)
 		let cardHeight = max(240, bounds.height - Self.verticalMargin * 2)
-		let x = ((bounds.width - clampedCardWidth) / 2).rounded()
+		let x = ((bounds.width - cardWidth) / 2).rounded()
 		let y = Self.verticalMargin
-		restingCardFrame = NSRect(x: x, y: y, width: clampedCardWidth, height: cardHeight)
-		cardView.frame = NSRect(x: x + swipeOffsetX, y: y, width: clampedCardWidth, height: cardHeight)
+		restingCardFrame = NSRect(x: x, y: y, width: cardWidth, height: cardHeight)
+		cardView.frame = restingCardFrame
 		cardClipView.frame = cardView.bounds
 		cardView.layer?.shadowPath = CGPath(
 			roundedRect: cardView.bounds,
@@ -783,18 +650,16 @@ final class StagePeekContainerView: NSView {
 		recoveryHostingView.frame = cardClipView.bounds
 		updateLoadingBar()
 
-		// Float the vertical action rail outside on the right of the Peek card.
+		// Float the vertical action rail purely outside on the right of the Peek card,
+		// with the top Close button aligned flush with restingCardFrame.maxY.
+		let bleed = StagePeekActionRailView.shadowBleed
 		let buttonCount = model.canOpenInSplit ? 4 : 3
-		let railHeight = CGFloat(buttonCount) * StagePeekActionRailView.buttonSize
+		let buttonsHeight = CGFloat(buttonCount) * StagePeekActionRailView.buttonSize
 			+ CGFloat(max(0, buttonCount - 1)) * StagePeekActionRailView.buttonSpacing
-			+ 12
-		let railWidth = StagePeekActionRailView.expandedMaxWidth
-		let railButtonRightEdge = min(
-			bounds.maxX - 8,
-			restingCardFrame.maxX + Self.railCardGap + StagePeekActionRailView.buttonSize + 6
-		)
-		let railOriginX = railButtonRightEdge - railWidth
-		let railOriginY = max(Self.verticalMargin, restingCardFrame.maxY - railHeight)
+		let railWidth = StagePeekActionRailView.buttonSize + bleed * 2
+		let railHeight = buttonsHeight + bleed * 2
+		let railOriginX = restingCardFrame.maxX + Self.railCardGap - bleed
+		let railOriginY = restingCardFrame.maxY - buttonsHeight - bleed
 		actionRailHostingView.frame = NSRect(
 			x: railOriginX.rounded(),
 			y: railOriginY.rounded(),

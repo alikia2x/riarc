@@ -2,21 +2,21 @@ import AppKit
 import SwiftUI
 
 struct SidebarLibraryView: View {
-	static let railWidth: CGFloat = 112
-	static let railItemHeight: CGFloat = 80
+	static let railWidth: CGFloat = 105
+	static let railItemHeight: CGFloat = 64
 	static let railItemSpacing: CGFloat = 8
 	static let railItemCornerRadius: CGFloat = 12
-	static let railIconSize: CGFloat = 22
-	static let railIconFrameSize: CGFloat = 28
+	static let railIconSize: CGFloat = 19
+	static let railIconFrameSize: CGFloat = 24
 	static let railIconToLabelSpacing: CGFloat = 4
 	static let railLabelFontSize: CGFloat = 11
 	static let railHorizontalPadding: CGFloat = 8
 	static let railLeadingPadding: CGFloat = 8
-	static let railTrailingPadding: CGFloat = 7
+	static let railTrailingPadding: CGFloat = 8
 	static let railBottomPadding: CGFloat = 8
 	static let railItemInnerHorizontalPadding: CGFloat = 4
 	static let railItemBackgroundInset: CGFloat = 2
-	static let trafficLightTopClearance: CGFloat = 48
+	static let trafficLightTopClearance: CGFloat = 40
 	static let backButtonSize: CGFloat = 32
 	static let displayedRailTabs: [SidebarLibraryTab] = [
 		.media,
@@ -32,7 +32,6 @@ struct SidebarLibraryView: View {
 	var initialHistoryFilterState: HistoryBrowserFilterState? = nil
 	var initialHistoryFilterPopoverPresented: Bool = false
 	@Environment(\.colorScheme) private var colorScheme
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -131,14 +130,11 @@ struct SidebarLibraryView: View {
 			switch model.selectedLibraryTab {
 			case .media:
 				SidebarMediaView(model: model, isPresented: $isPresented)
-					.transition(.opacity)
 			case .downloads:
 				SidebarFullDownloadsView(model: model, isPresented: $isPresented, embedded: true)
 					.id(model.snapshot.activeProfile?.id)
-					.transition(.opacity)
 			case .spaces:
 				SidebarSpacesCardSwitcherView(model: model, isPresented: $isPresented)
-					.transition(.opacity)
 			case .archives:
 				SidebarRecentArchivesView(
 					model: model,
@@ -147,7 +143,6 @@ struct SidebarLibraryView: View {
 					historyModelOverride: historyModelOverride
 				)
 					.id(model.snapshot.activeProfile?.id)
-					.transition(.opacity)
 			case .history:
 				SidebarHistoryView(
 					model: model,
@@ -158,13 +153,9 @@ struct SidebarLibraryView: View {
 					initialFilterPopoverPresented: initialHistoryFilterPopoverPresented
 				)
 					.id(model.snapshot.activeProfile?.id)
-					.transition(.opacity)
 			}
 		}
-		.animation(
-			(reduceMotion || ArcMotion.shouldReduceMotion) ? nil : .easeInOut(duration: 0.16),
-			value: model.selectedLibraryTab
-		)
+		.id(model.selectedLibraryTab)
 	}
 }
 
@@ -174,7 +165,6 @@ private struct LibraryRailItemButton: View {
 	let colors: BrowserColors
 	let action: () -> Void
 
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	var body: some View {
@@ -189,14 +179,9 @@ private struct LibraryRailItemButton: View {
 						width: SidebarLibraryView.railIconFrameSize,
 						height: SidebarLibraryView.railIconFrameSize
 					)
-					.scaleEffect(selected && !reduceMotion && !ArcMotion.shouldReduceMotion ? 1.06 : 1.0)
-					.animation(
-						(reduceMotion || ArcMotion.shouldReduceMotion) ? nil : .spring(response: 0.22, dampingFraction: 0.72),
-						value: selected
-					)
 
 				Text(tab.title)
-					.font(.system(size: SidebarLibraryView.railLabelFontSize, weight: .bold))
+					.font(.system(size: SidebarLibraryView.railLabelFontSize, weight: selected ? .semibold : .medium))
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
@@ -219,7 +204,7 @@ private struct LibraryRailItemButton: View {
 			)
 			.contentShape(RoundedRectangle(cornerRadius: SidebarLibraryView.railItemCornerRadius, style: .continuous))
 		}
-		.buttonStyle(ArcPressableButtonStyle())
+		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
@@ -246,7 +231,7 @@ private struct LibraryBackButton: View {
 				)
 				.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		}
-		.buttonStyle(ArcPressableButtonStyle())
+		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)

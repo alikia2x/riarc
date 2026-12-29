@@ -830,9 +830,8 @@ struct LibraryPopoverFilterHeader<FilterContent: View>: View {
 		HStack(spacing: LibrarySearchFilterBarMetrics.headerControlSpacing) {
 			HStack(spacing: LibrarySearchFilterBarMetrics.searchContentSpacing) {
 				Image(systemName: "magnifyingglass")
-					.font(.system(size: LibrarySearchFilterBarMetrics.searchIconSize, weight: .medium))
+					.font(.system(size: LibrarySearchFilterBarMetrics.searchIconSize, weight: .semibold))
 					.foregroundColor(secondaryInk)
-					.frame(width: LibrarySearchFilterBarMetrics.searchIconSize, height: LibrarySearchFilterBarMetrics.searchIconSize)
 
 				TextField(searchPlaceholder, text: $searchQuery)
 					.textFieldStyle(.plain)
@@ -851,7 +850,7 @@ struct LibraryPopoverFilterHeader<FilterContent: View>: View {
 							.font(.system(size: LibrarySearchFilterBarMetrics.clearIconSize))
 							.foregroundColor(secondaryInk)
 					}
-					.buttonStyle(ArcPressableButtonStyle())
+					.buttonStyle(.plain)
 					.focusable(false)
 					.accessibilityLabel(Text("Clear Search"))
 				}
@@ -867,28 +866,21 @@ struct LibraryPopoverFilterHeader<FilterContent: View>: View {
 			Button {
 				isFilterPresented.toggle()
 			} label: {
-				HStack(spacing: LibrarySearchFilterBarMetrics.filterContentSpacing) {
-					Image(systemName: "line.3.horizontal.decrease.circle")
+				ZStack(alignment: .topTrailing) {
+					Image(systemName: "slider.horizontal.3")
 						.font(.system(size: LibrarySearchFilterBarMetrics.filterIconSize, weight: .medium))
-						.frame(width: LibrarySearchFilterBarMetrics.filterIconSize, height: LibrarySearchFilterBarMetrics.filterIconSize)
+						.foregroundColor(
+							(filterHovered || isFilterPresented || hasActiveFilters)
+								? primaryInk
+								: secondaryInk
+						)
+						.frame(width: HistoryLayoutMetrics.headerControlHeight, height: HistoryLayoutMetrics.headerControlHeight)
 
-					Text("Filter")
-						.font(.system(size: LibrarySearchFilterBarMetrics.filterFontSize, weight: .medium))
-						.lineLimit(1)
-				}
-				.foregroundColor(
-					(filterHovered || isFilterPresented || hasActiveFilters)
-						? primaryInk
-						: secondaryInk
-				)
-				.padding(.horizontal, LibrarySearchFilterBarMetrics.filterHorizontalPadding)
-				.frame(height: HistoryLayoutMetrics.headerControlHeight)
-				.overlay(alignment: .topTrailing) {
 					if hasActiveFilters {
 						Circle()
 							.fill(primaryInk.opacity(0.75))
 							.frame(width: 5, height: 5)
-							.offset(x: -6, y: 6)
+							.offset(x: -7, y: 7)
 					}
 				}
 				.background(
@@ -896,7 +888,7 @@ struct LibraryPopoverFilterHeader<FilterContent: View>: View {
 						.fill(filterFill)
 				)
 			}
-			.buttonStyle(ArcPressableButtonStyle())
+			.buttonStyle(.plain)
 			.focusable(false)
 			.onHover { filterHovered = $0 }
 			.arcHoverTransition(value: filterHovered)
@@ -1182,7 +1174,7 @@ struct SidebarMediaView: View {
 						Button("Reset Filters") {
 							selectedKinds.removeAll()
 						}
-						.buttonStyle(ArcPressableButtonStyle())
+						.buttonStyle(.plain)
 						.font(.system(size: 11.5, weight: .medium))
 						.foregroundColor(secondaryInk)
 						Spacer()
@@ -1190,7 +1182,7 @@ struct SidebarMediaView: View {
 				}
 			}
 			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
-			.padding(.top, HistoryLayoutMetrics.headerTopInset)
+			.padding(.top, HistoryLayoutMetrics.embeddedHeaderTopInset)
 			.padding(.bottom, HistoryLayoutMetrics.headerBottomInset)
 
 			if dateSections.isEmpty {
@@ -1250,7 +1242,8 @@ struct SidebarMediaView: View {
 							}
 						}
 					}
-					.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
+					.padding(.leading, HistoryLayoutMetrics.horizontalInset)
+					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
 					.padding(.top, 2)
 					.padding(.bottom, 16)
 					.arcOverlayScrollbars()
@@ -1415,7 +1408,7 @@ private struct MediaTileHoverCircleButton: View {
 						.fill(Color.black.opacity(hovered ? 0.82 : 0.66))
 				)
 		}
-		.buttonStyle(ArcPressableButtonStyle())
+		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)

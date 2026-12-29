@@ -2128,8 +2128,7 @@ enum WorkspaceUITests {
 				precondition(layout.stage.activeTheme == mintTheme, "empty stage must track active Space theme")
 				precondition(layout.stage.showsEmptyBackdrop, "empty Space with no attached web view must show empty backdrop")
 				precondition(!layout.stage.emptyBackdropGradient.isHidden, "empty stage gradient layer must be visible")
-				precondition(!layout.stageShadowView.isHidden && (layout.stageShadowView.layer?.shadowOpacity ?? 0) > 0,
-				             "empty stage must keep subtle outer stage shadow visible")
+				precondition(layout.stageShadowView.isHidden, "outer dark stage shadow must stay hidden behind translucent empty backdrop")
 				let expectedMintColors = BrowserAppearance.emptyStageBackdropColors(
 					for: mintTheme,
 					effectiveAppearance: layout.stage.effectiveAppearance

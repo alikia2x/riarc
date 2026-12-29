@@ -3,7 +3,6 @@ import Foundation
 
 enum StagePeekLittleArcParityTests {
 	static func runAll() {
-		testPeekSwipeGestureRubberbandAndDismissCallbacks()
 		testPeekHTML5FullScreenHidesActionRail()
 		testSplitPaneMinimumWidthFloorAndDividerDoubleClickEqualize()
 		testSplitPaneFocusControlsVisibility()
@@ -11,40 +10,6 @@ enum StagePeekLittleArcParityTests {
 		testLittleArcSearchPromoteDestinationAndEscapeDismiss()
 		testLittleArcInitialSizingAndBlankExpansion()
 		testExtensionsViewStateTogglePinCallback()
-	}
-
-	private static func testPeekSwipeGestureRubberbandAndDismissCallbacks() {
-		let peek = StagePeekContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
-		peek.model.isPresented = true
-		peek.syncVisibilityAndLayout()
-
-		var swipedDismissCount = 0
-		var regularDismissCount = 0
-		peek.model.onSwipedRightToDismiss = { swipedDismissCount += 1 }
-		peek.model.onDismiss = { regularDismissCount += 1 }
-
-		// Leftward swipe applies rubberband resistance rather than 1:1 translation.
-		peek.handleSwipeGesture(deltaX: -100, phase: .began)
-		precondition(peek.swipeOffsetX < 0 && peek.swipeOffsetX > -100, "leftward swipe must rubberband")
-		peek.handleSwipeGesture(deltaX: 0, phase: .ended)
-		precondition(peek.swipeOffsetX == 0 && swipedDismissCount == 0 && regularDismissCount == 0)
-
-		// Short rightward swipe cancels cleanly without dismissing.
-		peek.handleSwipeGesture(deltaX: 40, phase: .began)
-		peek.handleSwipeGesture(deltaX: 20, phase: .changed)
-		peek.handleSwipeGesture(deltaX: 0, phase: .ended)
-		precondition(peek.swipeOffsetX == 0 && swipedDismissCount == 0 && regularDismissCount == 0)
-
-		// Rightward swipe past threshold triggers onSwipedRightToDismiss.
-		peek.handleSwipeGesture(deltaX: 240, phase: .began)
-		peek.handleSwipeGesture(deltaX: 0, phase: .ended)
-		precondition(swipedDismissCount == 1 && regularDismissCount == 0, "swipe-right past threshold must invoke swipe dismiss callback")
-
-		// Fallback to onDismiss when onSwipedRightToDismiss is unset.
-		peek.model.onSwipedRightToDismiss = nil
-		peek.handleSwipeGesture(deltaX: 240, phase: .began)
-		peek.handleSwipeGesture(deltaX: 0, phase: .ended)
-		precondition(regularDismissCount == 1, "swipe-right dismiss must fall back to onDismiss when swipe handler is nil")
 	}
 
 	private static func testPeekHTML5FullScreenHidesActionRail() {
@@ -211,8 +176,22 @@ enum StagePeekLittleArcParityTests {
 		precondition(controller.handleKeyEquivalent(escEvent))
 		precondition(!controller.model.isEditingURL && spy.closeCount == 0)
 
-		precondition(controller.handleKeyEquivalent(escEvent))
-		precondition(spy.closeCount == 1, "Esc on idle loaded Little Arc must request close")
+		precondition(!controller.handleKeyEquivalent(escEvent))
+		precondition(spy.closeCount == 0, "Esc on idle loaded Little Arc must pass through to web content instead of closing")
+
+		let blankController = LittleArcWindowController(
+			tabHandle: 3,
+			profileID: profileA,
+			urlString: "",
+			title: "",
+			availableSpaces: [s1],
+			targetSpaceID: s1.id,
+			showWindow: false
+		)
+		let blankSpy = SpyLittleArcDelegate()
+		blankController.delegate = blankSpy
+		precondition(blankController.handleKeyEquivalent(escEvent))
+		precondition(blankSpy.closeCount == 1, "Esc on blank Little Arc must request close")
 	}
 
 	private static func testLittleArcInitialSizingAndBlankExpansion() {

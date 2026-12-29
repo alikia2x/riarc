@@ -12,12 +12,7 @@ protocol SidebarLayoutDelegate: AnyObject {
 final class SidebarContainerView: NSView, NSDraggingSource {
 	static let trafficLightHostOriginX: CGFloat = 14
 	static let trafficLightHostTopInset: CGFloat = SidebarHeaderView.topPadding
-	static var trafficLightHostWidth: CGFloat {
-		if #available(macOS 26.0, *) {
-			return 72
-		}
-		return 60
-	}
+	static let trafficLightHostWidth: CGFloat = 60
 	static let trafficLightHostHeight: CGFloat = SidebarHeaderView.toolbarRowHeight
 	static let dragStartThreshold: CGFloat = 4.0
 	static let floatingSurfaceCornerRadius: CGFloat = 10
@@ -89,7 +84,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var swipeCacheRevision: UInt64 = 0
 	private var adjacentSwipeImageCache: [UUID: CachedSwipeBandImage] = [:]
 	private var swipeWarmupWorkItem: DispatchWorkItem?
-	private var noiseTextureObserver: NSObjectProtocol?
 	private var lastShadowPathBounds: NSRect = .zero
 	private var lastShadowPathDocked: Bool?
 	private var lastAppliedThemeForChrome: SpaceTheme?
@@ -235,17 +229,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 				animated: true
 			)
 		}
-		noiseTextureObserver = NotificationCenter.default.addObserver(
-			forName: BrowserAppearance.noiseTextureDidChangeNotification,
-			object: nil,
-			queue: .main
-		) { [weak self] _ in
-			guard let self else { return }
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			self.noiseLayer.backgroundColor = BrowserAppearance.noisePatternCGColor
-			CATransaction.commit()
-		}
 
 		updateAppearance()
 	}
@@ -318,8 +301,10 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let usesDockedSurface = presentation.effectiveStageDocked
 		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 		let colors = BrowserColors(isDark: usesLightInk)
-		shade.layer?.borderColor = NSColor(white: 1.0, alpha: 0.30).cgColor
-		shade.layer?.borderWidth = usesDockedSurface ? 0 : 1.0
+		shade.layer?.borderColor = (usesLightInk
+			? NSColor(white: 1.0, alpha: 0.14)
+			: NSColor(white: 1.0, alpha: 0.30)).cgColor
+		shade.layer?.borderWidth = usesDockedSurface ? 0 : (usesLightInk ? 0.5 : 1.0)
 		layer?.borderWidth = 0
 		layer?.shadowOpacity = usesDockedSurface ? 0 : colors.floatingShadowOpacity
 		trafficLightHost.updateTheme(theme, effectiveAppearance: effectiveAppearance)
@@ -787,7 +772,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let spaceHeaderFrame: CGRect? = snapshot.activeSpace != nil
 			? CGRect(x: outerPad, y: spaceHeaderOriginY, width: max(1, clampedWidth - outerPad * 2), height: spaceHeaderHeight)
 			: nil
-		let tabListOriginY = spaceHeaderOriginY + spaceHeaderHeight
+		let tabListOriginY = spaceHeaderOriginY + spaceHeaderHeight + 2
 		let tabListViewportBottomY = max(tabListOriginY, sidebarHeight - 36)
 		return PostDropSectionMetrics(
 			favoritesOriginY: favoritesOriginY,
@@ -1690,6 +1675,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			}
 			SidebarSpaceHeaderView(model: previewModel)
 			SidebarTabListView(model: previewModel)
+				.padding(.top, 2)
 		}
 		.frame(width: band.width, height: band.height, alignment: .top)
 		.clipped()
@@ -2087,7 +2073,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	static func floatingSidebarSlideSpringAnimation(from: CGFloat, to: CGFloat) -> CASpringAnimation {
 		let spring = CASpringAnimation(keyPath: "transform.translation.x")
 		spring.mass = 1.0
-		spring.stiffness = 560.0
+		spring.stiffness = 2400.0
 		spring.damping = 2.0 * sqrt(spring.mass * spring.stiffness)
 		spring.fromValue = from
 		spring.toValue = to
@@ -2283,9 +2269,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	deinit {
 		swipeWarmupWorkItem?.cancel()
-		if let noiseTextureObserver {
-			NotificationCenter.default.removeObserver(noiseTextureObserver)
-		}
 		removeHoverLifecycleObservers()
 		removeScrollMonitor()
 		removeMiddleClickMonitor()

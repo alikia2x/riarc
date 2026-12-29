@@ -782,8 +782,8 @@ extension SidebarViewModel {
 }
 
 struct SidebarMiniPlayerView: View {
-	static let restingHeight: CGFloat = 33
-	static let headerHeight: CGFloat = 36
+	static let restingHeight: CGFloat = 36
+	static let headerHeight: CGFloat = 30
 	static let topSpacing: CGFloat = 6
 	static let bottomSpacing: CGFloat = 5
 	static let restingSlotHeight: CGFloat = restingHeight + topSpacing + bottomSpacing
@@ -879,7 +879,7 @@ struct SidebarMiniPlayerView: View {
 							.frame(maxWidth: .infinity, alignment: .leading)
 							.contentShape(Rectangle())
 					}
-					.buttonStyle(ArcPressableButtonStyle())
+					.buttonStyle(.plain)
 					.focusable(false)
 					.onHover { isTitleHovered = $0 }
 					.arcPillTooltip(ArcTooltipContent(title: "Back to Tab"), isHovered: isTitleHovered, placement: .above)
@@ -1047,7 +1047,7 @@ private struct MiniPlayerFaviconButton: View {
 				.frame(width: 28, height: 28)
 				.contentShape(pillShape)
 		}
-		.buttonStyle(ArcPressableButtonStyle())
+		.buttonStyle(.plain)
 		.focusable(false)
 		.background(
 			pillShape
@@ -1084,7 +1084,7 @@ private struct MiniPlayerControlButton: View {
 				.frame(width: buttonSize, height: buttonSize)
 				.contentShape(pillShape)
 		}
-		.buttonStyle(ArcPressableButtonStyle())
+		.buttonStyle(.plain)
 		.focusable(false)
 		.background(
 			pillShape

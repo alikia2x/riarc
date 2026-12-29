@@ -376,7 +376,7 @@ struct SidebarSiteControlsView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 16) {
+		VStack(alignment: .leading, spacing: 14) {
 			HStack(spacing: 8) {
 				SiteControlActionTile(
 					kind: .copyURL,
@@ -428,10 +428,10 @@ struct SidebarSiteControlsView: View {
 				)
 			}
 
-			VStack(alignment: .leading, spacing: 6) {
+			VStack(alignment: .leading, spacing: 8) {
 				HStack {
 					Text("Settings")
-						.font(.system(size: 13.5, weight: .semibold))
+						.font(.system(size: 13, weight: .semibold))
 						.foregroundColor(.primary)
 
 					Spacer(minLength: 4)
@@ -548,11 +548,11 @@ struct SidebarSiteControlsView: View {
 					isPresented: $isPresented,
 					isDarkSurface: isDarkSurface
 				)
-				.frame(width: 34, height: 34)
+				.frame(width: 28, height: 28)
 			}
 		}
-		.padding(16)
-		.frame(width: 274)
+		.padding(14)
+		.frame(width: 288)
 		.onAppear {
 			if !model.isSiteControlsPresented {
 				model.prepareSiteControlsPresentation()
@@ -592,28 +592,27 @@ private struct SiteControlSecurityPill: View {
 	@State private var hovered = false
 
 	private var pillBackground: Color {
-		if presentation.canInspectCertificate && hovered {
-			return Color.primary.opacity(isDarkSurface ? 0.16 : 0.10)
-		}
-		return Color.primary.opacity(isDarkSurface ? 0.10 : 0.065)
+		let baseAlpha: Double = isDarkSurface ? 0.11 : 0.06
+		let hoverAlpha: Double = isDarkSurface ? 0.18 : 0.11
+		return Color.primary.opacity(presentation.canInspectCertificate && hovered ? hoverAlpha : baseAlpha)
 	}
 
 	private var pillContent: some View {
-		HStack(spacing: 7) {
+		HStack(spacing: 6) {
 			Image(systemName: presentation.symbol)
-				.font(.system(size: 12.5, weight: .semibold))
-				.foregroundColor(presentation.isWarning ? .orange : .primary.opacity(0.85))
+				.font(.system(size: 11.5, weight: .semibold))
+				.foregroundColor(presentation.isWarning ? .orange : .primary)
 			Text(presentation.label)
-				.font(.system(size: 13, weight: .medium))
-				.foregroundColor(.primary.opacity(0.88))
+				.font(.system(size: 12.5, weight: .semibold))
+				.foregroundColor(.primary)
 		}
-		.padding(.horizontal, 12)
-		.frame(height: 34)
+		.padding(.horizontal, 10)
+		.frame(height: 28)
 		.background(
-			RoundedRectangle(cornerRadius: 10, style: .continuous)
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
 				.fill(pillBackground)
 		)
-		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 	}
 
 	var body: some View {
@@ -698,16 +697,16 @@ private struct SiteControlTileLabel: View {
 
 	var body: some View {
 		Image(systemName: symbol)
-			.font(.system(size: 16, weight: .medium))
+			.font(.system(size: 14.5, weight: .medium))
 			.foregroundColor(enabled ? .primary : .secondary.opacity(0.42))
 			.frame(maxWidth: .infinity)
-			.frame(height: 40)
+			.frame(height: 36)
 			.background(
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
 					.fill(tileFill)
 			)
 			.overlay(
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
 					.strokeBorder(
 						Color.primary.opacity(isDarkSurface ? 0.14 : 0.10),
 						lineWidth: 0.5
@@ -719,7 +718,7 @@ private struct SiteControlTileLabel: View {
 				x: 0,
 				y: 1
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 	}
 
 	private var tileFill: Color {
@@ -824,20 +823,20 @@ private struct SiteControlSettingRow: View {
 	var body: some View {
 		HStack(spacing: 4) {
 			Button(action: action) {
-				HStack(spacing: 12) {
+				HStack(spacing: 10) {
 					Image(systemName: symbol)
-						.font(.system(size: 14.5, weight: .semibold))
+						.font(.system(size: 13.5, weight: .semibold))
 						.foregroundColor(iconColor)
-						.frame(width: 34, height: 34)
+						.frame(width: 32, height: 32)
 						.background(Circle().fill(badgeFill))
 
-					VStack(alignment: .leading, spacing: 2) {
+					VStack(alignment: .leading, spacing: 1) {
 						Text(label)
-							.font(.system(size: 13.5, weight: .semibold))
+							.font(.system(size: 13, weight: .semibold))
 							.foregroundColor(.primary)
 							.lineLimit(1)
 						Text(subtitle)
-							.font(.system(size: 12))
+							.font(.system(size: 11.5))
 							.foregroundColor(.secondary)
 							.lineLimit(1)
 					}
@@ -874,7 +873,7 @@ private struct SiteControlSettingRow: View {
 			}
 		}
 		.padding(.horizontal, 6)
-		.padding(.vertical, 5)
+		.padding(.vertical, 4)
 		.background(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
 				.fill(hovered && enabled ? Color.primary.opacity(isDarkSurface ? 0.09 : 0.05) : .clear)
@@ -938,19 +937,17 @@ private struct SiteControlsOverflowMenuButton: View {
 			}
 		} label: {
 			Image(systemName: "ellipsis")
-				.font(.system(size: 13, weight: .semibold))
+				.font(.system(size: 12, weight: .semibold))
 				.foregroundColor(.primary)
-				.frame(width: 34, height: 34)
-				.contentShape(Circle())
+				.frame(width: 28, height: 28)
+				.background(
+					RoundedRectangle(cornerRadius: 8, style: .continuous)
+						.fill(hovered ? Color.primary.opacity(isDarkSurface ? 0.16 : 0.10) : .clear)
+				)
+				.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		}
 		.menuStyle(.borderlessButton)
 		.menuIndicator(.hidden)
-		.frame(width: 34, height: 34)
-		.background(
-			Circle()
-				.fill(Color.primary.opacity(hovered ? (isDarkSurface ? 0.18 : 0.11) : (isDarkSurface ? 0.10 : 0.065)))
-		)
-		.clipShape(Circle())
 		.fixedSize()
 		.focusable(false)
 		.onHover { hovered = $0 }

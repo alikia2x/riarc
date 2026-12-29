@@ -43,7 +43,7 @@ struct SidebarSpaceRenameState: Equatable {
 }
 
 struct SidebarSpaceHeaderView: View {
-	static let rowHeight: CGFloat = 32
+	static let rowHeight: CGFloat = 36
 	static let titleFontSize: CGFloat = 12.5
 	static let doneButtonFontSize: CGFloat = 11.5
 	static let ellipsisButtonSize: CGFloat = 24
@@ -245,19 +245,9 @@ struct SidebarSpaceHeaderView: View {
 						.arcHoverTransition(value: ellipsisHovered)
 					}
 				}
-				.padding(.leading, 10)
-				.padding(.trailing, 4)
+				.padding(.leading, SidebarAppearance.outerHorizontalPadding + 10)
+				.padding(.trailing, SidebarAppearance.outerHorizontalPadding + 4)
 				.frame(height: Self.rowHeight)
-				.background(
-					RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius, style: .continuous)
-						.fill(
-							isSpaceHeaderDropTarget
-								? Color(nsColor: colors.selected)
-								: (hasPinnedItems && (hovered || isMenuOpen) ? Color(nsColor: colors.hover) : .clear)
-						)
-						.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isMenuOpen || isSpaceHeaderDropTarget)
-				)
-				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.background(
 					GeometryReader { proxy in
 						Color.clear.preference(

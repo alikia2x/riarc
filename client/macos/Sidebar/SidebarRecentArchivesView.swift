@@ -286,7 +286,7 @@ struct SidebarRecentArchivesView: View {
 				filterDrawerBody
 			}
 			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
-			.padding(.top, HistoryLayoutMetrics.headerTopInset)
+			.padding(.top, embedded ? HistoryLayoutMetrics.embeddedHeaderTopInset : HistoryLayoutMetrics.headerTopInset)
 			.padding(.bottom, HistoryLayoutMetrics.headerBottomInset)
 
 			if dateSections.isEmpty && !showsHistoryCrossSearch {
@@ -478,7 +478,7 @@ struct SidebarRecentArchivesView: View {
 						selectedCloseKinds.removeAll()
 						selectedSpaceIDs.removeAll()
 					}
-					.buttonStyle(ArcPressableButtonStyle())
+					.buttonStyle(.plain)
 					.font(.system(size: 11.5, weight: .medium))
 					.foregroundColor(secondaryInk)
 				}
@@ -488,7 +488,7 @@ struct SidebarRecentArchivesView: View {
 						isFiltering = false
 						model.clearArchives()
 					}
-					.buttonStyle(ArcPressableButtonStyle())
+					.buttonStyle(.plain)
 					.font(.system(size: 11.5, weight: .medium))
 					.foregroundColor(Color.red.opacity(colors.isDark ? 0.88 : 0.82))
 				}
@@ -693,13 +693,13 @@ private struct ArchiveRowView: View {
 
 			VStack(alignment: .leading, spacing: HistoryLayoutMetrics.rowTitleSubtitleSpacing) {
 				Text(record.title.isEmpty ? displayURL : record.title)
-					.font(.system(size: embedded ? HistoryLayoutMetrics.rowTitleFontSize : 12.5, weight: .regular))
+					.font(.system(size: HistoryLayoutMetrics.rowTitleFontSize, weight: .medium))
 					.foregroundColor(primaryInk)
 					.lineLimit(1)
 					.truncationMode(.tail)
 
 				Text(displayURL)
-					.font(.system(size: embedded ? HistoryLayoutMetrics.rowSubtitleFontSize : 11))
+					.font(.system(size: HistoryLayoutMetrics.rowSubtitleFontSize))
 					.foregroundColor(secondaryInk)
 					.lineLimit(1)
 					.truncationMode(.tail)
@@ -711,25 +711,25 @@ private struct ArchiveRowView: View {
 			}
 
 			if hovered {
-				HStack(spacing: 2) {
+				HStack(spacing: 4) {
 					Button(action: onDelete) {
 						Image(systemName: "trash")
-							.font(.system(size: 13.5, weight: .regular))
+							.font(.system(size: 13, weight: .regular))
 							.foregroundColor(secondaryInk)
-							.frame(width: 28, height: 28)
+							.frame(width: 22, height: 22)
 					}
-					.buttonStyle(ArcPressableButtonStyle())
+					.buttonStyle(.plain)
 					.focusable(false)
 					.help("Delete Archive")
 					.accessibilityLabel(Text("Delete \(record.title.isEmpty ? record.url : record.title)"))
 
 					Button(action: onRestore) {
 						Image(systemName: "arrow.uturn.left")
-							.font(.system(size: 13.5, weight: .medium))
+							.font(.system(size: 13, weight: .medium))
 							.foregroundColor(primaryInk)
-							.frame(width: 28, height: 28)
+							.frame(width: 22, height: 22)
 					}
-					.buttonStyle(ArcPressableButtonStyle())
+					.buttonStyle(.plain)
 					.focusable(false)
 					.help("Restore Tab")
 					.accessibilityLabel(Text("Restore \(record.title.isEmpty ? record.url : record.title)"))
@@ -737,7 +737,7 @@ private struct ArchiveRowView: View {
 			}
 		}
 		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
-		.frame(height: embedded ? HistoryLayoutMetrics.rowHeight : 44)
+		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 		.background(
 			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)

@@ -75,8 +75,7 @@ struct SidebarSpaceSwitcherView: View {
 		availableWidth: CGFloat,
 		spaceCount: Int,
 		activeIndex: Int?,
-		hoveredIndex: Int?,
-		hasCustomIcons: [Bool]? = nil
+		hoveredIndex: Int?
 	) -> BarLayout {
 		guard spaceCount > 0 else {
 			return BarLayout(spacing: spaceButtonSpacing, itemWidths: [], compactAsDot: [], dragStride: spaceButtonStride)
@@ -85,67 +84,15 @@ struct SidebarSpaceSwitcherView: View {
 		let count = CGFloat(spaceCount)
 		let gapCount = CGFloat(max(0, spaceCount - 1))
 
-		// Tier 1: Full 28pt buttons fit comfortably; distribute extra breathing room up to 8pt
-		// across 5+ Spaces so the Space switcher spans cleanly between Library and Plus like Arc.
+		// Tier 1: Full 28pt buttons fit comfortably.
 		let fullTotal = count * spaceButtonSize + gapCount * spaceButtonSpacing
 		if fullTotal <= safeWidth {
-			let distributedSpacing: CGFloat
-			if spaceCount >= 5 && gapCount > 0 {
-				let extraPerGap = (safeWidth - count * spaceButtonSize) / gapCount
-				distributedSpacing = min(8, max(spaceButtonSpacing, extraPerGap))
-			} else {
-				distributedSpacing = spaceButtonSpacing
-			}
 			return BarLayout(
-				spacing: distributedSpacing,
+				spacing: spaceButtonSpacing,
 				itemWidths: Array(repeating: spaceButtonSize, count: spaceCount),
 				compactAsDot: Array(repeating: false, count: spaceCount),
-				dragStride: spaceButtonSize + distributedSpacing
+				dragStride: spaceButtonStride
 			)
-		}
-
-		// Tier 1.5: When custom-icon info is available, keep every slot equal-width whenever
-		// all Spaces fit at >=20pt so dots and custom icons share identical center-to-center
-		// rhythm across the bottom bar (matching Original Arc); only shrink dot slots to 16pt
-		// when the bar is too narrow for uniform >=20pt slots.
-		if let hasCustomIcons, hasCustomIcons.count == spaceCount {
-			let fullMask = (0..<spaceCount).map { idx in idx == activeIndex || hasCustomIcons[idx] }
-			let fullCount = fullMask.filter { $0 }.count
-			let dotCount = spaceCount - fullCount
-			if dotCount > 0 && fullCount > 0 {
-				let minSpacing: CGFloat = 1.5
-				let minUniformWidth: CGFloat = 20
-				if count * minUniformWidth + gapCount * minSpacing <= safeWidth {
-					let slotWidth = min(spaceButtonSize, (safeWidth - gapCount * minSpacing) / count)
-					let spacing = gapCount > 0
-						? min(8, max(minSpacing, (safeWidth - count * slotWidth) / gapCount))
-						: minSpacing
-					return BarLayout(
-						spacing: spacing,
-						itemWidths: Array(repeating: slotWidth, count: spaceCount),
-						compactAsDot: fullMask.map { !$0 },
-						dragStride: max(16, slotWidth + spacing)
-					)
-				}
-				let dotWidth: CGFloat = 16
-				let minCustomIconWidth: CGFloat = 22
-				let required = CGFloat(fullCount) * minCustomIconWidth + CGFloat(dotCount) * dotWidth + gapCount * minSpacing
-				if required <= safeWidth {
-					let idealIconWidth = min(spaceButtonSize, (safeWidth - CGFloat(dotCount) * dotWidth - gapCount * minSpacing) / CGFloat(fullCount))
-					let contentWidth = CGFloat(fullCount) * idealIconWidth + CGFloat(dotCount) * dotWidth
-					let spacing = gapCount > 0
-						? min(8, max(minSpacing, (safeWidth - contentWidth) / gapCount))
-						: minSpacing
-					let widths = fullMask.map { $0 ? idealIconWidth : dotWidth }
-					let dots = fullMask.map { !$0 }
-					return BarLayout(
-						spacing: spacing,
-						itemWidths: widths,
-						compactAsDot: dots,
-						dragStride: max(14, safeWidth / count)
-					)
-				}
-			}
 		}
 
 		// Tier 2: Compress button width down to 20pt while keeping every icon full-featured and unclipped.
@@ -362,8 +309,7 @@ struct SidebarSpaceSwitcherView: View {
 					availableWidth: proxy.size.width,
 					spaceCount: spaces.count,
 					activeIndex: activeIdx,
-					hoveredIndex: hoveredIdx,
-					hasCustomIcons: spaces.map { !$0.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+					hoveredIndex: hoveredIdx
 				)
 				HStack(spacing: barLayout.spacing) {
 					ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
@@ -656,7 +602,7 @@ struct SidebarPlusActionPopover: View {
 	static let caretWidth: CGFloat = 16
 	static let caretHeight: CGFloat = 8
 	static let caretCenterFromTrailing: CGFloat = 14
-	static let rowHeight: CGFloat = 40
+	static let rowHeight: CGFloat = 36
 	static let transitionDuration: TimeInterval = 0.20
 
 	static func resolvedWidth(sidebarWidth: CGFloat) -> CGFloat {
@@ -748,8 +694,8 @@ struct SidebarPlusActionPopover: View {
 			Rectangle()
 				.fill(dividerColor)
 				.frame(height: 1)
-				.padding(.vertical, 6)
-				.padding(.horizontal, 8)
+				.padding(.vertical, 5)
+				.padding(.horizontal, 6)
 
 			SidebarPlusActionRow(
 				title: "New Split",
@@ -773,9 +719,9 @@ struct SidebarPlusActionPopover: View {
 				model.perform(.newTab)
 			}
 		}
-		.padding(.horizontal, 10)
-		.padding(.top, 10)
-		.padding(.bottom, 10 + Self.caretHeight)
+		.padding(.horizontal, 8)
+		.padding(.top, 8)
+		.padding(.bottom, 8 + Self.caretHeight)
 		.frame(width: popoverWidth)
 		.background(
 			ArcPlusPopoverBubbleShape()
@@ -890,22 +836,22 @@ private struct SidebarPlusActionRow: View {
 
 	var body: some View {
 		Button(action: action) {
-			HStack(spacing: 12) {
+			HStack(spacing: 11) {
 				ArcPlusMenuGlyphView(glyph: glyph, color: primaryColor)
 
 				Text(title)
-					.font(.system(size: 14, weight: .medium))
+					.font(.system(size: 13.5, weight: .medium))
 					.foregroundColor(primaryColor)
 
 				Spacer(minLength: 8)
 
 				if let shortcut {
 					Text(shortcut)
-						.font(.system(size: 13, weight: .medium))
+						.font(.system(size: 12.5, weight: .medium))
 						.foregroundColor(shortcutColor)
 				}
 			}
-			.padding(.horizontal, 12)
+			.padding(.horizontal, 10)
 			.frame(height: SidebarPlusActionPopover.rowHeight)
 			.background(
 				RoundedRectangle(cornerRadius: 9, style: .continuous)

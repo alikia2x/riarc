@@ -795,28 +795,28 @@ enum HistoryLayoutMetrics {
 	static let headerControlHeight: CGFloat = 36
 	static let headerCornerRadius: CGFloat = 10
 	static let horizontalInset: CGFloat = 12
+	static var embeddedHeaderTopInset: CGFloat { SidebarHeaderView.topPadding }
 	static let headerTopInset: CGFloat = 12
-	static let headerBottomInset: CGFloat = 8
+	static let headerBottomInset: CGFloat = 6
 	static let rowOuterHorizontalInset: CGFloat = 8
-	static let scrollTrailingInset: CGFloat = 8
+	static let scrollTrailingInset: CGFloat = 18
 	static let sectionHeaderLeadingOffset: CGFloat = 8
-	static let faviconSlotSize: CGFloat = 24
+	static let faviconSlotSize: CGFloat = 20
 	static let compactFaviconSlotSize: CGFloat = 20
-	static let faviconSize: CGFloat = 18
+	static let faviconSize: CGFloat = 16
 	static let compactFaviconSize: CGFloat = 16
 	static let faviconCornerRadius: CGFloat = 4
-	static let rowHeight: CGFloat = 56
 	static let rowIconTextSpacing: CGFloat = 10
 	static let rowHorizontalPadding: CGFloat = 8
-	static let rowVerticalPadding: CGFloat = 10
-	static let rowCornerRadius: CGFloat = 12
-	static let rowTitleFontSize: CGFloat = 14
-	static let rowSubtitleFontSize: CGFloat = 12
+	static let rowVerticalPadding: CGFloat = 6.5
+	static let rowCornerRadius: CGFloat = 9
+	static let rowTitleFontSize: CGFloat = 12.5
+	static let rowSubtitleFontSize: CGFloat = 11
 	static let rowTitleSubtitleSpacing: CGFloat = 2
-	static let sectionHeaderFontSize: CGFloat = 12
+	static let sectionHeaderFontSize: CGFloat = 11.5
 	static let sectionTopSpacing: CGFloat = 16
 	static let sectionFirstTopSpacing: CGFloat = 8
-	static let sectionBottomSpacing: CGFloat = 4
+	static let sectionBottomSpacing: CGFloat = 5
 	static let scrollFadeHeight: CGFloat = 8
 	static let expandAnimationResponse: Double = 0.26
 	static let expandAnimationDamping: Double = 0.86
@@ -1023,7 +1023,7 @@ private struct SidebarHistoryStreamContentView: View {
 				}
 			}
 			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
-			.padding(.top, HistoryLayoutMetrics.headerTopInset)
+			.padding(.top, embedded ? HistoryLayoutMetrics.embeddedHeaderTopInset : HistoryLayoutMetrics.headerTopInset)
 			.padding(.bottom, HistoryLayoutMetrics.headerBottomInset)
 
 			historyListArea
@@ -1088,9 +1088,8 @@ private struct SidebarHistoryStreamContentView: View {
 		HStack(spacing: LibrarySearchFilterBarMetrics.headerControlSpacing) {
 			HStack(spacing: LibrarySearchFilterBarMetrics.searchContentSpacing) {
 				Image(systemName: "magnifyingglass")
-					.font(.system(size: LibrarySearchFilterBarMetrics.searchIconSize, weight: .medium))
+					.font(.system(size: LibrarySearchFilterBarMetrics.searchIconSize, weight: .semibold))
 					.foregroundColor(secondaryInk)
-					.frame(width: LibrarySearchFilterBarMetrics.searchIconSize, height: LibrarySearchFilterBarMetrics.searchIconSize)
 
 				TextField("Search History…", text: $filterState.rawSearchText)
 					.textFieldStyle(.plain)
@@ -1123,28 +1122,21 @@ private struct SidebarHistoryStreamContentView: View {
 			Button {
 				isFilterPopoverPresented.toggle()
 			} label: {
-				HStack(spacing: LibrarySearchFilterBarMetrics.filterContentSpacing) {
-					Image(systemName: "line.3.horizontal.decrease.circle")
+				ZStack(alignment: .topTrailing) {
+					Image(systemName: "slider.horizontal.3")
 						.font(.system(size: LibrarySearchFilterBarMetrics.filterIconSize, weight: .medium))
-						.frame(width: LibrarySearchFilterBarMetrics.filterIconSize, height: LibrarySearchFilterBarMetrics.filterIconSize)
+						.foregroundColor(
+							(filterHovered || isFilterPopoverPresented || filterState.hasNonDefaultViewOptions)
+								? primaryInk
+								: secondaryInk
+						)
+						.frame(width: HistoryLayoutMetrics.headerControlHeight, height: HistoryLayoutMetrics.headerControlHeight)
 
-					Text("Filter")
-						.font(.system(size: LibrarySearchFilterBarMetrics.filterFontSize, weight: .medium))
-						.lineLimit(1)
-				}
-				.foregroundColor(
-					(filterHovered || isFilterPopoverPresented || filterState.hasNonDefaultViewOptions)
-						? primaryInk
-						: secondaryInk
-				)
-				.padding(.horizontal, LibrarySearchFilterBarMetrics.filterHorizontalPadding)
-				.frame(height: HistoryLayoutMetrics.headerControlHeight)
-				.overlay(alignment: .topTrailing) {
 					if filterState.hasNonDefaultViewOptions {
 						Circle()
 							.fill(primaryInk.opacity(0.75))
 							.frame(width: 5, height: 5)
-							.offset(x: -6, y: 6)
+							.offset(x: -7, y: 7)
 					}
 				}
 				.background(
@@ -1941,13 +1933,13 @@ struct HistoryVisitClusterView: View {
 
 			VStack(alignment: .leading, spacing: HistoryLayoutMetrics.rowTitleSubtitleSpacing) {
 				Text(cluster.domain)
-					.font(.system(size: embedded ? HistoryLayoutMetrics.rowTitleFontSize : 12.5, weight: .medium))
+					.font(.system(size: HistoryLayoutMetrics.rowTitleFontSize, weight: .medium))
 					.foregroundColor(primaryInk)
 					.lineLimit(1)
 					.truncationMode(.tail)
 
 				Text("\(cluster.pageCount) visits · \(timeDisplay)")
-					.font(.system(size: embedded ? HistoryLayoutMetrics.rowSubtitleFontSize : 11))
+					.font(.system(size: HistoryLayoutMetrics.rowSubtitleFontSize))
 					.foregroundColor(secondaryInk.opacity(0.84))
 					.lineLimit(1)
 					.truncationMode(.tail)
@@ -1976,7 +1968,7 @@ struct HistoryVisitClusterView: View {
 			}
 		}
 		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
-		.frame(minHeight: embedded ? HistoryLayoutMetrics.rowHeight : 44)
+		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 		.background(
 			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(
@@ -2041,13 +2033,13 @@ struct HistorySiteGroupRowView: View {
 
 			VStack(alignment: .leading, spacing: HistoryLayoutMetrics.rowTitleSubtitleSpacing) {
 				Text(group.domain)
-					.font(.system(size: embedded ? HistoryLayoutMetrics.rowTitleFontSize : 12.5, weight: .medium))
+					.font(.system(size: HistoryLayoutMetrics.rowTitleFontSize, weight: .medium))
 					.foregroundColor(primaryInk)
 					.lineLimit(1)
 					.truncationMode(.tail)
 
 				Text(subtitleText)
-					.font(.system(size: embedded ? HistoryLayoutMetrics.rowSubtitleFontSize : 11))
+					.font(.system(size: HistoryLayoutMetrics.rowSubtitleFontSize))
 					.foregroundColor(secondaryInk.opacity(0.84))
 					.lineLimit(1)
 					.truncationMode(.tail)
@@ -2075,7 +2067,7 @@ struct HistorySiteGroupRowView: View {
 			}
 		}
 		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
-		.frame(minHeight: embedded ? HistoryLayoutMetrics.rowHeight : 44)
+		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 		.background(
 			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(
@@ -2168,7 +2160,7 @@ struct HistoryRowView: View {
 			HStack(spacing: HistoryLayoutMetrics.rowIconTextSpacing) {
 				if isSelected {
 					Image(systemName: "checkmark.circle.fill")
-						.font(.system(size: 16, weight: .semibold))
+						.font(.system(size: 14.5, weight: .semibold))
 						.foregroundColor(primaryInk)
 						.frame(width: slotSize, height: slotSize)
 				} else {
@@ -2178,13 +2170,13 @@ struct HistoryRowView: View {
 
 				VStack(alignment: .leading, spacing: HistoryLayoutMetrics.rowTitleSubtitleSpacing) {
 					Text(entry.displayTitle)
-						.font(.system(size: embedded ? HistoryLayoutMetrics.rowTitleFontSize : 12.5, weight: .regular))
+						.font(.system(size: HistoryLayoutMetrics.rowTitleFontSize, weight: .medium))
 						.foregroundColor(primaryInk)
 						.lineLimit(1)
 						.truncationMode(.tail)
 
 					Text(subtitleText)
-						.font(.system(size: embedded ? HistoryLayoutMetrics.rowSubtitleFontSize : 11))
+						.font(.system(size: HistoryLayoutMetrics.rowSubtitleFontSize))
 						.foregroundColor(secondaryInk.opacity(0.84))
 						.lineLimit(1)
 						.truncationMode(.tail)
@@ -2202,7 +2194,7 @@ struct HistoryRowView: View {
 								)
 								.frame(width: 24)
 								Color.clear
-									.frame(width: showFullURL ? 48 : 28)
+									.frame(width: showFullURL ? 48 : 26)
 							}
 						} else {
 							Color.black
@@ -2211,7 +2203,7 @@ struct HistoryRowView: View {
 				)
 			}
 			.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
-			.frame(height: embedded ? HistoryLayoutMetrics.rowHeight : 44)
+			.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 			.contentShape(RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous))
 			.onTapGesture {
 				let modifiers = NSApp?.currentEvent?.modifierFlags ?? []

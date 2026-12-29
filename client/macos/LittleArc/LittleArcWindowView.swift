@@ -182,7 +182,9 @@ final class LittleArcWindowModel: ObservableObject {
 
 struct LittleArcTopBarView: View {
 	static let height: CGFloat = 44
-	static let trafficLightsReservedWidth: CGFloat = 70
+	static var trafficLightsReservedWidth: CGFloat {
+		SidebarHeaderView.trafficLightClearanceWidth
+	}
 
 	@ObservedObject var model: LittleArcWindowModel
 	@Environment(\.colorScheme) private var colorScheme
@@ -286,8 +288,8 @@ struct LittleArcTopBarView: View {
 					model.onBack?()
 				}
 
-				// Clickable Profile / Space pill ("Change profile")
-				if let space = model.targetSpace {
+				// Clickable Profile / Space pill ("Change profile") — hidden when blank to avoid cramping compact launch width.
+				if !model.isBlankPage, let space = model.targetSpace {
 					profilePill(for: space)
 						.fixedSize()
 				}
@@ -297,8 +299,10 @@ struct LittleArcTopBarView: View {
 					.frame(minWidth: 120, maxWidth: .infinity)
 					.layoutPriority(1)
 
-				// Extensions button
-				extensionsButton
+				// Extensions button — hidden when blank (no loaded page).
+				if !model.isBlankPage {
+					extensionsButton
+				}
 
 				// Prominent "Open in <Space>" control + searchable Move-to-Space popover
 				openInSpaceControl

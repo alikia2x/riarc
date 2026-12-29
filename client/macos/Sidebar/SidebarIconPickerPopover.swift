@@ -203,29 +203,6 @@ enum SidebarIconPickerCatalog {
 		Dictionary(grouping: validatedSymbols, by: \.category)
 	}()
 
-	static let curatedIconNames: [String] = {
-		let preferred: [String] = [
-			"arc.planet", "arc.shapes", "arc.database", "arc.music", "arc.code", "arc.terminal", "arc.copy", "arc.campfire",
-			"arc.pizza", "arc.skull", "house.fill", "star.fill", "heart.fill", "bookmark.fill", "tag.fill", "folder.fill",
-			"briefcase.fill", "building.2.fill", "calendar", "clock.fill", "paperplane.fill", "envelope.fill", "bubble.left.fill", "bell.fill",
-			"camera.fill", "photo.fill", "film.fill", "play.rectangle.fill", "headphones", "mic.fill", "paintpalette.fill", "paintbrush.fill",
-			"hammer.fill", "wrench.and.screwdriver.fill", "gearshape.fill", "cpu.fill", "server.rack", "lock.fill", "key.fill", "shield.fill",
-			"leaf.fill", "flame.fill", "bolt.fill", "cloud.fill", "moon.fill", "sun.max.fill", "drop.fill", "snowflake",
-			"airplane", "car.fill", "tram.fill", "bicycle", "map.fill", "safari.fill", "book.fill", "graduationcap.fill"
-		]
-		var seen = Set<String>()
-		var result: [String] = []
-		for name in preferred where !seen.contains(name) && isValidSystemSymbol(name) {
-			seen.insert(name)
-			result.append(name)
-		}
-		for entry in validatedSymbols where result.count < 56 && !seen.contains(entry.name) {
-			seen.insert(entry.name)
-			result.append(entry.name)
-		}
-		return Array(result.prefix(56))
-	}()
-
 	static let validatedSymbols: [SidebarSymbolEntry] = {
 		var seen = Set<String>()
 		return rawSymbols.filter { entry in
@@ -1292,7 +1269,7 @@ struct SidebarIconPickerPopover: View {
 			resolvedInitial = initialTab
 		} else {
 			let current = selectedIcon.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-			if !current.isEmpty && SidebarIconPickerCatalog.isValidSystemSymbol(current) {
+			if current.isEmpty || SidebarIconPickerCatalog.isValidSystemSymbol(current) {
 				resolvedInitial = .icon
 			} else {
 				resolvedInitial = .emoji
@@ -1318,20 +1295,21 @@ struct SidebarIconPickerPopover: View {
 		SidebarIconPickerCatalog.searchSymbols(query: searchQuery)
 	}
 
-	private let emojiColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
-	private let symbolColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 8)
+	private let emojiColumns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 7)
+	private let symbolColumns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 8)
 
 	var body: some View {
 		VStack(spacing: 0) {
 			headerBar
-				.padding(.top, 14)
-				.padding(.horizontal, 14)
-				.padding(.bottom, 12)
+				.padding(.top, 12)
+				.padding(.horizontal, 12)
+				.padding(.bottom, 10)
+
+			searchBar
+				.padding(.horizontal, 12)
+				.padding(.bottom, 8)
 
 			if activeTab == .emoji {
-				searchBar
-					.padding(.horizontal, 14)
-					.padding(.bottom, 10)
 				emojiGridBody
 			} else {
 				symbolGridBody
@@ -1341,11 +1319,11 @@ struct SidebarIconPickerPopover: View {
 				Divider()
 					.opacity(0.6)
 				folderTintBar(selection: colorTintHex)
-					.padding(.horizontal, 14)
-					.padding(.vertical, 10)
+					.padding(.horizontal, 12)
+					.padding(.vertical, 8)
 			}
 		}
-		.frame(width: 314)
+		.frame(width: 294)
 	}
 
 	private var headerBar: some View {
@@ -1363,9 +1341,9 @@ struct SidebarIconPickerPopover: View {
 									? .white
 									: Color.primary.opacity(isDarkSurface ? 0.86 : 0.78)
 							)
-							.frame(width: 78, height: 30)
+							.frame(width: 68, height: 28)
 							.background(
-								RoundedRectangle(cornerRadius: 8, style: .continuous)
+								RoundedRectangle(cornerRadius: 7, style: .continuous)
 									.fill(
 										selected
 											? Color(red: 0.05, green: 0.50, blue: 1.0)
@@ -1373,7 +1351,7 @@ struct SidebarIconPickerPopover: View {
 									)
 							)
 							.overlay(
-								RoundedRectangle(cornerRadius: 8, style: .continuous)
+								RoundedRectangle(cornerRadius: 7, style: .continuous)
 									.strokeBorder(
 										selected
 											? Color(red: 0.25, green: 0.65, blue: 1.0).opacity(0.55)
@@ -1381,16 +1359,16 @@ struct SidebarIconPickerPopover: View {
 										lineWidth: 1.5
 									)
 							)
-							.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+							.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
 					.accessibilityLabel(Text(tab.title))
 				}
 			}
-			.padding(3)
+			.padding(2)
 			.background(
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
+				RoundedRectangle(cornerRadius: 9, style: .continuous)
 					.fill(Color.primary.opacity(isDarkSurface ? 0.14 : 0.08))
 			)
 
@@ -1440,14 +1418,14 @@ struct SidebarIconPickerPopover: View {
 				.accessibilityLabel(Text("Clear Search"))
 			}
 		}
-		.padding(.horizontal, 10)
-		.frame(height: 32)
+		.padding(.horizontal, 9)
+		.frame(height: 30)
 		.background(
-			RoundedRectangle(cornerRadius: 9, style: .continuous)
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
 				.fill(isDarkSurface ? Color.black.opacity(0.32) : Color.black.opacity(0.06))
 		)
 		.overlay(
-			RoundedRectangle(cornerRadius: 9, style: .continuous)
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
 				.strokeBorder(Color.primary.opacity(isDarkSurface ? 0.10 : 0.08), lineWidth: 0.5)
 		)
 	}
@@ -1468,7 +1446,7 @@ struct SidebarIconPickerPopover: View {
 											.padding(.horizontal, 4)
 											.padding(.top, 4)
 									}
-									LazyVGrid(columns: emojiColumns, spacing: 5) {
+									LazyVGrid(columns: emojiColumns, spacing: 3) {
 										ForEach(entries) { entry in
 											EmojiGridCell(
 												emoji: entry.emoji,
@@ -1484,12 +1462,12 @@ struct SidebarIconPickerPopover: View {
 								.id(category.id)
 							}
 						}
-						.padding(.horizontal, 14)
-						.padding(.vertical, 6)
+						.padding(.horizontal, 10)
+						.padding(.vertical, 4)
 					} else if filteredEmojis.isEmpty {
 						emptySearchState(message: "No matching emojis")
 					} else {
-						LazyVGrid(columns: emojiColumns, spacing: 5) {
+						LazyVGrid(columns: emojiColumns, spacing: 3) {
 							ForEach(filteredEmojis) { entry in
 								EmojiGridCell(
 									emoji: entry.emoji,
@@ -1501,11 +1479,11 @@ struct SidebarIconPickerPopover: View {
 								}
 							}
 						}
-						.padding(.horizontal, 14)
-						.padding(.vertical, 6)
+						.padding(.horizontal, 10)
+						.padding(.vertical, 4)
 					}
 				}
-				.frame(height: 236)
+				.frame(height: 220)
 
 				if trimmedQuery.isEmpty {
 					Divider()
@@ -1520,14 +1498,14 @@ struct SidebarIconPickerPopover: View {
 								}
 							} label: {
 								Image(systemName: category.barSymbol)
-									.font(.system(size: 14, weight: isActive ? .semibold : .regular))
+									.font(.system(size: 13.5, weight: isActive ? .semibold : .regular))
 									.foregroundColor(
 										isActive
 											? Color.primary
 											: Color.secondary.opacity(0.85)
 									)
 									.frame(maxWidth: .infinity)
-									.frame(height: 30)
+									.frame(height: 28)
 									.background(
 										RoundedRectangle(cornerRadius: 6, style: .continuous)
 											.fill(isActive ? Color.primary.opacity(isDarkSurface ? 0.14 : 0.09) : Color.clear)
@@ -1540,29 +1518,108 @@ struct SidebarIconPickerPopover: View {
 							.accessibilityLabel(Text(category.title))
 						}
 					}
-					.padding(.horizontal, 10)
-					.padding(.vertical, 8)
+					.padding(.horizontal, 8)
+					.padding(.vertical, 6)
 				}
 			}
 		}
 	}
 
 	private var symbolGridBody: some View {
-		LazyVGrid(columns: symbolColumns, spacing: 6) {
-			ForEach(SidebarIconPickerCatalog.curatedIconNames, id: \.self) { symbolName in
-				SymbolGridCell(
-					symbolName: symbolName,
-					isSelected: selectedIcon == symbolName,
-					isDarkSurface: isDarkSurface
-				) {
-					selectedIcon = symbolName
-					onSelect(symbolName)
+		ScrollViewReader { proxy in
+			VStack(spacing: 0) {
+				ScrollView(.vertical) {
+					if trimmedQuery.isEmpty {
+						LazyVStack(alignment: .leading, spacing: 8) {
+							ForEach(SidebarSymbolCategory.allCases) { category in
+								let entries = SidebarIconPickerCatalog.symbols(in: category)
+								if !entries.isEmpty {
+									VStack(alignment: .leading, spacing: 4) {
+										if category != .featured {
+											Text(category.title)
+												.font(.system(size: 11, weight: .semibold))
+												.foregroundColor(.secondary)
+												.padding(.horizontal, 4)
+												.padding(.top, 4)
+										}
+										LazyVGrid(columns: symbolColumns, spacing: 2) {
+											ForEach(entries) { entry in
+												SymbolGridCell(
+													symbolName: entry.name,
+													isSelected: selectedIcon == entry.name,
+													isDarkSurface: isDarkSurface
+												) {
+													selectedIcon = entry.name
+													onSelect(entry.name)
+												}
+											}
+										}
+									}
+									.id(category.id)
+								}
+							}
+						}
+						.padding(.horizontal, 10)
+						.padding(.vertical, 4)
+					} else if filteredSymbols.isEmpty {
+						emptySearchState(message: "No matching icons")
+					} else {
+						LazyVGrid(columns: symbolColumns, spacing: 2) {
+							ForEach(filteredSymbols) { entry in
+								SymbolGridCell(
+									symbolName: entry.name,
+									isSelected: selectedIcon == entry.name,
+									isDarkSurface: isDarkSurface
+								) {
+									selectedIcon = entry.name
+									onSelect(entry.name)
+								}
+							}
+						}
+						.padding(.horizontal, 10)
+						.padding(.vertical, 4)
+					}
+				}
+				.frame(height: 242)
+
+				if trimmedQuery.isEmpty {
+					Divider()
+						.opacity(0.6)
+					HStack(spacing: 2) {
+						ForEach(SidebarSymbolCategory.allCases) { category in
+							let isActive = activeSymbolCategory == category
+							Button {
+								activeSymbolCategory = category
+								withAnimation(.easeInOut(duration: 0.16)) {
+									proxy.scrollTo(category.id, anchor: .top)
+								}
+							} label: {
+								Image(systemName: category.barSymbol)
+									.font(.system(size: 13, weight: isActive ? .semibold : .regular))
+									.foregroundColor(
+										isActive
+											? Color.primary
+											: Color.secondary.opacity(0.85)
+									)
+									.frame(maxWidth: .infinity)
+									.frame(height: 28)
+									.background(
+										RoundedRectangle(cornerRadius: 6, style: .continuous)
+											.fill(isActive ? Color.primary.opacity(isDarkSurface ? 0.14 : 0.09) : Color.clear)
+									)
+									.contentShape(Rectangle())
+							}
+							.buttonStyle(.plain)
+							.focusable(false)
+							.help(category.title)
+							.accessibilityLabel(Text(category.title))
+						}
+					}
+					.padding(.horizontal, 8)
+					.padding(.vertical, 6)
 				}
 			}
 		}
-		.padding(.horizontal, 14)
-		.padding(.top, 4)
-		.padding(.bottom, 16)
 	}
 
 	private func folderTintBar(selection: Binding<String?>) -> some View {
@@ -1639,8 +1696,8 @@ private struct EmojiGridCell: View {
 	var body: some View {
 		Button(action: action) {
 			Text(emoji)
-				.font(.system(size: 23))
-				.frame(width: 36, height: 36)
+				.font(.system(size: 22))
+				.frame(width: 34, height: 34)
 				.background(
 					RoundedRectangle(cornerRadius: 7, style: .continuous)
 						.fill(cellFill)
@@ -1688,7 +1745,7 @@ private struct SymbolGridCell: View {
 					? Color.white.opacity(isSelected || hovered ? 0.98 : 0.92)
 					: Color.black.opacity(isSelected || hovered ? 0.90 : 0.78)
 			)
-			.frame(width: 34, height: 34)
+			.frame(width: 32, height: 32)
 			.background(
 				RoundedRectangle(cornerRadius: 7, style: .continuous)
 					.fill(cellFill)

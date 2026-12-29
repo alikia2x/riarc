@@ -356,7 +356,6 @@ final class ArcLayoutContainerView: NSView {
     private var toastTimerFireDate: Date?
     private var toastRemainingDuration: TimeInterval = 0
     private(set) var isPointerHoveringToast = false
-    private var noiseTextureObserver: NSObjectProtocol?
     private var activeToastDuration: TimeInterval = 2.0
     private var activeSharePicker: NSSharingServicePicker?
     var onPresentToastSharePicker: ((URL, NSView) -> Bool)?
@@ -437,17 +436,6 @@ final class ArcLayoutContainerView: NSView {
             self?.handleToastHoverChanged(hovered)
         }
         addSubview(toastContainer)
-        noiseTextureObserver = NotificationCenter.default.addObserver(
-            forName: BrowserAppearance.noiseTextureDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            self.themeNoiseLayer.backgroundColor = BrowserAppearance.noisePatternCGColor
-            CATransaction.commit()
-        }
         addSubview(commandBar)
         addSubview(tabSwitcherHUD)
         addSubview(windowBorderView)
@@ -625,15 +613,8 @@ final class ArcLayoutContainerView: NSView {
 
     private func syncStageChromeVisibility() {
         let hideOuterChrome = stage.isSplitMode || isHTML5FullScreen
-        stageShadowView.isHidden = hideOuterChrome
+        stageShadowView.isHidden = hideOuterChrome || stage.showsEmptyBackdrop
         stageBorderView.isHidden = hideOuterChrome
-        let colors = BrowserAppearance.colors(for: effectiveAppearance)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        stageShadowView.layer?.shadowOpacity = stage.showsEmptyBackdrop
-            ? colors.stageShadowOpacity * 0.55
-            : colors.stageShadowOpacity
-        CATransaction.commit()
         syncWindowCornerChrome()
     }
 
@@ -1937,9 +1918,6 @@ final class ArcLayoutContainerView: NSView {
     }
 
     deinit {
-        if let noiseTextureObserver {
-            NotificationCenter.default.removeObserver(noiseTextureObserver)
-        }
         permissionPopoverController.dismiss()
         toastTimer?.invalidate()
         dockingAnimation?.stop()

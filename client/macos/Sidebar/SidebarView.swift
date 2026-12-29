@@ -245,6 +245,7 @@ struct SidebarSpaceSlideViewport: View {
 						SidebarFavoritesGridView(model: slide.outgoingModel, availableWidth: width)
 						SidebarSpaceHeaderView(model: slide.outgoingModel, isOutgoingTransition: true)
 						SidebarTabListView(model: slide.outgoingModel)
+							.padding(.top, 2)
 					}
 					.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 					.compositingGroup()
@@ -270,6 +271,7 @@ struct SidebarSpaceSlideViewport: View {
 							VStack(spacing: 0) {
 								SidebarSpaceHeaderView(model: slide.outgoingModel, isOutgoingTransition: true)
 								SidebarTabListView(model: slide.outgoingModel)
+									.padding(.top, 2)
 							}
 							.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 							.compositingGroup()
@@ -286,6 +288,7 @@ struct SidebarSpaceSlideViewport: View {
 						VStack(spacing: 0) {
 							SidebarSpaceHeaderView(model: model)
 							SidebarTabListView(model: model)
+								.padding(.top, 2)
 						}
 						.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 						.compositingGroup()

@@ -82,7 +82,7 @@ final class LittleArcWindow: NSWindow {
 
 final class LittleArcTrafficLightsView: NSView {
 	private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-	private static let buttonSpacing: CGFloat = 20
+	private static var buttonSpacing: CGFloat { TrafficLightHostView.buttonSpacing }
 
 	private var buttons: [NSButton] = []
 	private weak var targetWindow: NSWindow?
@@ -280,9 +280,9 @@ final class LittleArcContentView: NSView {
 			height: barHeight
 		)
 		trafficLightsView.frame = NSRect(
-			x: 14,
+			x: SidebarContainerView.trafficLightHostOriginX,
 			y: bounds.height - barHeight + ((barHeight - 16) / 2.0).rounded(),
-			width: 56,
+			width: SidebarContainerView.trafficLightHostWidth,
 			height: 16
 		)
 		downloadsTrayHostingView.frame = NSRect(
@@ -299,7 +299,7 @@ final class LittleArcContentView: NSView {
 }
 
 final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
-	static let defaultContentSize = NSSize(width: 1185, height: 832)
+	static let defaultContentSize = NSSize(width: 860, height: 680)
 	static let blankContentSize = NSSize(width: 490, height: 329)
 	static let minimumWindowSize = NSSize(width: 600, height: 490)
 	static let cascadeStep = CGPoint(x: 30, y: -30)
@@ -638,7 +638,7 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
 		let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-		// Escape closes open popovers, cancels URL editing on loaded pages, or dismisses Little Arc.
+		// Escape closes open popovers, cancels URL editing, or closes blank Little Arc windows.
 		if event.keyCode == 53 && mods.isEmpty {
 			if model.hasAnyOpenPopover {
 				model.dismissAllPopovers()
@@ -652,8 +652,11 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 				}
 				return true
 			}
-			requestClose()
-			return true
+			if model.isBlankPage {
+				requestClose()
+				return true
+			}
+			return false
 		}
 
 		// Cmd+W closes Little Arc cleanly.

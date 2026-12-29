@@ -18,7 +18,7 @@ final class CommandBarView: NSView {
 	weak var delegate: CommandBarDelegate?
 	static let topInsetRatio: CGFloat = 1.0 / 3.0
 	static let compactWidth: CGFloat = 760
-	static let panelRadius: CGFloat = 16
+	static let panelRadius: CGFloat = 12
 	static let maxVisibleRows = 5
 	static let rowOuterHeight: CGFloat = 50
 	let model: CommandBarViewModel
@@ -279,14 +279,14 @@ final class CommandBarView: NSView {
 	}
 
 	private static let panelMask: NSImage = {
-		let size = NSSize(width: 36, height: 36)
+		let size = NSSize(width: 28, height: 28)
 		let image = NSImage(size: size, flipped: false) { rect in
 			NSColor.black.setFill()
 			NSBezierPath(roundedRect: rect, xRadius: CommandBarView.panelRadius,
 			             yRadius: CommandBarView.panelRadius).fill()
 			return true
 		}
-		image.capInsets = NSEdgeInsets(top: 17, left: 17, bottom: 17, right: 17)
+		image.capInsets = NSEdgeInsets(top: 13, left: 13, bottom: 13, right: 13)
 		image.resizingMode = .stretch
 		return image
 	}()

@@ -61,11 +61,11 @@ struct CreateProfileModalView: View {
 
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Create a new Profile")
-					.font(.system(size: 17, weight: .bold))
+					.font(.system(size: 16, weight: .bold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
 				Text("Give each Space its own history, passwords, extensions, and cookies.")
-					.font(.system(size: 13.5, weight: .regular))
+					.font(.system(size: 13, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.lineSpacing(3)
 					.fixedSize(horizontal: false, vertical: true)
@@ -124,7 +124,7 @@ struct CreateProfileModalView: View {
 				}
 			}
 
-			HStack(spacing: 10) {
+			HStack(spacing: 8) {
 				Spacer(minLength: 0)
 
 				ArcModalButton(

@@ -2,30 +2,18 @@ import AppKit
 import SwiftUI
 
 struct SidebarHeaderView: View {
-	static let topPadding: CGFloat = 8.5
-	static let bottomPadding: CGFloat = 8.0
+	static let topPadding: CGFloat = 6.5
+	static let bottomPadding: CGFloat = 6.5
 	static let toolbarRowHeight: CGFloat = 28
 	static let toolbarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let trafficLightClearanceWidth: CGFloat = 70
-	static var resolvedTrafficLightClearanceWidth: CGFloat {
-		if #available(macOS 26.0, *) {
-			return 76
-		}
-		return trafficLightClearanceWidth
-	}
 	static let navControlsSpacing: CGFloat = 8
-	static var resolvedNavControlsSpacing: CGFloat {
-		if #available(macOS 26.0, *) {
-			return 6
-		}
-		return navControlsSpacing
-	}
 	static let toolbarButtonSize: CGFloat = 28
 	static let toolbarButtonCornerRadius: CGFloat = 7
 	static let toolbarButtonVisualOverflow: CGFloat = (toolbarButtonSize - toolbarRowHeight) / 2
 	static let sidebarToggleSymbolSize: CGFloat = 15.5
 	static let toolbarNavSymbolSize: CGFloat = 15
-	static let toolbarToURLBarSpacing: CGFloat = 8.5
+	static let toolbarToURLBarSpacing: CGFloat = 6.5
 	static let urlBarHeight: CGFloat = 36
 	static let urlBarCornerRadius: CGFloat = 12
 	static let urlBarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
@@ -122,7 +110,7 @@ struct SidebarHeaderView: View {
 		VStack(spacing: Self.toolbarToURLBarSpacing) {
 			HStack(spacing: 0) {
 				Color.clear
-					.frame(width: Self.resolvedTrafficLightClearanceWidth, height: Self.toolbarRowHeight)
+					.frame(width: Self.trafficLightClearanceWidth, height: Self.toolbarRowHeight)
 					.overlay(WindowTitlebarDragArea())
 				control(
 					"sidebar.left",
@@ -135,9 +123,9 @@ struct SidebarHeaderView: View {
 				)
 				.padding(.horizontal, -Self.toolbarButtonVisualOverflow)
 				WindowTitlebarDragArea()
-					.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+					.frame(minWidth: 2, maxWidth: .infinity, maxHeight: .infinity)
 				if !model.snapshot.isActiveTabInSplitView {
-					HStack(spacing: Self.resolvedNavControlsSpacing) {
+					HStack(spacing: Self.navControlsSpacing) {
 						SidebarNavigationHistoryButton(
 							direction: .back,
 							enabled: model.snapshot.canGoBack,
@@ -218,24 +206,7 @@ struct SidebarHeaderView: View {
 								.font(.system(size: Self.urlBarFontSize, weight: .regular))
 								.foregroundColor(Color(nsColor: isEmptyLocation ? colors.placeholder : colors.urlBarText))
 								.lineLimit(1)
-								.fixedSize(horizontal: true, vertical: false)
-								.frame(maxWidth: .infinity, alignment: .leading)
-								.clipped()
-								.mask(
-									GeometryReader { textProxy in
-										let fadeWidth: CGFloat = isEmptyLocation ? 0 : min(20, textProxy.size.width * 0.25)
-										let fadeStart = max(0, 1.0 - (fadeWidth / max(1, textProxy.size.width)))
-										LinearGradient(
-											stops: [
-												.init(color: .black, location: 0.0),
-												.init(color: .black, location: fadeStart),
-												.init(color: isEmptyLocation ? .black : .clear, location: 1.0)
-											],
-											startPoint: .leading,
-											endPoint: .trailing
-										)
-									}
-								)
+								.truncationMode(.tail)
 							Spacer(minLength: 0)
 						}
 						.frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -1456,7 +1456,7 @@ final class StagePaneView: NSView {
 }
 
 final class StageSplitDividerView: NSView {
-	static let dividerWidth: CGFloat = 10
+	static let dividerWidth: CGFloat = 8
 
 	let leftPaneIndex: Int
 	private(set) var orientation: SplitOrientation

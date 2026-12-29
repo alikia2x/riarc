@@ -117,7 +117,7 @@ struct SidebarFolderRowView: View {
 	}
 
 	var body: some View {
-		HStack(spacing: 10) {
+		HStack(spacing: 9) {
 			if let customIcon = node.iconName, !customIcon.isEmpty, customIcon != "folder" {
 				SidebarSpaceIconView(
 					iconName: customIcon,
@@ -164,7 +164,7 @@ struct SidebarFolderRowView: View {
 		.opacity(isDraggedSource ? 0.30 : 1.0)
 		.animation(allowsRowAnimation ? .easeInOut(duration: 0.12) : nil, value: isDraggedSource)
 		.accessibilityLabel(Text("\(displayTitle), \(node.isCollapsed ? "collapsed" : "expanded")"))
-		.padding(.leading, 10)
+		.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.trailing, 8)
 		.frame(height: SidebarAppearance.rowHeight)
 		.background(
@@ -346,7 +346,6 @@ struct SidebarFolderRowView: View {
 		.onValueChange(of: effectivePopoverDismissToken) { _ in
 			showingAppearance = false
 		}
-		.padding(.leading, CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
