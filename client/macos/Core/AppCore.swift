@@ -7,6 +7,10 @@ import Foundation
 final class AppCore {
 	let engineGateway: EngineGateway
 	let windowTabPartitioner: WindowTabPartitioner
+	let omnibarController: OmnibarController
+	let splitAndPeekController: SplitAndPeekController
+	let webPlatformModalController: WebPlatformModalController
+	let extensionService: ExtensionService
 	let store: WorkspaceStore
 	let preferences: BrowserPreferences
 	let now: () -> Date
@@ -20,11 +24,20 @@ final class AppCore {
 		api: UnsafePointer<ri_api_v2>,
 		store: WorkspaceStore,
 		preferences: BrowserPreferences = .shared,
+		showWindow: Bool = true,
 		now: @escaping () -> Date = Date.init
 	) {
 		let gateway = EngineGateway(api: api)
 		self.engineGateway = gateway
 		self.windowTabPartitioner = WindowTabPartitioner(gateway: gateway)
+		self.omnibarController = OmnibarController(engineGateway: gateway, preferences: preferences)
+		self.splitAndPeekController = SplitAndPeekController(engineGateway: gateway, preferences: preferences)
+		self.webPlatformModalController = WebPlatformModalController(engineGateway: gateway)
+		self.extensionService = ExtensionService(
+			engineGateway: gateway,
+			preferences: preferences,
+			showWindow: showWindow
+		)
 		self.store = store
 		self.preferences = preferences
 		self.now = now
@@ -139,6 +152,8 @@ final class AppCore {
 	func shutdown() {
 		guard !isShutdown else { return }
 		isShutdown = true
+		omnibarController.clearState()
+		splitAndPeekController.reset()
 		windowTabPartitioner.unregisterAll()
 		engineGateway.invalidate()
 	}

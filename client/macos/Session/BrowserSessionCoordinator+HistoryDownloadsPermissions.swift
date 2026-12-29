@@ -324,13 +324,7 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
-		let resolvedDecision: ri_permission_decision
-		if decision == RI_PERMISSION_DISMISS && !sdkBridge.hasPermissionDismissAPI {
-			resolvedDecision = RI_PERMISSION_DENY
-		} else {
-			resolvedDecision = decision
-		}
-		let status = api.pointee.tab_respond_permission?(requestID, resolvedDecision) ?? RI_UNSUPPORTED
+		let status = webPlatformModalController.respondToPermission(requestID: requestID, decision: decision)
 		if status != RI_INVALID_HANDLE {
 			report(status, operation: "respond to permission")
 		}

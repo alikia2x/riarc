@@ -1,30 +1,7 @@
 import AppKit
 
-struct SavePageDestination: Equatable, Sendable {
-	let mainFilePath: String
-	let resourcesDir: String?
-	let saveType: ri_save_page_type
-}
-
-struct PendingAuthRequest {
-	let requestID: UInt64
-	let tabHandle: ri_handle
-	let challenge: SDKAuthChallenge
-}
-
-struct PendingJsDialogRequest {
-	let requestID: UInt64
-	let tabHandle: ri_handle
-	let dialog: SDKJsDialog
-}
-
-enum QueuedWebPlatformModal: Equatable {
-	case auth(UInt64)
-	case jsDialog(UInt64)
-}
-
 extension BrowserSessionCoordinator {
-	// MARK: - Active Downloads
+	// MARK: - Active Downloads & Modal Queue Forwarding
 
 	var activeDownloadCount: Int {
 		state.streams.downloads.reduce(0) { count, record in
@@ -33,106 +10,25 @@ extension BrowserSessionCoordinator {
 	}
 
 	var activeAuthModalRequestID: UInt64? {
-		if case .auth(let id) = activeWebPlatformModal { return id }
-		return nil
+		webPlatformModalController.activeAuthModalRequestID
 	}
 
 	var activeJsDialogModalRequestID: UInt64? {
-		if case .jsDialog(let id) = activeWebPlatformModal { return id }
-		return nil
-	}
-
-	// MARK: - Unified FIFO Modal Queue
-
-	private func enqueueWebPlatformModal(_ entry: QueuedWebPlatformModal) {
-		if activeWebPlatformModal != entry && !webPlatformModalQueue.contains(entry) {
-			webPlatformModalQueue.append(entry)
-		}
-		presentNextWebPlatformModalIfNeeded()
+		webPlatformModalController.activeJsDialogModalRequestID
 	}
 
 	func presentNextWebPlatformModalIfNeeded() {
-		guard !isStopped, activeWebPlatformModal == nil else { return }
-		guard !ArcModalPresenter.isPresented(in: window) else { return }
-		while !webPlatformModalQueue.isEmpty {
-			let next = webPlatformModalQueue.removeFirst()
-			switch next {
-			case .auth(let requestID):
-				guard let request = pendingAuthRequests[requestID] else { continue }
-				presentAuthModal(for: request)
-				return
-			case .jsDialog(let requestID):
-				guard let request = pendingJsDialogs[requestID] else { continue }
-				presentJsDialogModal(for: request)
-				return
-			}
-		}
-	}
-
-	private func removeQueuedModal(_ entry: QueuedWebPlatformModal) {
-		webPlatformModalQueue.removeAll { $0 == entry }
-	}
-
-	private func dismissOverlayIfActive(for entry: QueuedWebPlatformModal) {
-		guard let overlay = ArcModalPresenter.activeOverlay(in: window) else { return }
-		let matches: Bool
-		switch entry {
-		case .auth(let requestID):
-			matches = overlay.modalID == .httpAuth(requestID)
-		case .jsDialog(let requestID):
-			matches = overlay.modalID == .jsDialog(requestID) || overlay.modalID == .beforeUnload(requestID)
-		}
-		if matches {
-			ArcModalPresenter.dismiss(in: window, animated: false, notify: false)
-		}
+		webPlatformModalController.presentNextModalIfNeeded(in: window)
 	}
 
 	// MARK: - HTTP Auth
 
 	func handleAuthRequested(_ event: EngineEvent) {
-		guard let challenge = event.authChallenge else {
-			_ = sdkBridge.respondAuth(requestID: event.requestID, accept: false)
-			return
-		}
-		let request = PendingAuthRequest(
-			requestID: event.requestID,
-			tabHandle: event.tab,
-			challenge: challenge
-		)
-		pendingAuthRequests[event.requestID] = request
-		enqueueWebPlatformModal(.auth(event.requestID))
+		webPlatformModalController.handleAuthRequested(event, in: window)
 	}
 
 	func handleAuthCancelled(_ event: EngineEvent) {
-		let entry = QueuedWebPlatformModal.auth(event.requestID)
-		removeQueuedModal(entry)
-		guard pendingAuthRequests.removeValue(forKey: event.requestID) != nil else { return }
-		if activeWebPlatformModal == entry {
-			activeWebPlatformModal = nil
-			dismissOverlayIfActive(for: entry)
-			presentNextWebPlatformModalIfNeeded()
-		}
-	}
-
-	private func presentAuthModal(for request: PendingAuthRequest) {
-		activeWebPlatformModal = .auth(request.requestID)
-		prepareForOverlayFocus()
-		let modalState = HTTPAuthModalState(requestID: request.requestID, challenge: request.challenge)
-		HTTPAuthModalPresenter.present(
-			in: window,
-			state: modalState,
-			onSubmit: { [weak self] username, password in
-				self?.respondToAuthRequest(
-					request.requestID,
-					accept: true,
-					username: username,
-					password: password
-				)
-			},
-			onCancel: { [weak self] in
-				self?.respondToAuthRequest(request.requestID, accept: false)
-			}
-		)
+		webPlatformModalController.handleAuthCancelled(event, in: window)
 	}
 
 	@discardableResult
@@ -142,103 +38,27 @@ extension BrowserSessionCoordinator {
 		username: String? = nil,
 		password: String? = nil
 	) -> ri_status {
-		return respondToAuthRequest(
+		webPlatformModalController.respondToAuthRequest(
 			requestID,
 			accept: accept,
 			username: username,
 			password: password,
+			in: window,
 			advanceQueue: true
 		)
-	}
-
-	@discardableResult
-	private func respondToAuthRequest(
-		_ requestID: UInt64,
-		accept: Bool,
-		username: String?,
-		password: String?,
-		advanceQueue: Bool
-	) -> ri_status {
-		let entry = QueuedWebPlatformModal.auth(requestID)
-		removeQueuedModal(entry)
-		guard pendingAuthRequests.removeValue(forKey: requestID) != nil else {
-			return RI_INVALID_HANDLE
-		}
-		let wasActive = (activeWebPlatformModal == entry)
-		if wasActive {
-			dismissOverlayIfActive(for: entry)
-		}
-		// Keep activeWebPlatformModal set during the SDK callback so any synchronous
-		// re-entrant request appends to the FIFO queue instead of jumping ahead.
-		let status = sdkBridge.respondAuth(
-			requestID: requestID,
-			accept: accept,
-			username: username,
-			password: password
-		)
-		if wasActive && activeWebPlatformModal == entry {
-			activeWebPlatformModal = nil
-		}
-		if advanceQueue {
-			presentNextWebPlatformModalIfNeeded()
-		}
-		return status
 	}
 
 	// MARK: - JavaScript Dialogs & beforeunload
 
 	func handleJsDialogRequested(_ event: EngineEvent) {
-		guard var dialog = event.jsDialog else {
-			_ = sdkBridge.respondJsDialog(requestID: event.requestID, accept: false)
-			return
-		}
-		let origin = event.url ?? ""
-		if dialog.origin.isEmpty && !origin.isEmpty {
-			dialog = SDKJsDialog(
-				type: dialog.type,
-				origin: origin,
-				message: dialog.message,
-				defaultPromptText: dialog.defaultPromptText,
-				isReload: dialog.isReload
-			)
-		}
-		let request = PendingJsDialogRequest(
-			requestID: event.requestID,
-			tabHandle: event.tab,
-			dialog: dialog
-		)
-		pendingJsDialogs[event.requestID] = request
-		enqueueWebPlatformModal(.jsDialog(event.requestID))
+		webPlatformModalController.handleJsDialogRequested(event, in: window)
 	}
 
 	func handleJsDialogCancelled(_ event: EngineEvent) {
-		let entry = QueuedWebPlatformModal.jsDialog(event.requestID)
-		removeQueuedModal(entry)
-		guard let removed = pendingJsDialogs.removeValue(forKey: event.requestID) else { return }
-		if activeWebPlatformModal == entry {
-			activeWebPlatformModal = nil
-			dismissOverlayIfActive(for: entry)
-		}
-		if removed.dialog.type == .beforeUnload {
-			pendingBeforeUnloadCloseItemIDs.removeValue(forKey: removed.tabHandle)
-			removeBeforeUnloadQuitHandle(removed.tabHandle)
-		}
-		presentNextWebPlatformModalIfNeeded()
-	}
-
-	private func presentJsDialogModal(for request: PendingJsDialogRequest) {
-		activeWebPlatformModal = .jsDialog(request.requestID)
-		prepareForOverlayFocus()
-		let modalState = JsDialogModalState(requestID: request.requestID, dialog: request.dialog)
-		JsDialogModalPresenter.present(
+		webPlatformModalController.handleJsDialogCancelled(
+			event,
 			in: window,
-			state: modalState,
-			onAccept: { [weak self] promptText in
-				self?.respondToJsDialog(request.requestID, accept: true, promptText: promptText)
-			},
-			onCancel: { [weak self] in
-				self?.respondToJsDialog(request.requestID, accept: false)
-			}
+			hasLiveTab: { state.tabRuntime.itemID(forHandle: $0) != nil }
 		)
 	}
 
@@ -248,155 +68,49 @@ extension BrowserSessionCoordinator {
 		accept: Bool,
 		promptText: String? = nil
 	) -> ri_status {
-		return respondToJsDialog(
+		webPlatformModalController.respondToJsDialog(
 			requestID,
 			accept: accept,
 			promptText: promptText,
+			in: window,
 			advanceQueue: true
 		)
 	}
 
-	@discardableResult
-	private func respondToJsDialog(
-		_ requestID: UInt64,
-		accept: Bool,
-		promptText: String?,
-		advanceQueue: Bool
-	) -> ri_status {
-		let entry = QueuedWebPlatformModal.jsDialog(requestID)
-		removeQueuedModal(entry)
-		guard pendingJsDialogs.removeValue(forKey: requestID) != nil else {
-			return RI_INVALID_HANDLE
-		}
-		let wasActive = (activeWebPlatformModal == entry)
-		if wasActive {
-			dismissOverlayIfActive(for: entry)
-		}
-		let status = sdkBridge.respondJsDialog(
-			requestID: requestID,
-			accept: accept,
-			promptText: promptText
-		)
-		if wasActive && activeWebPlatformModal == entry {
-			activeWebPlatformModal = nil
-		}
-		if advanceQueue {
-			presentNextWebPlatformModalIfNeeded()
-		}
-		return status
-	}
-
 	func dispatchBeforeUnloadForCloseIfNeeded(itemID: UUID) -> Bool {
-		guard let handle = state.tabRuntime.handle(forItemID: itemID) else { return false }
-		if pendingBeforeUnloadBypassHandles.remove(handle) != nil {
-			return false
-		}
-		guard sdkBridge.hasJsDialogsAPI, sdkBridge.needBeforeUnload(forTab: handle) else {
-			return false
-		}
-		if pendingBeforeUnloadCloseItemIDs[handle] != nil {
-			return true
-		}
-		pendingBeforeUnloadCloseItemIDs[handle] = itemID
-		let status = sdkBridge.dispatchBeforeUnload(forTab: handle, autoCancel: false)
-		if status != RI_OK {
-			pendingBeforeUnloadCloseItemIDs.removeValue(forKey: handle)
-			return false
-		}
-		return true
+		webPlatformModalController.dispatchBeforeUnloadForCloseIfNeeded(
+			itemID: itemID,
+			handle: state.tabRuntime.handle(forItemID: itemID)
+		)
 	}
 
 	func dispatchBeforeUnloadForQuitIfNeeded() -> Bool {
-		guard sdkBridge.hasJsDialogsAPI else { return false }
-		let needingHandles = state.tabRuntime.allRuntimes
-			.map(\.handle)
-			.filter { sdkBridge.needBeforeUnload(forTab: $0) }
-			.sorted()
-		guard !needingHandles.isEmpty else {
-			return false
-		}
-		pendingBeforeUnloadQuitQueue = needingHandles
-		activeBeforeUnloadQuitHandle = nil
-		pendingQuitAfterBeforeUnload = true
-		let dispatched = dispatchNextBeforeUnloadForQuit()
-		if !dispatched {
-			pendingQuitAfterBeforeUnload = false
-		}
-		return dispatched
-	}
-
-	@discardableResult
-	private func dispatchNextBeforeUnloadForQuit() -> Bool {
-		while !pendingBeforeUnloadQuitQueue.isEmpty {
-			let nextHandle = pendingBeforeUnloadQuitQueue.removeFirst()
-			guard state.tabRuntime.itemID(forHandle: nextHandle) != nil else { continue }
-			activeBeforeUnloadQuitHandle = nextHandle
-			let status = sdkBridge.dispatchBeforeUnload(forTab: nextHandle, autoCancel: false)
-			if status == RI_OK {
-				return true
-			}
-			activeBeforeUnloadQuitHandle = nil
-		}
-		return false
-	}
-
-	private func removeBeforeUnloadQuitHandle(_ handle: ri_handle) {
-		pendingBeforeUnloadQuitQueue.removeAll { $0 == handle }
-		if activeBeforeUnloadQuitHandle == handle {
-			activeBeforeUnloadQuitHandle = nil
-			if pendingQuitAfterBeforeUnload && !dispatchNextBeforeUnloadForQuit() {
-				pendingQuitAfterBeforeUnload = false
-			}
-		} else if pendingBeforeUnloadQuitQueue.isEmpty && activeBeforeUnloadQuitHandle == nil {
-			pendingQuitAfterBeforeUnload = false
-		}
+		webPlatformModalController.dispatchBeforeUnloadForQuitIfNeeded(
+			liveHandles: state.tabRuntime.allRuntimes.map(\.handle),
+			hasLiveTab: { state.tabRuntime.itemID(forHandle: $0) != nil }
+		)
 	}
 
 	func handleBeforeUnloadCompleted(_ event: EngineEvent) {
-		let proceed = event.booleanFlag != 0
-		let handle = event.tab
-		if let closeItemID = pendingBeforeUnloadCloseItemIDs.removeValue(forKey: handle) {
-			if proceed {
-				pendingBeforeUnloadBypassHandles.insert(handle)
-				closeItem(closeItemID)
-			}
+		let outcome = webPlatformModalController.handleBeforeUnloadCompleted(
+			event,
+			hasLiveTab: { state.tabRuntime.itemID(forHandle: $0) != nil }
+		)
+		if let closeItemID = outcome.closeItemID {
+			closeItem(closeItemID)
 		}
-		let isTrackedQuitHandle = (activeBeforeUnloadQuitHandle == handle)
-			|| pendingBeforeUnloadQuitQueue.contains(handle)
-		if isTrackedQuitHandle {
-			if proceed {
-				pendingBeforeUnloadQuitQueue.removeAll { $0 == handle }
-				if activeBeforeUnloadQuitHandle == handle {
-					activeBeforeUnloadQuitHandle = nil
-				}
-				if activeBeforeUnloadQuitHandle == nil && !dispatchNextBeforeUnloadForQuit() && pendingQuitAfterBeforeUnload {
-					pendingQuitAfterBeforeUnload = false
-					_ = api.pointee.request_quit?()
-				}
-			} else {
-				activeBeforeUnloadQuitHandle = nil
-				pendingBeforeUnloadQuitQueue.removeAll()
-				pendingQuitAfterBeforeUnload = false
-			}
+		if outcome.shouldRequestQuit {
+			_ = api.pointee.request_quit?()
 		}
 	}
 
 	// MARK: - Password & Autofill Prompts
 
 	func handlePasswordPromptRequested(_ event: EngineEvent) {
-		guard let prompt = event.passwordPrompt else {
+		guard let prompt = event.passwordPrompt,
+		      let itemID = state.tabRuntime.itemID(forHandle: event.tab) else {
 			_ = sdkBridge.respondPasswordPrompt(
-				requestID: event.requestID,
-				decision: RI_PASSWORD_PROMPT_DISMISS,
-				editedUsername: nil
-			)
-			return
-		}
-		guard let itemID = state.tabRuntime.itemID(forHandle: event.tab) else {
-			_ = sdkBridge.respondPasswordPrompt(
-				requestID: event.requestID,
-				decision: RI_PASSWORD_PROMPT_DISMISS,
-				editedUsername: nil
+				requestID: event.requestID, decision: RI_PASSWORD_PROMPT_DISMISS, editedUsername: nil
 			)
 			return
 		}
@@ -415,17 +129,10 @@ extension BrowserSessionCoordinator {
 	}
 
 	func handleAutofillPromptRequested(_ event: EngineEvent) {
-		guard let prompt = event.autofillPrompt else {
+		guard let prompt = event.autofillPrompt,
+		      let itemID = state.tabRuntime.itemID(forHandle: event.tab) else {
 			_ = sdkBridge.respondAutofillPrompt(
-				requestID: event.requestID,
-				decision: RI_AUTOFILL_PROMPT_DISMISS
-			)
-			return
-		}
-		guard let itemID = state.tabRuntime.itemID(forHandle: event.tab) else {
-			_ = sdkBridge.respondAutofillPrompt(
-				requestID: event.requestID,
-				decision: RI_AUTOFILL_PROMPT_DISMISS
+				requestID: event.requestID, decision: RI_AUTOFILL_PROMPT_DISMISS
 			)
 			return
 		}
@@ -452,14 +159,12 @@ extension BrowserSessionCoordinator {
 				changed = runtime.pendingCredentialPrompts.count != before
 			}
 		} else {
-			for runtime in state.tabRuntime.allRuntimes {
-				if runtime.pendingCredentialPrompts.contains(where: { $0.id == id }) {
-					state.tabRuntime.mutateRuntime(forItemID: runtime.itemID) { rt in
-						rt.pendingCredentialPrompts.removeAll { $0.id == id }
-					}
-					changed = true
-					break
+			for runtime in state.tabRuntime.allRuntimes where runtime.pendingCredentialPrompts.contains(where: { $0.id == id }) {
+				state.tabRuntime.mutateRuntime(forItemID: runtime.itemID) { rt in
+					rt.pendingCredentialPrompts.removeAll { $0.id == id }
 				}
+				changed = true
+				break
 			}
 		}
 		if changed {
@@ -476,9 +181,7 @@ extension BrowserSessionCoordinator {
 	) -> ri_status {
 		removeCredentialPrompt(id: "password:\(requestID)", tabHandle: 0)
 		return sdkBridge.respondPasswordPrompt(
-			requestID: requestID,
-			decision: decision,
-			editedUsername: editedUsername
+			requestID: requestID, decision: decision, editedUsername: editedUsername
 		)
 	}
 
@@ -488,10 +191,7 @@ extension BrowserSessionCoordinator {
 		decision: ri_autofill_prompt_decision
 	) -> ri_status {
 		removeCredentialPrompt(id: "autofill:\(requestID)", tabHandle: 0)
-		return sdkBridge.respondAutofillPrompt(
-			requestID: requestID,
-			decision: decision
-		)
+		return sdkBridge.respondAutofillPrompt(requestID: requestID, decision: decision)
 	}
 
 	func syncCredentialPopover(requestingItemID: UUID? = nil) {
@@ -516,8 +216,7 @@ extension BrowserSessionCoordinator {
 		}
 		let anchor = layout.resolvePermissionPopoverAnchor(requestingItemID: requestingItemID ?? resolvedItemID)
 		let isDarkChrome = BrowserAppearance.chromeUsesDarkAppearance(
-			for: layout.activeTheme,
-			effectiveAppearance: layout.effectiveAppearance
+			for: layout.activeTheme, effectiveAppearance: layout.effectiveAppearance
 		)
 		credentialPopoverController.sync(
 			prompt: resolvedPrompt,
@@ -542,9 +241,7 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func exitPictureInPicture(forItemID itemID: UUID) -> ri_status {
-		guard let handle = state.tabRuntime.handle(forItemID: itemID) else {
-			return RI_INVALID_HANDLE
-		}
+		guard let handle = state.tabRuntime.handle(forItemID: itemID) else { return RI_INVALID_HANDLE }
 		return sdkBridge.exitPictureInPicture(forTab: handle)
 	}
 
@@ -593,34 +290,21 @@ extension BrowserSessionCoordinator {
 			let stem = url.deletingPathExtension().lastPathComponent
 			resourcesDir = url.deletingLastPathComponent().appendingPathComponent("\(stem)_files").path
 		}
-		return SavePageDestination(
-			mainFilePath: url.path,
-			resourcesDir: resourcesDir,
-			saveType: saveType
-		)
+		return SavePageDestination(mainFilePath: url.path, resourcesDir: resourcesDir, saveType: saveType)
 	}
 
 	@discardableResult
 	func savePageAsForActiveTab() -> ri_status {
-		guard let handle = state.activeAttachedHandle,
-		      sdkBridge.hasSavePageAPI else {
-			return RI_UNSUPPORTED
-		}
+		guard let handle = state.activeAttachedHandle, sdkBridge.hasSavePageAPI else { return RI_UNSUPPORTED }
 		let item = state.activeItem
-		let suggestedTitle = item?.displayTitle ?? "page"
-		let currentURL = item?.effectiveURL ?? ""
-		guard let destination = savePagePanelProvider(suggestedTitle, currentURL) else {
+		guard let destination = savePagePanelProvider(item?.displayTitle ?? "page", item?.effectiveURL ?? "") else {
 			return RI_CANCELLED
 		}
 		let status = sdkBridge.savePage(
-			forTab: handle,
-			mainFilePath: destination.mainFilePath,
-			resourcesDir: destination.resourcesDir,
-			saveType: destination.saveType
+			forTab: handle, mainFilePath: destination.mainFilePath,
+			resourcesDir: destination.resourcesDir, saveType: destination.saveType
 		)
-		if status != RI_CANCELLED {
-			report(status, operation: "save page")
-		}
+		if status != RI_CANCELLED { report(status, operation: "save page") }
 		return status
 	}
 
@@ -631,22 +315,17 @@ extension BrowserSessionCoordinator {
 		let spec = preferences.downloadPrefsSyncSpec
 		guard lastSyncedDownloadPrefsByProfileID[profileID] != spec else { return }
 		let status = sdkBridge.setDownloadPrefs(
-			forProfile: profileHandle,
-			downloadDir: spec.directory,
+			forProfile: profileHandle, downloadDir: spec.directory,
 			promptForDownload: spec.promptForDownload ? 1 : 0
 		)
-		if status == RI_OK {
-			lastSyncedDownloadPrefsByProfileID[profileID] = spec
-		}
+		if status == RI_OK { lastSyncedDownloadPrefsByProfileID[profileID] = spec }
 	}
 
 	func syncDownloadPrefsToAllLoadedProfiles() {
 		guard !isStopped, sdkBridge.hasDownloadPrefsAPI else { return }
 		for profile in state.snapshot.profiles {
 			guard state.isProfileReady(profile.id),
-			      let handle = state.profileRuntime.handle(forProfileID: profile.id) else {
-				continue
-			}
+			      let handle = state.profileRuntime.handle(forProfileID: profile.id) else { continue }
 			syncDownloadPrefsToProfile(profileID: profile.id, profileHandle: handle)
 		}
 	}
@@ -662,29 +341,16 @@ extension BrowserSessionCoordinator {
 		title: String
 	) -> Bool {
 		guard let anchor = sourceItem ?? state.activeItem,
-		      anchor.kind == .tab,
-		      anchor.section != .favorite,
-		      anchor.spaceID != nil,
-		      anchor.profileID == profileID else {
-			return false
-		}
+		      anchor.kind == .tab, anchor.section != .favorite,
+		      anchor.spaceID != nil, anchor.profileID == profileID else { return false }
 		if let existingGroup = state.splitGroup(forItem: anchor.id),
-		   state.splitMembers(for: existingGroup.id).count >= SplitGroupRecord.maxPaneCount {
-			return false
-		}
-		let resolvedTitle = title.isEmpty ? url : title
+		   state.splitMembers(for: existingGroup.id).count >= SplitGroupRecord.maxPaneCount { return false }
 		let createdItem = insertTodayTab(
-			handle: handle,
-			profileID: profileID,
-			sourceItem: anchor,
-			url: url.isEmpty ? nil : url,
-			title: resolvedTitle,
-			insertAtTopByDefault: false,
-			inBackground: false
+			handle: handle, profileID: profileID, sourceItem: anchor,
+			url: url.isEmpty ? nil : url, title: title.isEmpty ? url : title,
+			insertAtTopByDefault: false, inBackground: false
 		)
-		guard createdItem, let newItemID = state.tabRuntime.itemID(forHandle: handle) else {
-			return false
-		}
+		guard createdItem, let newItemID = state.tabRuntime.itemID(forHandle: handle) else { return false }
 		do {
 			if let existingGroup = state.splitGroup(forItem: anchor.id) {
 				let members = state.splitMembers(for: existingGroup.id)
@@ -705,38 +371,18 @@ extension BrowserSessionCoordinator {
 	// MARK: - Teardown & Cancellation
 
 	func cancelQueuedPromptsForNavigation(tabHandle handle: ri_handle) {
-		let authIDs = pendingAuthRequests.filter { $0.value.tabHandle == handle }.map(\.key)
-		for id in authIDs {
-			_ = respondToAuthRequest(id, accept: false, username: nil, password: nil, advanceQueue: false)
-		}
-		let dialogIDs = pendingJsDialogs.filter { $0.value.tabHandle == handle }.map(\.key)
-		for id in dialogIDs {
-			_ = respondToJsDialog(id, accept: false, promptText: nil, advanceQueue: false)
-		}
-		if !authIDs.isEmpty || !dialogIDs.isEmpty {
-			presentNextWebPlatformModalIfNeeded()
-		}
+		webPlatformModalController.cancelQueuedPromptsForNavigation(tabHandle: handle, in: window)
 	}
 
 	func cancelWebPlatformState(forTabHandle handle: ri_handle) {
-		pendingBeforeUnloadBypassHandles.remove(handle)
-		pendingBeforeUnloadCloseItemIDs.removeValue(forKey: handle)
-		removeBeforeUnloadQuitHandle(handle)
-
-		let authIDs = pendingAuthRequests.filter { $0.value.tabHandle == handle }.map(\.key)
-		for id in authIDs {
-			_ = respondToAuthRequest(id, accept: false, username: nil, password: nil, advanceQueue: false)
-		}
-
-		let dialogIDs = pendingJsDialogs.filter { $0.value.tabHandle == handle }.map(\.key)
-		for id in dialogIDs {
-			_ = respondToJsDialog(id, accept: false, promptText: nil, advanceQueue: false)
-		}
-
+		webPlatformModalController.cancelState(
+			forTabHandle: handle,
+			in: window,
+			hasLiveTab: { state.tabRuntime.itemID(forHandle: $0) != nil }
+		)
 		if let itemID = state.tabRuntime.itemID(forHandle: handle),
 		   let runtime = state.tabRuntime.runtime(forItemID: itemID) {
-			let credentials = runtime.pendingCredentialPrompts
-			for prompt in credentials {
+			for prompt in runtime.pendingCredentialPrompts {
 				switch prompt {
 				case .password(let pw):
 					_ = respondToPasswordPrompt(requestID: pw.requestID, decision: RI_PASSWORD_PROMPT_DISMISS)
@@ -745,29 +391,10 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
-
-		if !authIDs.isEmpty || !dialogIDs.isEmpty {
-			presentNextWebPlatformModalIfNeeded()
-		}
 	}
 
 	func cancelAllWebPlatformState() {
-		webPlatformModalQueue.removeAll()
-		activeBeforeUnloadQuitHandle = nil
-		pendingBeforeUnloadQuitQueue.removeAll()
-		pendingQuitAfterBeforeUnload = false
-		pendingBeforeUnloadBypassHandles.removeAll()
-		pendingBeforeUnloadCloseItemIDs.removeAll()
-
-		let authIDs = Array(pendingAuthRequests.keys)
-		for id in authIDs {
-			_ = respondToAuthRequest(id, accept: false, username: nil, password: nil, advanceQueue: false)
-		}
-		let dialogIDs = Array(pendingJsDialogs.keys)
-		for id in dialogIDs {
-			_ = respondToJsDialog(id, accept: false, promptText: nil, advanceQueue: false)
-		}
-		activeWebPlatformModal = nil
+		webPlatformModalController.cancelAllState(in: window)
 		for runtime in state.tabRuntime.allRuntimes {
 			for prompt in runtime.pendingCredentialPrompts {
 				switch prompt {
@@ -778,7 +405,5 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
-		credentialPopoverController.dismiss()
-		credentialPopoverModel.setPrompt(nil)
 	}
 }

@@ -187,6 +187,15 @@ final class ExtensionsController {
 	private var pendingPopupAnchorExtensionID: String?
 	private var activeActionMenuRequestID: UInt64?
 
+	/// Default window identifier used when `invokeAction` is called without an explicit window ID.
+	var defaultWindowID: WindowID = WindowID()
+	/// Synchronous callback invoked immediately when `tab_invoke_extension_action` returns a valid `out_popup`.
+	var onPopupActionInvoked: ((ri_handle, String, ri_handle, WindowID, NSRect?) -> Void)?
+	/// Lookup/consumption callback invoked when `RI_EXTENSION_POPUP_OPENED` drains asynchronously.
+	var onConsumePopupAttribution: ((ri_handle) -> ExtensionPopupAttribution?)?
+	/// Cleanup callback invoked when `RI_EXTENSION_POPUP_CLOSED` drains.
+	var onPopupClosed: ((ri_handle) -> Void)?
+
 	/// Test hook allowing headless menu selection verification without opening an AppKit tracking loop.
 	var actionMenuPresenterOverride: ((SDKExtensionActionMenuSnapshot, NSView) -> Int32?)?
 
@@ -424,6 +433,7 @@ final class ExtensionsController {
 	func invokeAction(
 		extensionID: String,
 		tabHandle explicitTabHandle: ri_handle? = nil,
+		windowID: WindowID? = nil,
 		anchorScreenRect: NSRect? = nil
 	) -> ri_status {
 		guard sdkBridge.hasExtensionsAPI else { return RI_UNSUPPORTED }
@@ -447,7 +457,9 @@ final class ExtensionsController {
 		pendingPopupAnchorExtensionID = extensionID
 
 		let (popupHandle, status) = sdkBridge.invokeExtensionAction(tab: targetTab, extensionID: extensionID)
-		if status != RI_OK || popupHandle == 0 {
+		if status == RI_OK && popupHandle != 0 {
+			onPopupActionInvoked?(popupHandle, extensionID, targetTab, windowID ?? defaultWindowID, anchorScreenRect)
+		} else {
 			if pendingPopupAnchorExtensionID == extensionID {
 				pendingPopupAnchorRect = nil
 				pendingPopupAnchorExtensionID = nil
@@ -656,8 +668,16 @@ final class ExtensionsController {
 		      popupEvent.popupHandle != 0 else {
 			return
 		}
+		let attribution = onConsumePopupAttribution?(popupEvent.popupHandle)
 		let anchorRect: NSRect?
-		if pendingPopupAnchorExtensionID == popupEvent.extensionID, let saved = pendingPopupAnchorRect {
+		if let attributedRect = attribution?.anchorScreenRect {
+			anchorRect = attributedRect
+		} else if attribution != nil {
+			anchorRect = delegate?.extensionsControllerAnchorScreenRect(
+				forExtensionID: popupEvent.extensionID,
+				preferredView: nil
+			)
+		} else if pendingPopupAnchorExtensionID == popupEvent.extensionID, let saved = pendingPopupAnchorRect {
 			anchorRect = saved
 		} else {
 			anchorRect = delegate?.extensionsControllerAnchorScreenRect(
@@ -665,8 +685,10 @@ final class ExtensionsController {
 				preferredView: nil
 			)
 		}
-		pendingPopupAnchorRect = nil
-		pendingPopupAnchorExtensionID = nil
+		if pendingPopupAnchorExtensionID == popupEvent.extensionID {
+			pendingPopupAnchorRect = nil
+			pendingPopupAnchorExtensionID = nil
+		}
 		viewState.updateActivePopup(extensionID: popupEvent.extensionID, tabHandle: popupEvent.tabHandle)
 		delegate?.extensionsControllerPresentPopup(event: popupEvent, anchorScreenRect: anchorRect)
 	}
@@ -682,6 +704,7 @@ final class ExtensionsController {
 	private func handlePopupClosed(_ event: EngineEvent) {
 		let popupHandle = event.extensionPopup?.popupHandle ?? event.relatedTab
 		guard popupHandle != 0 else { return }
+		onPopupClosed?(popupHandle)
 		if let active = delegate?.extensionsControllerActivePopupHandle(), active.handle == popupHandle {
 			viewState.updateActivePopup(extensionID: nil, tabHandle: 0)
 		}

@@ -132,14 +132,65 @@ final class TabRuntimeRegistry {
 	var warmWebViewPoolCapacity: Int = TabRuntimeRegistry.defaultWarmWebViewPoolCapacity
 	private(set) var warmPooledHandles: [ri_handle] = []
 
-	// Peek tab & its DevTools/provisional metadata
-	var activePeek: PeekTabState? = nil
-	var peekProvisionalURL: String? = nil
-	var peekDevToolsState: SDKDevToolsState? = nil
-	var peekLegacyDevToolsOpen: Bool? = nil
-	var peekActiveDevToolsPanel: DeveloperModeDevToolsPanel? = nil
-	var peekAttachedDockedDevToolsHostID: ObjectIdentifier? = nil
-	var peekPendingInspectDevTools: Bool = false
+	// Peek tab & its DevTools/provisional metadata (delegated to SplitAndPeekController when attached)
+	weak var splitAndPeekController: SplitAndPeekController?
+	private var localActivePeek: PeekTabState?
+	private var localPeekProvisionalURL: String?
+	private var localPeekDevToolsState: SDKDevToolsState?
+	private var localPeekLegacyDevToolsOpen: Bool?
+	private var localPeekActiveDevToolsPanel: DeveloperModeDevToolsPanel?
+	private var localPeekAttachedDockedDevToolsHostID: ObjectIdentifier?
+	private var localPeekPendingInspectDevTools: Bool = false
+
+	var activePeek: PeekTabState? {
+		get { splitAndPeekController?.activePeek ?? localActivePeek }
+		set {
+			if let controller = splitAndPeekController { controller.activePeek = newValue }
+			else { localActivePeek = newValue }
+		}
+	}
+	var peekProvisionalURL: String? {
+		get { splitAndPeekController?.peekProvisionalURL ?? localPeekProvisionalURL }
+		set {
+			if let controller = splitAndPeekController { controller.peekProvisionalURL = newValue }
+			else { localPeekProvisionalURL = newValue }
+		}
+	}
+	var peekDevToolsState: SDKDevToolsState? {
+		get { splitAndPeekController?.peekDevToolsState ?? localPeekDevToolsState }
+		set {
+			if let controller = splitAndPeekController { controller.peekDevToolsState = newValue }
+			else { localPeekDevToolsState = newValue }
+		}
+	}
+	var peekLegacyDevToolsOpen: Bool? {
+		get { splitAndPeekController?.peekLegacyDevToolsOpen ?? localPeekLegacyDevToolsOpen }
+		set {
+			if let controller = splitAndPeekController { controller.peekLegacyDevToolsOpen = newValue }
+			else { localPeekLegacyDevToolsOpen = newValue }
+		}
+	}
+	var peekActiveDevToolsPanel: DeveloperModeDevToolsPanel? {
+		get { splitAndPeekController?.peekActiveDevToolsPanel ?? localPeekActiveDevToolsPanel }
+		set {
+			if let controller = splitAndPeekController { controller.peekActiveDevToolsPanel = newValue }
+			else { localPeekActiveDevToolsPanel = newValue }
+		}
+	}
+	var peekAttachedDockedDevToolsHostID: ObjectIdentifier? {
+		get { splitAndPeekController?.peekAttachedDockedDevToolsHostID ?? localPeekAttachedDockedDevToolsHostID }
+		set {
+			if let controller = splitAndPeekController { controller.peekAttachedDockedDevToolsHostID = newValue }
+			else { localPeekAttachedDockedDevToolsHostID = newValue }
+		}
+	}
+	var peekPendingInspectDevTools: Bool {
+		get { splitAndPeekController?.peekPendingInspectDevTools ?? localPeekPendingInspectDevTools }
+		set {
+			if let controller = splitAndPeekController { controller.peekPendingInspectDevTools = newValue }
+			else { localPeekPendingInspectDevTools = newValue }
+		}
+	}
 
 	// Undocked DevTools windows keyed by tab handle (regular tab or peek)
 	var undockedDevToolsWindows: [ri_handle: DevToolsWindowController] = [:]

@@ -20,12 +20,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	}
 
 	func registerExtensionAnchorView(_ view: NSView?, forExtensionID extensionID: String) {
-		guard !extensionID.isEmpty else { return }
-		if let view {
-			extensionAnchorViewsByID[extensionID] = WeakNSViewBox(view: view)
-		} else if extensionAnchorViewsByID[extensionID]?.view == nil || extensionAnchorViewsByID[extensionID]?.view?.window == nil {
-			extensionAnchorViewsByID.removeValue(forKey: extensionID)
-		}
+		extensionService.registerAnchorView(view, forExtensionID: extensionID)
 	}
 
 	func syncExtensionsForActiveContext(forceRefresh: Bool = true) {
@@ -33,9 +28,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	}
 
 	func dismissExtensionPopupIfPresented() {
-		if extensionPopupController.isPresented {
-			extensionPopupController.dismiss(initiatedBySDK: false)
-		}
+		extensionService.dismissPopupIfPresented()
 	}
 
 	// MARK: - Load Unpacked & .crx Installation
@@ -70,16 +63,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	}
 
 	static func localCrxFilePath(from rawURL: String) -> String? {
-		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else { return nil }
-		if let url = URL(string: trimmed), url.isFileURL {
-			let path = url.path
-			return url.pathExtension.lowercased() == "crx" ? path : nil
-		}
-		if trimmed.hasPrefix("/") && URL(fileURLWithPath: trimmed).pathExtension.lowercased() == "crx" {
-			return trimmed
-		}
-		return nil
+		ExtensionService.localCrxFilePath(from: rawURL)
 	}
 
 	// MARK: - Top Menu Bar & Shortcut Helpers
@@ -90,9 +74,10 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 			return
 		}
 		let anchorRect = extensionsControllerAnchorScreenRect(forExtensionID: extensionID, preferredView: nil)
-		let status = extensionsController.invokeAction(
+		let status = extensionService.invokeAction(
 			extensionID: extensionID,
 			tabHandle: activeTab,
+			windowID: primaryWindowID,
 			anchorScreenRect: anchorRect
 		)
 		if status != RI_OK {
@@ -103,14 +88,9 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	func handleExtensionShortcutEvent(_ event: NSEvent) -> Bool {
 		guard !isAnyOmnibarOpen,
 		      !ArcModalPresenter.isPresented(in: window),
-		      !tabSwitcherController.isActive else {
-			return false
-		}
-		// Avoid stealing keystrokes while typing inside an editable AppKit sidebar/overlay text field.
-		if let text = window.firstResponder as? NSText, text.isEditable {
-			return false
-		}
-		return extensionsController.handleKeyEquivalent(event)
+		      !tabSwitcherController.isActive else { return false }
+		if let text = window.firstResponder as? NSText, text.isEditable { return false }
+		return extensionService.handleKeyEquivalent(event)
 	}
 
 	// MARK: - Standalone Native Floating Popup Windows
@@ -122,118 +102,48 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 		urlString: String,
 		title: String
 	) -> StandalonePopupWindowController? {
-		let controller = StandalonePopupWindowController(
-			tabHandle: handle,
+		extensionService.presentStandalonePopupWindow(
+			handle: handle,
 			profileID: profileID,
 			urlString: urlString,
 			title: title,
-			showWindow: showWindow
+			showWindow: showWindow,
+			delegate: self,
+			report: { report($0, operation: $1) },
+			closeUncommittedHandle: { closeUncommittedHandle($0, operation: $1) }
 		)
-		controller.delegate = self
-
-		let hostPtr = Unmanaged.passUnretained(controller.webHostView).toOpaque()
-		let attachStatus = api.pointee.tab_attach?(handle, hostPtr) ?? RI_FAILED
-		report(attachStatus, operation: "attach standalone popup tab")
-		guard attachStatus == RI_OK else {
-			controller.dismissProgrammatically()
-			closeUncommittedHandle(handle, operation: "close unattached standalone popup tab")
-			return nil
-		}
-		_ = api.pointee.tab_set_visible?(handle, 1)
-		controller.webHostView.fitContent()
-
-		standalonePopupWindows[handle] = controller
-
-		// If this is a DevTools inspector opened while an extension action popup is open,
-		// keep the extension popup open while DevTools inspects it.
-		if controller.isDevToolsInspector && extensionPopupController.isPresented {
-			extensionPopupController.markInspectedByDevTools(inspectorTabHandle: handle)
-		}
-
-		controller.present()
-		_ = api.pointee.tab_focus?(handle)
-		return controller
 	}
 
 	func handleStandalonePopupEvent(_ event: EngineEvent) -> Bool {
-		guard event.tab != 0, let controller = standalonePopupWindows[event.tab] else {
-			return false
-		}
-		switch event.type {
-		case RI_TITLE_CHANGED:
-			if let title = event.text {
-				controller.updateTitle(title)
-			}
-		case RI_NAVIGATION_COMMITTED, RI_NAVIGATION_FINISHED:
-			if event.type == RI_NAVIGATION_COMMITTED {
-				let isSameDocument = event.navigation?.isSameDocument ?? false
-				if !isSameDocument {
-					dismissPendingPermissions(forStandalonePopup: controller)
-				}
-			}
-			if let url = event.url, !url.isEmpty {
-				controller.updateURL(url)
-			}
-		case RI_PERMISSION_REQUESTED:
-			let origin = event.url ?? event.text ?? controller.currentURL
-			let prompt = PendingPermissionPrompt(
-				requestID: event.requestID,
-				tabHandle: event.tab,
-				permissionType: event.code,
-				origin: origin
-			)
-			controller.enqueuePermission(prompt)
-		case RI_CLOSE_REQUESTED, RI_RENDERER_TERMINATED:
-			closeStandalonePopupWindow(tabHandle: event.tab, closeInSDK: true)
-		default:
-			break
-		}
-		return true
-	}
-
-	private func dismissPendingPermissions(forStandalonePopup controller: StandalonePopupWindowController) {
-		let pending = controller.takeAllPendingPermissions()
-		guard !pending.isEmpty else { return }
-		let decision: ri_permission_decision = sdkBridge.hasPermissionDismissAPI
-			? RI_PERMISSION_DISMISS
-			: RI_PERMISSION_DENY
-		for prompt in pending {
-			let status = api.pointee.tab_respond_permission?(prompt.requestID, decision) ?? RI_UNSUPPORTED
-			if status != RI_INVALID_HANDLE && status != RI_UNSUPPORTED {
-				report(status, operation: "dismiss standalone popup permission")
-			}
-		}
+		extensionService.handleStandalonePopupEvent(
+			event,
+			markIntentionalClose: { state.tabRuntime.markIntentionalClose($0) },
+			report: { report($0, operation: $1) }
+		)
 	}
 
 	func closeStandalonePopupWindow(tabHandle: ri_handle, closeInSDK: Bool) {
-		guard let controller = standalonePopupWindows.removeValue(forKey: tabHandle) else { return }
-		dismissPendingPermissions(forStandalonePopup: controller)
-		if controller.isDevToolsInspector {
-			extensionPopupController.inspectorDidClose(inspectorTabHandle: tabHandle)
-		}
-		controller.dismissProgrammatically()
-		if closeInSDK {
-			state.tabRuntime.markIntentionalClose(tabHandle)
-			_ = api.pointee.tab_set_visible?(tabHandle, 0)
-			_ = api.pointee.tab_detach?(tabHandle)
-			_ = api.pointee.tab_close?(tabHandle)
-		}
+		extensionService.closeStandalonePopupWindow(
+			tabHandle: tabHandle,
+			closeInSDK: closeInSDK,
+			markIntentionalClose: { state.tabRuntime.markIntentionalClose($0) },
+			report: { report($0, operation: $1) }
+		)
 	}
 
 	func closeAllStandalonePopupWindows() {
-		let handles = Array(standalonePopupWindows.keys)
-		for handle in handles {
-			closeStandalonePopupWindow(tabHandle: handle, closeInSDK: true)
-		}
+		extensionService.closeAllStandalonePopupWindows(
+			markIntentionalClose: { state.tabRuntime.markIntentionalClose($0) },
+			report: { report($0, operation: $1) }
+		)
 	}
 
 	func closeStandalonePopupWindows(forProfile profileID: UUID) {
-		let matching = standalonePopupWindows.values
-			.filter { $0.profileID == profileID }
-			.map(\.tabHandle)
-		for handle in matching {
-			closeStandalonePopupWindow(tabHandle: handle, closeInSDK: true)
-		}
+		extensionService.closeStandalonePopupWindows(
+			forProfile: profileID,
+			markIntentionalClose: { state.tabRuntime.markIntentionalClose($0) },
+			report: { report($0, operation: $1) }
+		)
 	}
 
 	func standalonePopupWindowDidRequestClose(_ controller: StandalonePopupWindowController) {
@@ -264,12 +174,9 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 		let activeTab = state.activeAttachedHandle
 			?? state.activeItem.flatMap { state.tabRuntime.handle(forItemID: $0.id) }
 		let tabURL = state.activeItem?.effectiveURL
-		let splitHandles: [ri_handle]
-		if let group = state.activeSplitGroup {
-			splitHandles = state.splitMembers(for: group.id).compactMap { state.tabRuntime.handle(forItemID: $0.id) }
-		} else {
-			splitHandles = []
-		}
+		let splitHandles: [ri_handle] = state.activeSplitGroup.map { group in
+			state.splitMembers(for: group.id).compactMap { state.tabRuntime.handle(forItemID: $0.id) }
+		} ?? []
 		return (profileID, profileHandle, windowHandle, activeTab, tabURL, splitHandles)
 	}
 
@@ -282,24 +189,13 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	}
 
 	func extensionsControllerAnchorScreenRect(forExtensionID extensionID: String, preferredView: NSView?) -> NSRect? {
-		if let preferredView, let win = preferredView.window {
-			let rectInWindow = preferredView.convert(preferredView.bounds, to: nil)
-			return win.convertToScreen(rectInWindow)
-		}
-		if let anchor = extensionAnchorViewsByID[extensionID]?.view,
-		   let win = anchor.window,
-		   !anchor.isHiddenOrHasHiddenAncestor {
-			let rectInWindow = anchor.convert(anchor.bounds, to: nil)
-			return win.convertToScreen(rectInWindow)
-		}
-		if let siteControlsAnchor = layout.sidebar.model.siteControlsAnchorView,
-		   let win = siteControlsAnchor.window {
-			let rectInWindow = siteControlsAnchor.convert(siteControlsAnchor.bounds, to: nil)
-			return win.convertToScreen(rectInWindow)
-		}
-		let urlRectInWindow = layout.sidebar.convert(layout.sidebar.bounds, to: nil)
-		let screenRect = window.convertToScreen(urlRectInWindow)
-		return NSRect(x: screenRect.maxX - 36, y: screenRect.maxY - 82, width: 28, height: 28)
+		extensionService.resolveAnchorScreenRect(
+			forExtensionID: extensionID,
+			preferredView: preferredView,
+			siteControlsAnchorView: layout.sidebar.model.siteControlsAnchorView,
+			sidebarView: layout.sidebar,
+			window: window
+		)
 	}
 
 	func extensionsControllerPresentPopup(event: SDKExtensionPopupEvent, anchorScreenRect: NSRect?) {
@@ -327,9 +223,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 
 	func extensionsControllerActivePopupHandle() -> (handle: ri_handle, extensionID: String, tabHandle: ri_handle)? {
 		guard extensionPopupController.activePopupHandle != 0,
-		      let extID = extensionPopupController.activeExtensionID else {
-			return nil
-		}
+		      let extID = extensionPopupController.activeExtensionID else { return nil }
 		return (extensionPopupController.activePopupHandle, extID, extensionPopupController.activeTabHandle)
 	}
 
@@ -352,40 +246,32 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 		let requestID = request.requestID
 		let modalID = ArcModalID.extensionPrompt(requestID)
 
+		let clearGuardAndResolve: (SDKExtensionPromptDecision) -> Void = { [weak self] decision in
+			if self?.activeExtensionPromptDelayGuard === delayGuard {
+				self?.activeExtensionPromptDelayGuard = nil
+			}
+			self?.extensionsController.resolvePrompt(requestID: requestID, decision: decision)
+		}
+
 		switch request.kind {
 		case .install, .reenable, .permissions:
-			let acceptHandler: () -> Void = { [weak self] in
-				if self?.activeExtensionPromptDelayGuard === delayGuard {
-					self?.activeExtensionPromptDelayGuard = nil
-				}
-				self?.extensionsController.resolvePrompt(requestID: requestID, decision: .accept)
-			}
-			let cancelHandler: () -> Void = { [weak self] in
-				if self?.activeExtensionPromptDelayGuard === delayGuard {
-					self?.activeExtensionPromptDelayGuard = nil
-				}
-				self?.extensionsController.resolvePrompt(requestID: requestID, decision: .cancel)
-			}
 			ArcModalPresenter.present(
-				in: window,
-				id: modalID,
-				accessibilityIdentifier: "extensionInstallModalOverlay",
+				in: window, id: modalID, accessibilityIdentifier: "extensionInstallModalOverlay",
 				focusOverlayImmediately: true,
-				onConfirm: acceptHandler,
+				onConfirm: { clearGuardAndResolve(.accept) },
 				canConfirm: { delayGuard.isAcceptEnabled },
-				onCancel: cancelHandler
+				onCancel: { clearGuardAndResolve(.cancel) }
 			) { dismissOverlay in
 				ExtensionInstallPromptModalView(
-					request: request,
-					delayGuard: delayGuard,
+					request: request, delayGuard: delayGuard,
 					onAccept: {
 						guard delayGuard.isAcceptEnabled else { return }
 						dismissOverlay()
-						acceptHandler()
+						clearGuardAndResolve(.accept)
 					},
 					onCancel: {
 						dismissOverlay()
-						cancelHandler()
+						clearGuardAndResolve(.cancel)
 					}
 				)
 			}
@@ -393,39 +279,26 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 		case .uninstall:
 			let uninstallState = ExtensionUninstallPromptState()
 			activeExtensionUninstallPromptState = uninstallState
-			let cancelHandler: () -> Void = { [weak self] in
+			let resolveUninstall: (SDKExtensionPromptDecision) -> Void = { [weak self] decision in
 				if self?.activeExtensionPromptDelayGuard === delayGuard {
 					self?.activeExtensionPromptDelayGuard = nil
 				}
 				if self?.activeExtensionUninstallPromptState === uninstallState {
 					self?.activeExtensionUninstallPromptState = nil
 				}
-				self?.extensionsController.resolvePrompt(requestID: requestID, decision: .cancel)
+				self?.extensionsController.resolvePrompt(requestID: requestID, decision: decision)
 			}
-			let acceptHandler: () -> Void = { [weak self] in
+			let acceptHandler: () -> Void = {
 				let reportAbuse = request.showCheckbox && uninstallState.isCheckboxChecked
-				if self?.activeExtensionPromptDelayGuard === delayGuard {
-					self?.activeExtensionPromptDelayGuard = nil
-				}
-				if self?.activeExtensionUninstallPromptState === uninstallState {
-					self?.activeExtensionUninstallPromptState = nil
-				}
-				self?.extensionsController.resolvePrompt(
-					requestID: requestID,
-					decision: reportAbuse ? .acceptWithOption : .accept
-				)
+				resolveUninstall(reportAbuse ? .acceptWithOption : .accept)
 			}
 			ArcModalPresenter.present(
-				in: window,
-				id: modalID,
-				accessibilityIdentifier: "extensionUninstallModalOverlay",
-				focusOverlayImmediately: true,
-				onConfirm: acceptHandler,
-				onCancel: cancelHandler
+				in: window, id: modalID, accessibilityIdentifier: "extensionUninstallModalOverlay",
+				focusOverlayImmediately: true, onConfirm: acceptHandler,
+				onCancel: { resolveUninstall(.cancel) }
 			) { dismissOverlay in
 				ExtensionUninstallPromptModalView(
-					request: request,
-					state: uninstallState,
+					request: request, state: uninstallState,
 					onAccept: { reportAbuse in
 						uninstallState.isCheckboxChecked = reportAbuse
 						dismissOverlay()
@@ -433,48 +306,32 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 					},
 					onCancel: {
 						dismissOverlay()
-						cancelHandler()
+						resolveUninstall(.cancel)
 					}
 				)
 			}
 
 		case .blocked, .friction:
 			let isBlocked = (request.kind == .blocked)
-			let acceptHandler: () -> Void = { [weak self] in
-				if self?.activeExtensionPromptDelayGuard === delayGuard {
-					self?.activeExtensionPromptDelayGuard = nil
-				}
-				self?.extensionsController.resolvePrompt(
-					requestID: requestID,
-					decision: isBlocked ? .cancel : .accept
-				)
-			}
-			let cancelHandler: () -> Void = { [weak self] in
-				if self?.activeExtensionPromptDelayGuard === delayGuard {
-					self?.activeExtensionPromptDelayGuard = nil
-				}
-				self?.extensionsController.resolvePrompt(requestID: requestID, decision: .cancel)
-			}
+			let acceptDecision: SDKExtensionPromptDecision = isBlocked ? .cancel : .accept
 			ArcModalPresenter.present(
-				in: window,
-				id: modalID,
+				in: window, id: modalID,
 				accessibilityIdentifier: isBlocked ? "extensionBlockedModalOverlay" : "extensionFrictionModalOverlay",
 				focusOverlayImmediately: true,
-				onConfirm: acceptHandler,
+				onConfirm: { clearGuardAndResolve(acceptDecision) },
 				canConfirm: { isBlocked || delayGuard.isAcceptEnabled },
-				onCancel: cancelHandler
+				onCancel: { clearGuardAndResolve(.cancel) }
 			) { dismissOverlay in
 				ExtensionNoticePromptModalView(
-					request: request,
-					delayGuard: delayGuard,
+					request: request, delayGuard: delayGuard,
 					onAccept: {
 						guard isBlocked || delayGuard.isAcceptEnabled else { return }
 						dismissOverlay()
-						acceptHandler()
+						clearGuardAndResolve(acceptDecision)
 					},
 					onCancel: {
 						dismissOverlay()
-						cancelHandler()
+						clearGuardAndResolve(.cancel)
 					}
 				)
 			}
@@ -490,35 +347,21 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 				tabHandle: request.tabHandle,
 				pageHost: pageHost.isEmpty ? "this page" : pageHost
 			)
-			let acceptHandler: () -> Void = { [weak self] in
-				if self?.activeExtensionPromptDelayGuard === delayGuard {
-					self?.activeExtensionPromptDelayGuard = nil
-				}
-				self?.extensionsController.resolvePrompt(requestID: requestID, decision: .accept)
-			}
-			let cancelHandler: () -> Void = { [weak self] in
-				if self?.activeExtensionPromptDelayGuard === delayGuard {
-					self?.activeExtensionPromptDelayGuard = nil
-				}
-				self?.extensionsController.resolvePrompt(requestID: requestID, decision: .cancel)
-			}
 			ArcModalPresenter.present(
-				in: window,
-				id: modalID,
-				accessibilityIdentifier: "extensionReloadPageModalOverlay",
+				in: window, id: modalID, accessibilityIdentifier: "extensionReloadPageModalOverlay",
 				focusOverlayImmediately: true,
-				onConfirm: acceptHandler,
-				onCancel: cancelHandler
+				onConfirm: { clearGuardAndResolve(.accept) },
+				onCancel: { clearGuardAndResolve(.cancel) }
 			) { dismissOverlay in
 				ExtensionReloadPageModalView(
 					info: info,
 					onReload: {
 						dismissOverlay()
-						acceptHandler()
+						clearGuardAndResolve(.accept)
 					},
 					onCancel: {
 						dismissOverlay()
-						cancelHandler()
+						clearGuardAndResolve(.cancel)
 					}
 				)
 			}
@@ -536,17 +379,13 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	func extensionsControllerDidCompleteInstall(extensionID: String, extensionName: String, profileID: UUID) {
 		guard profileID == state.activeProfile?.id else { return }
 		let label = extensionName.trimmingCharacters(in: .whitespacesAndNewlines)
-		if !label.isEmpty {
-			layout.showToast("Added \u{201C}\(label)\u{201D}")
-		}
+		if !label.isEmpty { layout.showToast("Added \u{201C}\(label)\u{201D}") }
 	}
 
 	func extensionsControllerDidFailInstall(message: String, profileID: UUID) {
 		guard profileID == state.activeProfile?.id else { return }
 		let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-		if !trimmed.isEmpty {
-			layout.showToast(trimmed)
-		}
+		if !trimmed.isEmpty { layout.showToast(trimmed) }
 	}
 
 	func extensionsControllerDidUpdateActiveExtensions() {
@@ -560,6 +399,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	// MARK: - ExtensionPopupPanelControllerDelegate
 
 	func extensionPopupPanelDidDismiss(popupHandle: ri_handle, initiatedBySDK: Bool) {
+		extensionService.clearPopupAttribution(forPopupHandle: popupHandle)
 		extensionsController.viewState.updateActivePopup(extensionID: nil, tabHandle: 0)
 		if !initiatedBySDK, let attached = state.activeAttachedHandle {
 			_ = api.pointee.tab_focus?(attached)
@@ -571,29 +411,13 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	}
 
 	func extensionPopupPanelShouldAllowOutsideDismiss(forClickedWindow clickedWindow: NSWindow?) -> Bool {
-		guard let clickedWindow else { return true }
-		// Keep extension popup open when clicking inside any standalone DevTools inspector window.
-		for controller in standalonePopupWindows.values where controller.isDevToolsInspector {
-			if controller.window === clickedWindow {
-				return false
-			}
-		}
-		for controller in undockedDevToolsWindows.values {
-			if controller.window === clickedWindow {
-				return false
-			}
-		}
-		return true
+		extensionService.shouldAllowOutsideDismiss(
+			forClickedWindow: clickedWindow,
+			undockedDevToolsWindows: undockedDevToolsWindows
+		)
 	}
 
 	func extensionPopupPanelActiveStageTabHandle() -> ri_handle {
 		state.activeAttachedHandle ?? 0
-	}
-}
-
-final class WeakNSViewBox {
-	weak var view: NSView?
-	init(view: NSView) {
-		self.view = view
 	}
 }

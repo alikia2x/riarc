@@ -8,6 +8,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let store: WorkspaceStore
 	var engineGateway: EngineGateway { appCore.engineGateway }
 	var windowTabPartitioner: WindowTabPartitioner { appCore.windowTabPartitioner }
+	var omnibarController: OmnibarController { appCore.omnibarController }
+	var splitAndPeekController: SplitAndPeekController { appCore.splitAndPeekController }
+	var webPlatformModalController: WebPlatformModalController { appCore.webPlatformModalController }
+	var extensionService: ExtensionService { appCore.extensionService }
 	let state = WorkspaceSessionState()
 	let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
 	let hasCustomFaviconStoreFactory: Bool
@@ -79,29 +83,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var inFlightSearchEngineSyncByProfileID: [UUID: (requestID: UInt64, spec: BrowserPreferences.SearchEngineSyncSpec)] = [:]
 	var nextSearchEngineSyncRequestID: UInt64 = UInt64(1) << 63
 	var lastSyncedDownloadPrefsByProfileID: [UUID: BrowserPreferences.DownloadPrefsSyncSpec] = [:]
-	var pendingAuthRequests: [UInt64: PendingAuthRequest] = [:]
-	var pendingJsDialogs: [UInt64: PendingJsDialogRequest] = [:]
-	var webPlatformModalQueue: [QueuedWebPlatformModal] = []
-	var activeWebPlatformModal: QueuedWebPlatformModal?
-	var pendingBeforeUnloadCloseItemIDs: [ri_handle: UUID] = [:]
-	var pendingBeforeUnloadQuitQueue: [ri_handle] = []
-	var activeBeforeUnloadQuitHandle: ri_handle?
-	var pendingBeforeUnloadBypassHandles: Set<ri_handle> = []
-	var pendingQuitAfterBeforeUnload = false
-	let credentialPopoverController = StageCredentialPopoverController()
-	let credentialPopoverModel = StageCredentialPopoverModel()
-	var savePagePanelProvider: (String, String) -> SavePageDestination? = { title, url in
-		BrowserSessionCoordinator.defaultSavePageDestination(suggestedTitle: title, currentURL: url)
-	}
 	private(set) var isStopped = false
 	let developerModeCaptureController: DeveloperModeAndCaptureController
-	let extensionsController: ExtensionsController
-	let extensionPopupController: ExtensionPopupPanelController
-	var standalonePopupWindows: [ri_handle: StandalonePopupWindowController] = [:]
-	var extensionAnchorViewsByID: [String: WeakNSViewBox] = [:]
-	var activeExtensionPromptDelayGuard: ExtensionPromptDelayGuard?
-	var activeExtensionUninstallPromptState: ExtensionUninstallPromptState?
-	var extensionPromptAntiClickjackingDelay: TimeInterval = ExtensionPromptDelayGuard.defaultDelay
 	let scriptTracker = JavaScriptRequestTracker()
 	let tabSleepManager: TabSleepManager
 	let recoveryMonitor: TabRecoveryMonitor
@@ -112,28 +95,122 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var activeImportWizardViewModel: ImportWizardViewModel?
 	var lastRequestedImportBrowser: ImportBrowserKind?
 
-	enum ActiveOmnibarSurface {
-		case commandBar
-		case inlineURLBar
+	// MARK: - Forwarding Properties to Extracted Core Controllers
+
+	typealias ActiveOmnibarSurface = OmnibarSurface
+	typealias CommandBarEntry = OmnibarEntry
+	typealias RankedSpaceMatch = OmnibarRankedSpaceMatch
+
+	var queryID: UInt64 {
+		get { omnibarController.queryID }
+		set { omnibarController.queryID = newValue }
+	}
+	var snapshotGeneration: UInt64 {
+		get { omnibarController.snapshotGeneration }
+		set { omnibarController.snapshotGeneration = newValue }
+	}
+	var presentedQueryID: UInt64? {
+		get { omnibarController.presentedQueryID }
+		set { omnibarController.presentedQueryID = newValue }
+	}
+	var activeOmnibarSurface: ActiveOmnibarSurface {
+		get { omnibarController.activeSurface }
+		set { omnibarController.activeSurface = newValue }
+	}
+	var lastCommandBarQueryText: String {
+		get { omnibarController.lastQueryText }
+		set { omnibarController.lastQueryText = newValue }
+	}
+	var commandBarEntries: [CommandBarEntry] {
+		get { omnibarController.entries }
+		set { omnibarController.entries = newValue }
+	}
+	var commandBarEntryKeys: [String] {
+		get { omnibarController.entryKeys }
+		set { omnibarController.entryKeys = newValue }
+	}
+	var currentArchiveMatches: [ArchiveRecord] {
+		get { omnibarController.currentArchiveMatches }
+		set { omnibarController.currentArchiveMatches = newValue }
+	}
+	var pendingSubmit: Bool? {
+		get { omnibarController.pendingSubmit }
+		set { omnibarController.pendingSubmit = newValue }
+	}
+	var omnibarResultsDone: Bool {
+		get { omnibarController.resultsDone }
+		set { omnibarController.resultsDone = newValue }
 	}
 
-	enum CommandBarEntry {
-		case omnibar(candidateID: UInt64, url: String, title: String, isSearch: Bool = false, isExtensionOmnibox: Bool = false)
-		case archive(archiveID: UUID, url: String, title: String)
-		case switchToTab(itemID: UUID, title: String, url: String)
-		case action(command: BrowserCommand, title: String)
+	var pendingAuthRequests: [UInt64: PendingAuthRequest] {
+		get { webPlatformModalController.pendingAuthRequests }
+		set { webPlatformModalController.pendingAuthRequests = newValue }
+	}
+	var pendingJsDialogs: [UInt64: PendingJsDialogRequest] {
+		get { webPlatformModalController.pendingJsDialogs }
+		set { webPlatformModalController.pendingJsDialogs = newValue }
+	}
+	var webPlatformModalQueue: [QueuedWebPlatformModal] {
+		get { webPlatformModalController.modalQueue }
+		set { webPlatformModalController.modalQueue = newValue }
+	}
+	var activeWebPlatformModal: QueuedWebPlatformModal? {
+		get { webPlatformModalController.activeModal }
+		set { webPlatformModalController.activeModal = newValue }
+	}
+	var pendingBeforeUnloadCloseItemIDs: [ri_handle: UUID] {
+		get { webPlatformModalController.pendingBeforeUnloadCloseItemIDs }
+		set { webPlatformModalController.pendingBeforeUnloadCloseItemIDs = newValue }
+	}
+	var pendingBeforeUnloadQuitQueue: [ri_handle] {
+		get { webPlatformModalController.pendingBeforeUnloadQuitQueue }
+		set { webPlatformModalController.pendingBeforeUnloadQuitQueue = newValue }
+	}
+	var activeBeforeUnloadQuitHandle: ri_handle? {
+		get { webPlatformModalController.activeBeforeUnloadQuitHandle }
+		set { webPlatformModalController.activeBeforeUnloadQuitHandle = newValue }
+	}
+	var pendingBeforeUnloadBypassHandles: Set<ri_handle> {
+		get { webPlatformModalController.pendingBeforeUnloadBypassHandles }
+		set { webPlatformModalController.pendingBeforeUnloadBypassHandles = newValue }
+	}
+	var pendingQuitAfterBeforeUnload: Bool {
+		get { webPlatformModalController.pendingQuitAfterBeforeUnload }
+		set { webPlatformModalController.pendingQuitAfterBeforeUnload = newValue }
+	}
+	var credentialPopoverController: StageCredentialPopoverController {
+		webPlatformModalController.credentialPopoverController
+	}
+	var credentialPopoverModel: StageCredentialPopoverModel {
+		webPlatformModalController.credentialPopoverModel
+	}
+	var savePagePanelProvider: (String, String) -> SavePageDestination? {
+		get { webPlatformModalController.savePagePanelProvider }
+		set { webPlatformModalController.savePagePanelProvider = newValue }
 	}
 
-	var queryID: UInt64 = 0
-	var snapshotGeneration: UInt64 = 0
-	var presentedQueryID: UInt64?
-	var activeOmnibarSurface: ActiveOmnibarSurface = .commandBar
-	var lastCommandBarQueryText = ""
-	var commandBarEntries: [CommandBarEntry] = []
-	var commandBarEntryKeys: [String] = []
-	var currentArchiveMatches: [ArchiveRecord] = []
-	var pendingSubmit: Bool?
-	var omnibarResultsDone = false
+	var extensionsController: ExtensionsController { extensionService.extensionsController }
+	var extensionPopupController: ExtensionPopupPanelController { extensionService.extensionPopupController }
+	var standalonePopupWindows: [ri_handle: StandalonePopupWindowController] {
+		get { extensionService.standalonePopupWindows }
+		set { extensionService.standalonePopupWindows = newValue }
+	}
+	var extensionAnchorViewsByID: [String: WeakNSViewBox] {
+		get { extensionService.anchorViewsByExtensionID }
+		set { extensionService.anchorViewsByExtensionID = newValue }
+	}
+	var activeExtensionPromptDelayGuard: ExtensionPromptDelayGuard? {
+		get { extensionService.activePromptDelayGuard }
+		set { extensionService.activePromptDelayGuard = newValue }
+	}
+	var activeExtensionUninstallPromptState: ExtensionUninstallPromptState? {
+		get { extensionService.activeUninstallPromptState }
+		set { extensionService.activeUninstallPromptState = newValue }
+	}
+	var extensionPromptAntiClickjackingDelay: TimeInterval {
+		get { extensionService.promptAntiClickjackingDelay }
+		set { extensionService.promptAntiClickjackingDelay = newValue }
+	}
 
 	let window = ArcWindow()
 	let layout = ArcLayoutContainerView()
@@ -323,7 +400,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		},
 		clipboard: ClipboardClient = DefaultClipboard.make()
 	) {
-		let core = AppCore(api: api, store: store, preferences: preferences, now: now)
+		let core = AppCore(
+			api: api,
+			store: store,
+			preferences: preferences,
+			showWindow: showWindow,
+			now: now
+		)
 		self.appCore = core
 		self.api = core.api
 		let bridge = core.sdkBridge
@@ -331,8 +414,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		self.store = store
 		self.showWindow = showWindow
 		self.preferences = preferences
-		self.extensionsController = ExtensionsController(sdkBridge: bridge, preferences: preferences)
-		self.extensionPopupController = ExtensionPopupPanelController(sdkBridge: bridge, showWindow: showWindow)
 		self.hasCustomFaviconStoreFactory = (faviconStoreFactory != nil)
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
 		self.now = now
@@ -347,6 +428,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		self.recoveryMonitor = TabRecoveryMonitor()
 		self.historyViewModel = SidebarHistoryViewModel(now: now)
 		super.init()
+
+		state.tabRuntime.splitAndPeekController = core.splitAndPeekController
+		core.extensionService.extensionsController.defaultWindowID = primaryWindowID
+		core.webPlatformModalController.isStoppedProvider = { [weak self] in self?.isStopped ?? true }
+		core.webPlatformModalController.onPrepareForOverlayFocus = { [weak self] in self?.prepareForOverlayFocus() }
 
 		tabSleepManager.delegate = self
 		recoveryMonitor.delegate = self
@@ -698,12 +784,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		historyViewModel.onVisibilityChanged = nil
 		historyViewModel.dataSource = nil
 		ArcModalPresenter.dismiss(in: window, notify: false)
-		activeExtensionPromptDelayGuard = nil
-		activeExtensionUninstallPromptState = nil
-		dismissExtensionPopupIfPresented()
-		closeAllStandalonePopupWindows()
-		extensionsController.shutdown()
-		extensionAnchorViewsByID.removeAll()
+		extensionService.shutdown(
+			markIntentionalClose: { state.tabRuntime.markIntentionalClose($0) },
+			report: { report($0, operation: $1) }
+		)
 		cancelContextMenu()
 		if !isDeinit && isAnyOmnibarOpen {
 			commandBarDismiss()
