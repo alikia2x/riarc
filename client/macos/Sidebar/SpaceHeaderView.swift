@@ -103,7 +103,9 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		)
 		inlineRenameField.delegate = self
 		inlineRenameField.isHidden = true
+		inlineRenameField.unregisterDraggedTypes()
 		inlineRenameField.onDidBecomeFirstResponder = { [weak self] field in
+			field.currentEditor()?.unregisterDraggedTypes()
 			self?.applyRenameFieldSelectionStyle(to: field)
 		}
 		pillView.addSubview(inlineRenameField)
@@ -140,9 +142,7 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 			guard let self, let space = self.activeSpace else { return }
 			self.beginRename(space)
 		}
-		registerForDraggedTypes([
-			NSPasteboard.PasteboardType(SidebarViewModel.dragType.identifier)
-		])
+		unregisterDraggedTypes()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

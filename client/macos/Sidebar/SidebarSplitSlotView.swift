@@ -70,6 +70,10 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		)
 		inlineRenameField.delegate = self
 		inlineRenameField.isHidden = true
+		inlineRenameField.unregisterDraggedTypes()
+		inlineRenameField.onDidBecomeFirstResponder = { field in
+			field.currentEditor()?.unregisterDraggedTypes()
+		}
 		addSubview(inlineRenameField)
 
 		closeButton.onClick = { [weak self] in

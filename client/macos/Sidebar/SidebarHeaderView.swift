@@ -343,7 +343,6 @@ struct SidebarHeaderView: View {
 			value: model.isCreatingSpace
 		)
 		.contentShape(Rectangle())
-		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarHeaderFavoritesTriggerDropDelegate(model: model))
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingSiteControls = false
 			NavigationHistoryPreviewController.shared.dismissFromViewUpdate()
@@ -384,34 +383,6 @@ private struct URLBarWidthPreferenceKey: PreferenceKey {
 		if next > 0 {
 			value = next
 		}
-	}
-}
-
-private struct SidebarHeaderFavoritesTriggerDropDelegate: DropDelegate {
-	let model: SidebarViewModel
-
-	func validateDrop(info: DropInfo) -> Bool {
-		model.isDraggedItemTab && (model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType]))
-	}
-
-	func dropEntered(info: DropInfo) {
-		model.favoritesHeaderDragChanged(active: true)
-	}
-
-	func dropUpdated(info: DropInfo) -> DropProposal? {
-		guard model.isDraggedItemTab else { return DropProposal(operation: .cancel) }
-		model.favoritesHeaderDragChanged(active: true)
-		return DropProposal(operation: .move)
-	}
-
-	func dropExited(info: DropInfo) {
-		model.favoritesHeaderDragChanged(active: false)
-	}
-
-	func performDrop(info: DropInfo) -> Bool {
-		guard model.isDraggedItemTab else { return false }
-		let target = model.targetForFavoritesHeaderDrop()
-		return model.acceptInProcessDrop(info: info, target: target)
 	}
 }
 

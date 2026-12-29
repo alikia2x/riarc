@@ -161,27 +161,7 @@ extension SpaceBarView {
 		endSpaceReorderDrag(commit: commit)
 	}
 
-	// MARK: - NSDraggingDestination (Tab & Folder Drops onto Space Icons)
-
-	override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-		handleItemDragUpdated(atWindowPoint: sender.draggingLocation)
-	}
-
-	override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-		handleItemDragUpdated(atWindowPoint: sender.draggingLocation)
-	}
-
-	override func draggingExited(_ sender: NSDraggingInfo?) {
-		handleItemDragExited()
-	}
-
-	override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-		true
-	}
-
-	override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-		handleItemDragPerform(atWindowPoint: sender.draggingLocation)
-	}
+	// MARK: - Space Bar Drop Targeting (Invoked by SidebarDragCoordinator)
 
 	/// Evaluates and updates Space Bar drop targeting for an active sidebar item drag.
 	@discardableResult

@@ -27,6 +27,8 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 	private var isDividerHovered = false
 	private var isTidyHovered = false
 	private var isClearHovered = false
+	private var isTidyShown = false
+	private var isClearShown = false
 	private var currentContext: SidebarOutlineRenderContext?
 
 	override var isFlipped: Bool { true }
@@ -104,8 +106,8 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 	}
 
 	func isPointInActionControl(_ pointInCell: NSPoint) -> Bool {
-		(!tidyButton.isHidden && tidyButton.alphaValue > 0.05 && tidyButton.frame.contains(pointInCell))
-			|| (!clearButton.isHidden && clearButton.alphaValue > 0.05 && clearButton.frame.contains(pointInCell))
+		(!tidyButton.isHidden && isTidyShown && tidyButton.frame.contains(pointInCell))
+			|| (!clearButton.isHidden && isClearShown && clearButton.frame.contains(pointInCell))
 	}
 
 	func configure(context: SidebarOutlineRenderContext) {
@@ -153,8 +155,10 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 		)
 
 		tidyButton.isHidden = !showsTidy
+		isTidyShown = isTidyVisible
 		tidyNoDrag.isHidden = !isTidyVisible
 		clearButton.isHidden = !clearPres.showsButton
+		isClearShown = showsClear
 		clearNoDrag.isHidden = !showsClear
 
 		let allowAnim = animated && !DesignTokens.Motion.reduceMotion && !ctx.isFrozenSnapshot && !ctx.isSpaceSlideActive && window?.isVisible == true
@@ -197,14 +201,14 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 			)
 			clearButton.frame = clearFrame
 			clearNoDrag.frame = clearFrame
-			if clearButton.alphaValue > 0.05 {
+			if isClearShown {
 				rightCursor = clearFrame.minX - 4
 			}
 		}
 
 		if !tidyButton.isHidden {
 			let tidySize = tidyButton.preferredSize
-			let gap: CGFloat = (clearButton.isHidden || clearButton.alphaValue <= 0.05) ? 0 : 4
+			let gap: CGFloat = (clearButton.isHidden || !isClearShown) ? 0 : 4
 			let anchorRight = clearButton.isHidden ? trailingEdge : (clearButton.frame.minX - gap)
 			let tidyFrame = NSRect(
 				x: max(leadingX, anchorRight - tidySize.width),
@@ -214,7 +218,7 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 			)
 			tidyButton.frame = tidyFrame
 			tidyNoDrag.frame = tidyFrame
-			if tidyButton.alphaValue > 0.05 {
+			if isTidyShown {
 				rightCursor = min(rightCursor, tidyFrame.minX - 6)
 			}
 		}

@@ -150,50 +150,6 @@ extension FavoritesCollectionView {
 		return slots
 	}
 
-	// MARK: - NSDraggingDestination
-
-	override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-		updateDragTarget(for: sender)
-	}
-
-	override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-		updateDragTarget(for: sender)
-	}
-
-	override func draggingExited(_ sender: NSDraggingInfo?) {
-		model?.favoritesGridDragExited()
-	}
-
-	override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-		model?.isDraggedItemTab == true
-	}
-
-	override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-		guard let model, model.isDraggedItemTab else { return false }
-		let fallback = model.isTargetingFavorites ? model.dropTarget : nil
-		let target = resolvedDropTarget(forWindowPoint: sender.draggingLocation) ?? fallback
-		return model.performInProcessDrop(target: target)
-	}
-
-	private func updateDragTarget(for sender: NSDraggingInfo) -> NSDragOperation {
-		guard let model, model.isDraggedItemTab else { return [] }
-		model.favoritesGridDragUpdated(target: resolvedDropTarget(forWindowPoint: sender.draggingLocation))
-		return .move
-	}
-
-	private func resolvedDropTarget(forWindowPoint locationInWindow: NSPoint) -> SidebarDropTarget? {
-		guard let model, let draggedID = model.draggedItemID, model.hasActiveDrag else { return nil }
-		let local = convert(locationInWindow, from: nil)
-		let adjusted = CGPoint(x: max(0, local.x - Self.horizontalPadding), y: max(0, local.y))
-		let candidate = Self.dropTarget(
-			at: adjusted,
-			containerWidth: containerWidth,
-			favorites: model.favorites,
-			draggedItemID: draggedID
-		)
-		return model.canDrop(draggedID, at: candidate) ? candidate : nil
-	}
-
 	// MARK: - Direct Mouse Tracking (No super.mouseDown Modal Loop)
 
 	override func mouseDown(with event: NSEvent) {

@@ -62,9 +62,7 @@ final class FavoritesCollectionView: NSView {
 		layer?.masksToBounds = false
 		emptyDropZoneView.isHidden = true
 		addSubview(emptyDropZoneView)
-		registerForDraggedTypes([
-			NSPasteboard.PasteboardType(SidebarViewModel.dragType.identifier)
-		])
+		unregisterDraggedTypes()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

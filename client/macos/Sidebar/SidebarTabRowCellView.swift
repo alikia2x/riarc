@@ -112,7 +112,11 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		OmnibarFieldEditor.configureTextField(inlineRenameField, bordered: false, font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .regular), textColor: .labelColor, placeholder: "Tab Title")
 		inlineRenameField.delegate = self
 		inlineRenameField.isHidden = true
-		inlineRenameField.onDidBecomeFirstResponder = { [weak self] field in self?.applyRenameSelectionStyle(to: field) }
+		inlineRenameField.unregisterDraggedTypes()
+		inlineRenameField.onDidBecomeFirstResponder = { [weak self] field in
+			field.currentEditor()?.unregisterDraggedTypes()
+			self?.applyRenameSelectionStyle(to: field)
+		}
 		pillView.addSubview(inlineRenameField)
 
 		audioButton.onClick = { [weak self] in if let id = self?.node?.id { self?.onToggleMute?(id) } }

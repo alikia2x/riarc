@@ -474,7 +474,12 @@ final class WindowOverlayController {
 		onLibraryDismiss: @escaping () -> Void
 	) {
 		stageSplitDropOverlay.onDragOverStageChanged = { [weak sidebar] overStage in
-			sidebar?.model.setDraggingOverStage(overStage)
+			guard let sidebar else { return }
+			if overStage {
+				sidebar.dragCoordinator.stageDraggingEntered()
+			} else {
+				sidebar.dragCoordinator.stageDraggingExited()
+			}
 		}
 		sidebar.isPointInAuxiliaryOverlay = { [weak self] pointInWindow in
 			guard let self else { return false }

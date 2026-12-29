@@ -279,58 +279,82 @@ extension SidebarOutlineView {
 		}
 	}
 
-	// MARK: - NSDraggingDestination
+	// MARK: - Document-Space Geometry Snapshot Export (For DropTargetEvaluator)
 
-	override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { updateDrop(for: sender) }
-	override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { updateDrop(for: sender) }
+	func documentRowGeometries(
+		originX: CGFloat,
+		topOffsetY: CGFloat
+	) -> (rows: [RestingGeometrySnapshot.TreeDocumentRowGeometry], dividerRect: CGRect?) {
+		var rows: [RestingGeometrySnapshot.TreeDocumentRowGeometry] = []
+		rows.reserveCapacity(numberOfRows)
+		var dividerRect: CGRect?
 
-	override func draggingExited(_ sender: NSDraggingInfo?) {
-		if let target = lastDropTarget {
-			model?.clearDropTargetIfMatches { $0 == target }
-			lastDropTarget = nil
+		for r in 0..<numberOfRows {
+			guard let rowItem = item(atRow: r) as? OutlineRowItem else { continue }
+			let rowRect = rect(ofRow: r)
+			let docRect = CGRect(
+				x: originX + rowRect.minX,
+				y: topOffsetY + rowRect.minY,
+				width: rowRect.width,
+				height: rowRect.height
+			)
+			let parentFolderID: UUID? = (parent(forItem: rowItem) as? OutlineRowItem).flatMap { parentItem in
+				if case .folder(let folderNode) = parentItem.node { return folderNode.id }
+				return nil
+			}
+			switch rowItem.node {
+			case .tab(let node):
+				rows.append(
+					RestingGeometrySnapshot.TreeDocumentRowGeometry(
+						itemID: node.id,
+						kind: .tab,
+						section: node.section,
+						parentFolderID: parentFolderID,
+						depth: node.depth,
+						isCollapsed: true,
+						firstChildID: nil,
+						splitGroupID: node.splitGroupID,
+						splitMemberIDs: [],
+						rect: docRect
+					)
+				)
+			case .folder(let node):
+				rows.append(
+					RestingGeometrySnapshot.TreeDocumentRowGeometry(
+						itemID: node.id,
+						kind: .folder,
+						section: node.section,
+						parentFolderID: parentFolderID,
+						depth: node.depth,
+						isCollapsed: node.isCollapsed,
+						firstChildID: node.children.first?.id,
+						splitGroupID: nil,
+						splitMemberIDs: [],
+						rect: docRect
+					)
+				)
+			case .splitGroup(let groupID, let nodes, let depth):
+				guard let first = nodes.first else { continue }
+				rows.append(
+					RestingGeometrySnapshot.TreeDocumentRowGeometry(
+						itemID: first.id,
+						kind: .tab,
+						section: first.section,
+						parentFolderID: parentFolderID,
+						depth: depth,
+						isCollapsed: true,
+						firstChildID: nil,
+						splitGroupID: groupID,
+						splitMemberIDs: nodes.map(\.id),
+						rect: docRect
+					)
+				)
+			case .sectionDivider:
+				dividerRect = docRect
+			case .newTabButton:
+				break
+			}
 		}
-	}
-
-	override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { model?.hasActiveDrag == true }
-
-	override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-		guard let model else { return false }
-		let target = resolvedDropTarget(forWindowPoint: sender.draggingLocation) ?? lastDropTarget
-		lastDropTarget = nil
-		return model.performInProcessDrop(target: target)
-	}
-
-	private func updateDrop(for sender: NSDraggingInfo) -> NSDragOperation {
-		guard let model, model.hasActiveDrag else { return [] }
-		let resolved = resolvedDropTarget(forWindowPoint: sender.draggingLocation)
-		lastDropTarget = resolved
-		model.setDropTarget(resolved)
-		return resolved != nil ? .move : []
-	}
-
-	private func resolvedDropTarget(forWindowPoint pointInWindow: NSPoint) -> SidebarDropTarget? {
-		guard let model, let draggedID = model.draggedItemID else { return nil }
-		let local = convert(pointInWindow, from: nil)
-		let r = row(at: local)
-		guard r >= 0, let rowItem = item(atRow: r) as? OutlineRowItem else {
-			let endTarget: SidebarDropTarget = .endOfSection(.today, parentFolderID: nil)
-			return model.canDrop(draggedID, at: endTarget) ? endTarget : nil
-		}
-		let rowRect = rect(ofRow: r)
-		let halfSpace = SidebarAppearance.rowSpacing * 0.5
-		let pillH = max(1, rowRect.height - SidebarAppearance.rowSpacing)
-		let pillW = max(1, rowRect.width - SidebarAppearance.outerHorizontalPadding * 2)
-		let vFrac = min(1, max(0, (local.y - rowRect.minY - halfSpace) / pillH))
-		let hFrac = min(1, max(0, (local.x - SidebarAppearance.outerHorizontalPadding) / pillW))
-
-		switch rowItem.node {
-		case .tab(let node): return model.target(for: node.id, verticalFraction: vFrac, horizontalFraction: hFrac)
-		case .folder(let node): return model.target(for: node.id, verticalFraction: vFrac)
-		case .splitGroup(_, let nodes, _): return model.targetForSplitRow(nodes: nodes, verticalFraction: vFrac, horizontalFraction: hFrac)
-		case .sectionDivider:
-			let t: SidebarDropTarget = .endOfSection(.pinned, parentFolderID: nil)
-			return model.canDrop(draggedID, at: t) ? t : nil
-		case .newTabButton: return model.targetForTopOfToday()
-		}
+		return (rows, dividerRect)
 	}
 }

@@ -65,7 +65,7 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 
 		menuController.onHighlightChanged = { [weak self] target in self?.setHighlightedTarget(target) }
 		menuController.onRequestInlineRename = { [weak self] itemID in self?.beginInlineRename(for: itemID) }
-		registerForDraggedTypes([NSPasteboard.PasteboardType(SidebarViewModel.dragType.identifier)])
+		unregisterDraggedTypes()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

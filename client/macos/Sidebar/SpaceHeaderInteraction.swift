@@ -186,6 +186,7 @@ extension SpaceHeaderView {
 
 	func controlTextDidBeginEditing(_ obj: Notification) {
 		guard let field = obj.object as? NSTextField else { return }
+		field.currentEditor()?.unregisterDraggedTypes()
 		applyRenameFieldSelectionStyle(to: field)
 	}
 
@@ -234,51 +235,5 @@ extension SpaceHeaderView {
 			guard let model, model.pendingRenameSpaceID == spaceID else { return }
 			model.pendingRenameSpaceID = nil
 		}
-	}
-
-	// MARK: - NSDraggingDestination
-
-	override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-		updateDropTarget(forWindowPoint: sender.draggingLocation) ? .move : []
-	}
-
-	override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-		updateDropTarget(forWindowPoint: sender.draggingLocation) ? .move : []
-	}
-
-	override func draggingExited(_ sender: NSDraggingInfo?) {
-		model?.clearDropTargetIfMatches { $0 == .spaceHeader }
-	}
-
-	override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
-
-	override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-		guard let model else { return false }
-		if model.favorites.isEmpty,
-		   model.isDraggedItemTab,
-		   model.isTargetingFavorites,
-		   let favoriteTarget = model.targetForFavoritesHeaderDrop() {
-			return model.performInProcessDrop(target: favoriteTarget)
-		}
-		guard let draggedID = model.draggedItemID, model.canDrop(draggedID, at: .spaceHeader) else { return false }
-		return model.performInProcessDrop(target: .spaceHeader)
-	}
-
-	private func updateDropTarget(forWindowPoint locationInWindow: NSPoint) -> Bool {
-		guard let model else { return false }
-		let local = convert(locationInWindow, from: nil)
-		if model.favorites.isEmpty,
-		   model.isDraggedItemTab,
-		   !model.shouldShowEmptyFavoritesDropZone,
-		   local.y <= Self.emptyFavoritesTopTriggerHeight {
-			model.revealEmptyFavoritesFromTopEdge()
-			return true
-		}
-		if let draggedID = model.draggedItemID, model.canDrop(draggedID, at: .spaceHeader) {
-			model.setDropTarget(.spaceHeader)
-			return true
-		}
-		model.clearDropTargetIfMatches { $0 == .spaceHeader }
-		return false
 	}
 }

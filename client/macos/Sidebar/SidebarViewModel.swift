@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import SwiftUI
 import UniformTypeIdentifiers
 
 protocol SidebarActionDelegate: AnyObject {
@@ -568,42 +567,6 @@ struct FolderHoverPreviewAnchor: Equatable {
 	let rowMidYFromTop: CGFloat
 }
 
-struct FolderRowFramePreferenceKey: PreferenceKey {
-	static var defaultValue: [UUID: CGRect] = [:]
-
-	static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
-		value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
-	}
-}
-
-struct SpaceHeaderFramePreferenceKey: PreferenceKey {
-	static var defaultValue: CGRect? = nil
-
-	static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
-		if let next = nextValue() {
-			value = next
-		}
-	}
-}
-
-struct SpaceSwitcherButtonFramePreferenceKey: PreferenceKey {
-	static var defaultValue: [UUID: CGRect] = [:]
-
-	static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
-		value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
-	}
-}
-
-struct SidebarTabListContentOriginPreferenceKey: PreferenceKey {
-	static var defaultValue: CGFloat? = nil
-
-	static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-		if let next = nextValue() {
-			value = next
-		}
-	}
-}
-
 struct SidebarMoveFolderTarget: Identifiable, Equatable {
 	let id: UUID
 	let title: String
@@ -770,10 +733,6 @@ final class SidebarViewModel: ObservableObject {
 
 	var isSpaceSlideActive: Bool {
 		activeSpaceSlide != nil
-	}
-
-	var currentDragToken: UUID? {
-		dragToken
 	}
 
 	var hasActiveDrag: Bool {
@@ -984,17 +943,6 @@ final class SidebarViewModel: ObservableObject {
 		favorites.isEmpty
 			&& isDraggedItemTab
 			&& (isFavoritesZoneRevealed || dropTarget == .endOfSection(.favorite, parentFolderID: nil))
-	}
-
-	var draggedItemPreviewMetadata: (favicon: NSImage?, iconName: String?, title: String)? {
-		guard let draggedItemID, hasActiveDrag else { return nil }
-		if let fav = favorite(for: draggedItemID) {
-			return (fav.favicon, fav.iconName, fav.title.isEmpty ? fav.urlString : fav.title)
-		}
-		if let draggedNode = node(for: draggedItemID) {
-			return (draggedNode.favicon, draggedNode.iconName, draggedNode.title.isEmpty ? (draggedNode.urlString ?? "Tab") : draggedNode.title)
-		}
-		return nil
 	}
 
 	func isFavoritesDropTarget(_ target: SidebarDropTarget) -> Bool {
@@ -3266,14 +3214,6 @@ final class SidebarViewModel: ObservableObject {
 			return canDrop(draggedItemID, at: candidate) ? candidate : nil
 		}
 		return targetForSectionEnd(.today)
-	}
-
-	@discardableResult
-	func acceptInProcessDrop(info: DropInfo, target: SidebarDropTarget?) -> Bool {
-		if hasActiveDrag && info.hasItemsConforming(to: [Self.dragType]) {
-			return acceptDrop(providers: [], target: target)
-		}
-		return acceptDrop(providers: info.itemProviders(for: [Self.dragType]), target: target)
 	}
 
 	@discardableResult

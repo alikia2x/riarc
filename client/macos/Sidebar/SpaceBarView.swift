@@ -72,9 +72,7 @@ final class SpaceBarView: NSView {
 		addSubview(spacesTrackView)
 		addSubview(plusButton)
 
-		registerForDraggedTypes([
-			NSPasteboard.PasteboardType(SidebarViewModel.dragType.identifier)
-		])
+		unregisterDraggedTypes()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

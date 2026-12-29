@@ -194,7 +194,9 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		)
 		inlineRenameField.delegate = self
 		inlineRenameField.isHidden = true
+		inlineRenameField.unregisterDraggedTypes()
 		inlineRenameField.onDidBecomeFirstResponder = { [weak self] field in
+			field.currentEditor()?.unregisterDraggedTypes()
 			self?.applyRenameSelectionStyle(to: field)
 		}
 		pillView.addSubview(inlineRenameField)
