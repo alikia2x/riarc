@@ -228,8 +228,11 @@ struct ImportWizardModalView: View {
 				}
 
 				footerButtons
+					.id(viewModel.step)
+					.transition(.identity)
 					.padding(.top, 4)
 			}
+			.transaction { $0.animation = nil }
 		}
 	}
 
@@ -1199,7 +1202,7 @@ private struct ImportCompactPillButton: View {
 		}
 		.buttonStyle(.plain)
 		.onHover { hovered = $0 }
-		.arcHoverTransition(value: hovered)
+		.transaction { $0.animation = nil }
 		.accessibilityIdentifier(accessibilityID ?? title)
 	}
 }
@@ -1253,7 +1256,11 @@ private struct ImportModalScrollContainer<Content: View>: View {
 			.onPreferenceChange(ImportModalScrollContentHeightKey.self) { height in
 				let rounded = ceil(height)
 				if abs(rounded - measuredContentHeight) > 0.5 {
-					measuredContentHeight = rounded
+					var transaction = Transaction()
+					transaction.disablesAnimations = true
+					withTransaction(transaction) {
+						measuredContentHeight = rounded
+					}
 				}
 			}
 

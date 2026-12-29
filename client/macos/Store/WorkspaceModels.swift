@@ -6,11 +6,52 @@ struct ThemeColorRGBA: Codable, Equatable, Sendable {
 	var blue: Double
 	var alpha: Double
 
+	private static func clampChannel(_ value: Double) -> Double {
+		guard value.isFinite else { return 0.0 }
+		return min(1.0, max(0.0, value))
+	}
+
 	init(red: Double, green: Double, blue: Double, alpha: Double = 1.0) {
-		self.red = red
-		self.green = green
-		self.blue = blue
-		self.alpha = alpha
+		self.red = Self.clampChannel(red)
+		self.green = Self.clampChannel(green)
+		self.blue = Self.clampChannel(blue)
+		self.alpha = Self.clampChannel(alpha)
+	}
+
+	init?(hex: String) {
+		let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+		let cleaned = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+		switch cleaned.count {
+		case 6:
+			guard let value = UInt32(cleaned, radix: 16) else { return nil }
+			self.init(
+				red: Double((value >> 16) & 0xFF) / 255.0,
+				green: Double((value >> 8) & 0xFF) / 255.0,
+				blue: Double(value & 0xFF) / 255.0,
+				alpha: 1.0
+			)
+		case 8:
+			guard let value = UInt32(cleaned, radix: 16) else { return nil }
+			self.init(
+				red: Double((value >> 24) & 0xFF) / 255.0,
+				green: Double((value >> 16) & 0xFF) / 255.0,
+				blue: Double((value >> 8) & 0xFF) / 255.0,
+				alpha: Double(value & 0xFF) / 255.0
+			)
+		default:
+			return nil
+		}
+	}
+
+	var clamped: ThemeColorRGBA {
+		ThemeColorRGBA(red: red, green: green, blue: blue, alpha: alpha)
+	}
+
+	var hexString: String {
+		let r = Int((Self.clampChannel(red) * 255.0).rounded())
+		let g = Int((Self.clampChannel(green) * 255.0).rounded())
+		let b = Int((Self.clampChannel(blue) * 255.0).rounded())
+		return String(format: "#%02X%02X%02X", r, g, b)
 	}
 }
 
@@ -134,6 +175,11 @@ struct SpaceRecord: Identifiable, Codable, Equatable, Sendable {
 	var sortOrder: Int
 	var activeItemID: UUID?
 	var createdAt: Date
+
+	var icon: WorkspaceIcon {
+		get { WorkspaceIconCodec.decode(iconName) }
+		set { iconName = WorkspaceIconCodec.encode(newValue) }
+	}
 
 	init(
 		id: UUID = UUID(),
@@ -467,6 +513,14 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 	var savedScrollPosition: SavedScrollPosition? {
 		guard let savedScrollX, let savedScrollY else { return nil }
 		return SavedScrollPosition(x: savedScrollX, y: savedScrollY)
+	}
+
+	var icon: WorkspaceIcon {
+		get { WorkspaceIconCodec.decode(iconName ?? "") }
+		set {
+			let encoded = WorkspaceIconCodec.encode(newValue)
+			iconName = encoded.isEmpty ? nil : encoded
+		}
 	}
 
 	var displayTitle: String {

@@ -280,83 +280,7 @@ final class ExtensionPopupChromeBarView: NSView {
 
 // MARK: - Floating Key-Capable Extension Popup Panel
 
-final class ExtensionPopupPanel: NSPanel {
-	var onRequestDismiss: (() -> Void)?
-
-	init(contentRect: NSRect) {
-		super.init(
-			contentRect: contentRect,
-			styleMask: [.borderless],
-			backing: .buffered,
-			defer: false
-		)
-		level = .floating
-		isOpaque = false
-		backgroundColor = .clear
-		hasShadow = true
-		isReleasedWhenClosed = false
-		hidesOnDeactivate = false
-		isMovableByWindowBackground = false
-		collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-		setAccessibilityRole(.popover)
-		setAccessibilityIdentifier("extensionPopupPanel")
-	}
-
-	override var canBecomeKey: Bool { true }
-	override var canBecomeMain: Bool { false }
-
-	// Headless test guard: never order real desktop windows under .prohibited policy.
-	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
-		if place != .out && NSApp.activationPolicy() == .prohibited { return }
-		super.order(place, relativeTo: otherWin)
-	}
-
-	override func orderFront(_ sender: Any?) {
-		if NSApp.activationPolicy() == .prohibited { return }
-		super.orderFront(sender)
-	}
-
-	override func orderFrontRegardless() {
-		if NSApp.activationPolicy() == .prohibited { return }
-		super.orderFrontRegardless()
-	}
-
-	override func makeKeyAndOrderFront(_ sender: Any?) {
-		if NSApp.activationPolicy() == .prohibited { return }
-		super.makeKeyAndOrderFront(sender)
-	}
-
-	override func keyDown(with event: NSEvent) {
-		let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
-		if !hasMarkedText,
-		   event.keyCode == 53,
-		   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-			onRequestDismiss?()
-			return
-		}
-		super.keyDown(with: event)
-	}
-
-	override func performKeyEquivalent(with event: NSEvent) -> Bool {
-		let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
-		if !hasMarkedText, event.type == .keyDown {
-			let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-			if event.keyCode == 53 && mods.isEmpty {
-				onRequestDismiss?()
-				return true
-			}
-			if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
-				onRequestDismiss?()
-				return true
-			}
-		}
-		return super.performKeyEquivalent(with: event)
-	}
-
-	override func cancelOperation(_ sender: Any?) {
-		onRequestDismiss?()
-	}
-}
+typealias ExtensionPopupPanel = AnchoredPanel
 
 // MARK: - Extension Popup Panel Controller
 
@@ -372,6 +296,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 	let showWindow: Bool
 	weak var delegate: ExtensionPopupPanelControllerDelegate?
 
+	private let presenter: AnchoredPanelPresenter
 	private(set) var activePopupHandle: ri_handle = 0
 	private(set) var activeProfileHandle: ri_handle = 0
 	private(set) var activeExtensionID: String?
@@ -379,27 +304,68 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 	private(set) var isInspectedByDevTools = false
 	private(set) var inspectorTabHandles: Set<ri_handle> = []
 	private(set) var currentContentSize: NSSize = ExtensionPopupLayout.defaultContentSize
-	private(set) var panel: ExtensionPopupPanel?
+
+	var panel: ExtensionPopupPanel? {
+		presenter.panel
+	}
 
 	private var containerView: NSView?
 	private var chromeBarView: ExtensionPopupChromeBarView?
 	private var webHostView: StageWebSubviewHost?
-	private var outsideClickMonitor: Any?
-	private var globalClickMonitor: Any?
 	private var isDismissing = false
 
 	var isPresented: Bool {
-		activePopupHandle != 0 && panel != nil
+		activePopupHandle != 0 && presenter.isVisible && panel != nil
 	}
 
 	init(sdkBridge: SDKBridge, showWindow: Bool = true) {
 		self.sdkBridge = sdkBridge
 		self.showWindow = showWindow
+		var config = AnchoredPanelConfiguration()
+		// Mandatory .floating level (never .popUpMenu) so Chromium native <select> / <input type="date">
+		// menus (.popUpMenu) render above the extension popup.
+		config.level = .floating
+		config.elevatesAboveParent = false
+		config.keyWithoutMain = true
+		config.ignoresMouseEvents = false
+		config.hidesOnDeactivate = false
+		config.attachesAsChildWindow = false
+		config.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+		config.shadowStyle = .evenOddCutout(
+			padding: 24,
+			cornerRadius: ExtensionPopupLayout.cornerRadius
+		)
+		config.dismissMode = .outsideCardClickOnly
+		config.dismissOnParentResignKey = false
+		config.dismissOnAppResignActive = false
+		config.allowChildMenuWindows = true
+		config.locksFloatingSidebarAutoHide = true
+		config.suppressesToggleAnchorClick = false
+		config.supportsCommandWDismiss = true
+		config.accessibilityRole = .popover
+		config.accessibilityIdentifier = "extensionPopupPanel"
+		self.presenter = AnchoredPanelPresenter(configuration: config)
 		super.init()
+
+		self.presenter.onDismiss = { [weak self] _ in
+			self?.dismiss(initiatedBySDK: false)
+		}
+		self.presenter.shouldAllowOutsideDismiss = { [weak self] clickedWindow in
+			guard let self else { return true }
+			if let delegate = self.delegate,
+			   !delegate.extensionPopupPanelShouldAllowOutsideDismiss(forClickedWindow: clickedWindow) {
+				return false
+			}
+			return true
+		}
+		self.presenter.onWillDismissFromLocalMouseDown = { [weak self] event in
+			self?.suppressExtensionTriggerClickIfNeeded(for: event)
+			return false
+		}
 	}
 
 	deinit {
-		removeEventMonitors()
+		presenter.closeAndRelease()
 	}
 
 	func present(
@@ -415,20 +381,17 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		let initialContentSize = ExtensionPopupLayout.clampedContentSize(
 			NSSize(width: CGFloat(event.width), height: CGFloat(event.height))
 		)
-		let visibleFrame = resolvedVisibleScreenFrame(anchorScreenRect: anchorScreenRect, parentWindow: parentWindow)
-		let frame = ExtensionPopupLayout.computeInitialFrame(
+		let visibleFrame = AnchoredPlacementSolver.visibleScreenFrame(
+			forAnchorRect: anchorScreenRect,
+			parentWindow: parentWindow
+		)
+		let cardFrame = ExtensionPopupLayout.computeInitialFrame(
 			contentSize: initialContentSize,
 			anchorScreenRect: anchorScreenRect,
 			visibleScreenFrame: visibleFrame
 		)
 
-		let popupPanel = ExtensionPopupPanel(contentRect: frame)
-		popupPanel.delegate = self
-		popupPanel.onRequestDismiss = { [weak self] in
-			self?.dismiss(initiatedBySDK: false)
-		}
-
-		let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+		let container = NSView(frame: NSRect(origin: .zero, size: cardFrame.size))
 		container.wantsLayer = true
 		container.layer?.cornerRadius = ExtensionPopupLayout.cornerRadius
 		container.layer?.cornerCurve = .continuous
@@ -444,13 +407,11 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		).cgColor
 
 		// Arc renders extension popups framelessly without a fake traffic-light bar.
-		let host = StageWebSubviewHost(frame: NSRect(origin: .zero, size: frame.size))
+		let host = StageWebSubviewHost(frame: NSRect(origin: .zero, size: cardFrame.size))
 		host.autoresizingMask = [.width, .height]
 
 		container.addSubview(host)
-		popupPanel.contentView = container
 
-		self.panel = popupPanel
 		self.containerView = container
 		self.chromeBarView = nil
 		self.webHostView = host
@@ -461,41 +422,53 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		self.currentContentSize = initialContentSize
 		self.isInspectedByDevTools = false
 		self.inspectorTabHandles.removeAll()
+		self.presenter.isPinnedByInspector = false
 		self.isDismissing = false
 
-		_ = sdkBridge.attachExtensionPopup(event.popupHandle, to: host)
-		host.fitContent()
-
-		if showWindow && NSApp.activationPolicy() != .prohibited {
-			popupPanel.alphaValue = 1.0
-			popupPanel.makeKeyAndOrderFront(nil)
-			installEventMonitors()
-		}
+		let shouldShow = showWindow && NSApp.activationPolicy() != .prohibited
+		presenter.present(
+			cardContentView: container,
+			cardFrameInScreen: cardFrame,
+			parentWindow: parentWindow,
+			isDark: isDarkAppearance,
+			showWindow: shouldShow,
+			installEventMonitors: shouldShow,
+			beforeOrderFront: { [weak self, weak host] in
+				guard let self, let host else { return }
+				_ = self.sdkBridge.attachExtensionPopup(event.popupHandle, to: host)
+				host.fitContent()
+			}
+		)
 		_ = sdkBridge.focusExtensionPopup(event.popupHandle)
 	}
 
 	func resize(event: SDKExtensionPopupEvent, parentWindow: NSWindow?) {
-		guard event.popupHandle == activePopupHandle, let panel else { return }
+		guard event.popupHandle == activePopupHandle, isPresented else { return }
 		let nextSize = ExtensionPopupLayout.clampedContentSize(
 			NSSize(width: CGFloat(event.width), height: CGFloat(event.height))
 		)
 		guard nextSize != currentContentSize else { return }
 		currentContentSize = nextSize
 
-		let visibleFrame = resolvedVisibleScreenFrame(anchorScreenRect: panel.frame, parentWindow: parentWindow)
-		let nextFrame = ExtensionPopupLayout.computeResizedFrame(
-			from: panel.frame,
+		let currentCardFrame = presenter.activeCardFrameInScreen
+		let visibleFrame = AnchoredPlacementSolver.visibleScreenFrame(
+			forAnchorRect: currentCardFrame,
+			parentWindow: parentWindow
+		)
+		let nextCardFrame = ExtensionPopupLayout.computeResizedFrame(
+			from: currentCardFrame,
 			newContentSize: nextSize,
 			visibleScreenFrame: visibleFrame
 		)
-		// Apply resize immediately to avoid AppKit's sluggish setFrame(..., animate: true) lag.
-		panel.setFrame(nextFrame, display: true, animate: false)
+		// Apply instant resize on unpadded card frames to avoid scaling live Chromium CALayerHost.
+		presenter.updateCardFrameInScreen(nextCardFrame)
 		webHostView?.fitContent()
 	}
 
 	func markInspectedByDevTools(inspectorTabHandle: ri_handle = 0) {
 		guard activePopupHandle != 0 else { return }
 		isInspectedByDevTools = true
+		presenter.isPinnedByInspector = true
 		if inspectorTabHandle != 0 {
 			inspectorTabHandles.insert(inspectorTabHandle)
 		}
@@ -505,27 +478,18 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		inspectorTabHandles.remove(inspectorTabHandle)
 		if inspectorTabHandles.isEmpty {
 			isInspectedByDevTools = false
+			presenter.isPinnedByInspector = false
 		}
 	}
 
 	func shouldDismissOnOutsideClick(clickedWindow: NSWindow?) -> Bool {
 		guard isPresented, !isDismissing else { return false }
-		if let panel, clickedWindow === panel {
-			return false
-		}
-		if isInspectedByDevTools {
-			return false
-		}
-		if let delegate, !delegate.extensionPopupPanelShouldAllowOutsideDismiss(forClickedWindow: clickedWindow) {
-			return false
-		}
-		return true
+		return presenter.shouldDismissOnOutsideClick(clickedWindow: clickedWindow)
 	}
 
 	func dismiss(initiatedBySDK: Bool) {
 		guard activePopupHandle != 0 || panel != nil, !isDismissing else { return }
 		isDismissing = true
-		removeEventMonitors()
 
 		let closingHandle = activePopupHandle
 		activePopupHandle = 0
@@ -534,6 +498,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		activeTabHandle = 0
 		isInspectedByDevTools = false
 		inspectorTabHandles.removeAll()
+		presenter.isPinnedByInspector = false
 
 		if closingHandle != 0 {
 			_ = sdkBridge.detachExtensionPopup(closingHandle)
@@ -542,13 +507,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 			}
 		}
 
-		if let popupPanel = panel {
-			popupPanel.onRequestDismiss = nil
-			popupPanel.delegate = nil
-			popupPanel.orderOut(nil)
-			popupPanel.close()
-		}
-		panel = nil
+		presenter.closeAndRelease()
 		containerView = nil
 		chromeBarView = nil
 		webHostView = nil
@@ -559,37 +518,37 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		}
 	}
 
+	func resetForTesting() {
+		dismiss(initiatedBySDK: true)
+		presenter.resetForTesting()
+	}
+
 	// MARK: - NSWindowDelegate
 
 	func windowDidResignKey(_ notification: Notification) {
-		guard isPresented, !isDismissing else { return }
-		guard !isInspectedByDevTools else { return }
-		if let keyWin = NSApp?.keyWindow,
-		   let delegate,
-		   !delegate.extensionPopupPanelShouldAllowOutsideDismiss(forClickedWindow: keyWin) {
-			return
-		}
-		dismiss(initiatedBySDK: false)
+		presenter.handlePanelDidResignKey()
 	}
 
-	// MARK: - Event Monitors & Screen Helpers
+	// MARK: - Event Handling
 
 	@discardableResult
 	func handleLocalMouseEvent(_ event: NSEvent) -> NSEvent? {
 		guard isPresented else { return event }
-		guard shouldDismissOnOutsideClick(clickedWindow: event.window) else { return event }
-		if event.type == .leftMouseDown,
-		   !event.modifierFlags.contains(.control),
-		   let activeExtID = activeExtensionID,
-		   let trigger = Self.extensionActionTriggerView(for: event),
-		   trigger.extensionID == activeExtID {
-			let triggerTab = trigger.tabHandle ?? delegate?.extensionPopupPanelActiveStageTabHandle() ?? 0
-			if activeTabHandle == 0 || triggerTab == 0 || triggerTab == activeTabHandle {
-				trigger.suppressNextLeftClick()
-			}
+		return presenter.handleLocalEvent(event)
+	}
+
+	private func suppressExtensionTriggerClickIfNeeded(for event: NSEvent) {
+		guard event.type == .leftMouseDown,
+		      !event.modifierFlags.contains(.control),
+		      let activeExtID = activeExtensionID,
+		      let trigger = Self.extensionActionTriggerView(for: event),
+		      trigger.extensionID == activeExtID else {
+			return
 		}
-		dismiss(initiatedBySDK: false)
-		return event
+		let triggerTab = trigger.tabHandle ?? delegate?.extensionPopupPanelActiveStageTabHandle() ?? 0
+		if activeTabHandle == 0 || triggerTab == 0 || triggerTab == activeTabHandle {
+			trigger.suppressNextLeftClick()
+		}
 	}
 
 	private static func extensionActionTriggerView(for event: NSEvent) -> ExtensionActionTriggerNSView? {
@@ -603,43 +562,5 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 			current = view.superview
 		}
 		return nil
-	}
-
-	private func installEventMonitors() {
-		removeEventMonitors()
-		outsideClickMonitor = NSEvent.addLocalMonitorForEvents(
-			matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-		) { [weak self] event in
-			guard let self else { return event }
-			return self.handleLocalMouseEvent(event)
-		}
-		globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
-			matching: [.leftMouseDown, .rightMouseDown]
-		) { [weak self] _ in
-			guard let self, self.isPresented, !self.isInspectedByDevTools else { return }
-			self.dismiss(initiatedBySDK: false)
-		}
-	}
-
-	private func removeEventMonitors() {
-		if let outsideClickMonitor {
-			NSEvent.removeMonitor(outsideClickMonitor)
-			self.outsideClickMonitor = nil
-		}
-		if let globalClickMonitor {
-			NSEvent.removeMonitor(globalClickMonitor)
-			self.globalClickMonitor = nil
-		}
-	}
-
-	private func resolvedVisibleScreenFrame(anchorScreenRect: NSRect?, parentWindow: NSWindow?) -> NSRect {
-		if let anchor = anchorScreenRect,
-		   let matched = NSScreen.screens.first(where: { $0.frame.intersects(anchor) }) {
-			return matched.visibleFrame
-		}
-		if let screen = parentWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first {
-			return screen.visibleFrame
-		}
-		return NSRect(x: 0, y: 0, width: 1440, height: 900)
 	}
 }

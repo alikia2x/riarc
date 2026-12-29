@@ -17,6 +17,10 @@ enum ArcSpaceIconCatalog {
 		let keywords: String
 
 		var id: String { token }
+
+		var icon: WorkspaceIcon {
+			WorkspaceIconCodec.decode(token)
+		}
 	}
 
 	static let columns: Int = 8
@@ -99,70 +103,18 @@ enum ArcSpaceIconCatalog {
 		Dictionary(uniqueKeysWithValues: all.map { ($0.token, $0) })
 	}()
 
+	static func entry(for icon: WorkspaceIcon) -> Entry? {
+		entryByToken[icon.canonicalToken]
+	}
+
 	static func entry(for rawToken: String) -> Entry? {
-		let canonical = canonicalToken(for: rawToken)
-		return entryByToken[canonical]
+		entry(for: WorkspaceIconCodec.decode(rawToken))
 	}
 
 	/// Maps legacy wireframe SF Symbol names and raw Arc `SidebarIconType` names to their
 	/// canonical 8x7 picker token so saved Spaces highlight accurately in the grid.
 	static func canonicalToken(for rawToken: String) -> String {
-		let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else { return "" }
-		if let custom = ArcCustomSpaceIcon.resolved(from: trimmed) {
-			return custom.rawValue
-		}
-		if entryByToken[trimmed] != nil {
-			return trimmed
-		}
-		switch trimmed {
-		case "star": return "star.fill"
-		case "bookmark": return "bookmark.fill"
-		case "heart": return "heart.fill"
-		case "flag": return "flag.fill"
-		case "bolt", "flash": return "bolt.fill"
-		case "triangle": return "triangle.fill"
-		case "medical": return "asterisk"
-		case "bell", "notifications": return "bell.fill"
-		case "lightbulb", "bulb": return "lightbulb.fill"
-		case "grid": return "square.grid.2x2.fill"
-		case "apps": return "circle.grid.3x3.fill"
-		case "layers": return "square.stack.3d.up.fill"
-		case "server": return "arc.database"
-		case "albums": return "square.stack.fill"
-		case "folder": return "folder.fill"
-		case "tray", "fileTrayFull": return "tray.fill"
-		case "envelope", "mail": return "envelope.fill"
-		case "checkbox": return "checkmark.square.fill"
-		case "doc", "document": return "doc.fill"
-		case "book": return "book.fill"
-		case "bubble.left", "chatBubbleEllipses": return "ellipsis.bubble.fill"
-		case "people": return "person.2.fill"
-		case "wrench", "construction": return "wrench.and.screwdriver.fill"
-		case "square": return "square.fill"
-		case "egg": return "oval.portrait.fill"
-		case "circle", "ellipse": return "circle.fill"
-		case "moon": return "moon.fill"
-		case "sun.max", "sunny": return "sun.max.fill"
-		case "leaf": return "leaf.fill"
-		case "pawprint", "paw": return "pawprint.fill"
-		case "basket", "bag": return "basket.fill"
-		case "gift": return "gift.fill"
-		case "bed": return "bed.double.fill"
-		case "restaurant": return "fork.knife"
-		case "barbell": return "dumbbell.fill"
-		case "paintpalette", "colorPallete": return "paintpalette.fill"
-		case "video": return "video.fill"
-		case "bandage": return "bandage.fill"
-		case "baseball": return "baseball.fill"
-		case "cloudOutline": return "cloud"
-		case "map": return "map.fill"
-		case "bonfire": return "arc.campfire"
-		case "receipt": return "scroll.fill"
-		case "thumbsUp": return "hand.thumbsup.fill"
-		case "train": return "tram.fill"
-		default: return trimmed
-		}
+		WorkspaceIconCodec.canonicalToken(for: rawToken)
 	}
 }
 
@@ -186,12 +138,43 @@ enum ArcSpaceIconGlyphRenderer {
 		case receipt = "scroll.fill"
 	}
 
-	static func hasDedicatedVectorGlyph(for iconName: String) -> Bool {
-		let canonical = ArcSpaceIconCatalog.canonicalToken(for: iconName)
-		if ArcCustomSpaceIcon.resolved(from: canonical) != nil {
+	static func hasDedicatedVectorGlyph(for icon: WorkspaceIcon) -> Bool {
+		switch icon.canonical {
+		case .custom:
 			return true
+		case .symbol(let name):
+			return DedicatedVectorGlyph(rawValue: name) != nil
+		case .none, .emoji, .raw:
+			return false
 		}
-		return DedicatedVectorGlyph(rawValue: canonical) != nil
+	}
+
+	static func hasDedicatedVectorGlyph(for iconName: String) -> Bool {
+		hasDedicatedVectorGlyph(for: WorkspaceIconCodec.decode(iconName))
+	}
+
+	/// Draws any typed Space icon (custom Arc vector glyph, dedicated solid vector override,
+	/// or optically centered solid SF Symbol) into a flipped (`top-left = (0,0)`) CGContext.
+	static func draw(
+		icon: WorkspaceIcon,
+		in ctx: CGContext,
+		rect: CGRect,
+		fillColor: CGColor
+	) {
+		switch icon.canonical {
+		case .none, .emoji:
+			return
+		case .custom(let custom):
+			custom.draw(in: ctx, rect: rect, fillColor: fillColor)
+		case .symbol(let name):
+			if let dedicated = DedicatedVectorGlyph(rawValue: name) {
+				drawDedicated(dedicated, in: ctx, rect: rect, fillColor: fillColor)
+			} else {
+				drawSystemSymbol(name, in: ctx, rect: rect, fillColor: fillColor)
+			}
+		case .raw(let raw):
+			drawSystemSymbol(raw, in: ctx, rect: rect, fillColor: fillColor)
+		}
 	}
 
 	/// Draws any Space icon token (custom Arc vector glyph, dedicated solid vector override,
@@ -202,40 +185,46 @@ enum ArcSpaceIconGlyphRenderer {
 		rect: CGRect,
 		fillColor: CGColor
 	) {
-		let canonical = ArcSpaceIconCatalog.canonicalToken(for: iconName)
-		if let custom = ArcCustomSpaceIcon.resolved(from: canonical) {
-			custom.draw(in: ctx, rect: rect, fillColor: fillColor)
-			return
+		draw(icon: WorkspaceIconCodec.decode(iconName), in: ctx, rect: rect, fillColor: fillColor)
+	}
+
+	static func renderTemplateNSImage(for icon: WorkspaceIcon, pointSize: CGFloat = 15) -> NSImage? {
+		switch icon.canonical {
+		case .none, .emoji:
+			return nil
+		case .custom(let custom):
+			return custom.renderTemplateNSImage(pointSize: pointSize)
+		case .symbol(let name):
+			if let dedicated = DedicatedVectorGlyph(rawValue: name) {
+				let size = NSSize(width: pointSize, height: pointSize)
+				let image = NSImage(size: size, flipped: true) { rect in
+					guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+					drawDedicated(dedicated, in: ctx, rect: rect, fillColor: NSColor.black.cgColor)
+					return true
+				}
+				image.isTemplate = true
+				return image
+			}
+			guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+				return nil
+			}
+			let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+			let configured = symbol.withSymbolConfiguration(config) ?? symbol
+			configured.isTemplate = true
+			return configured
+		case .raw(let raw):
+			guard let symbol = NSImage(systemSymbolName: raw, accessibilityDescription: nil) else {
+				return nil
+			}
+			let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+			let configured = symbol.withSymbolConfiguration(config) ?? symbol
+			configured.isTemplate = true
+			return configured
 		}
-		if let dedicated = DedicatedVectorGlyph(rawValue: canonical) {
-			drawDedicated(dedicated, in: ctx, rect: rect, fillColor: fillColor)
-			return
-		}
-		drawSystemSymbol(canonical, in: ctx, rect: rect, fillColor: fillColor)
 	}
 
 	static func renderTemplateNSImage(for iconName: String, pointSize: CGFloat = 15) -> NSImage? {
-		let canonical = ArcSpaceIconCatalog.canonicalToken(for: iconName)
-		if let custom = ArcCustomSpaceIcon.resolved(from: canonical) {
-			return custom.renderTemplateNSImage(pointSize: pointSize)
-		}
-		if let dedicated = DedicatedVectorGlyph(rawValue: canonical) {
-			let size = NSSize(width: pointSize, height: pointSize)
-			let image = NSImage(size: size, flipped: true) { rect in
-				guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-				drawDedicated(dedicated, in: ctx, rect: rect, fillColor: NSColor.black.cgColor)
-				return true
-			}
-			image.isTemplate = true
-			return image
-		}
-		guard let symbol = NSImage(systemSymbolName: canonical, accessibilityDescription: nil) else {
-			return nil
-		}
-		let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
-		let configured = symbol.withSymbolConfiguration(config) ?? symbol
-		configured.isTemplate = true
-		return configured
+		renderTemplateNSImage(for: WorkspaceIconCodec.decode(iconName), pointSize: pointSize)
 	}
 
 	private static func drawDedicated(

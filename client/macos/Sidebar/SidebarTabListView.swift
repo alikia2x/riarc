@@ -274,6 +274,7 @@ struct SidebarTabListView: View {
 				ScrollViewReader { scrollProxy in
 					ScrollView(.vertical) {
 						tabListContent(rowWidth: rowWidth, viewportHeight: geometry.size.height)
+							.arcOverlayScrollbars(isDark: colors.isDark, subtleSidebarScroller: true)
 							.background(
 								GeometryReader { contentProxy in
 									Color.clear.preference(
@@ -1792,6 +1793,8 @@ struct SidebarSectionDividerRow: View {
 	var hasActiveDragOverride: Bool? = nil
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var isClearButtonHovered = false
+	@State private var isDividerHovered = false
+	@State private var isTidyButtonHovered = false
 
 	private var todayCount: Int {
 		SidebarViewModel.todayTabCount(in: model.todayNodes)
@@ -1803,6 +1806,10 @@ struct SidebarSectionDividerRow: View {
 
 	private var showsTidy: Bool {
 		SidebarViewModel.shouldShowTidyButton(todayCount: todayCount)
+	}
+
+	private var isTidyVisible: Bool {
+		showsTidy && (isDividerHovered || isTidyButtonHovered) && model.isSidebarHovered
 	}
 
 	private var showsClear: Bool {
@@ -1825,19 +1832,36 @@ struct SidebarSectionDividerRow: View {
 				.frame(maxWidth: .infinity)
 
 			if showsTidy {
-				SidebarDividerActionButton(
-					title: nil,
-					symbol: "paintbrush",
-					arcTooltip: ArcTooltipContent(title: "Tidy Today tabs"),
-					accessibilityLabel: "Tidy Today Tabs",
-					colors: colors,
-					showsHoverPill: true,
-					isEnabled: showsTidy
-				) {
-					model.tidyTodayTabs()
+				ZStack(alignment: .trailing) {
+					Rectangle()
+						.fill(Color(nsColor: colors.border))
+						.frame(height: 1)
+						.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: !isTidyVisible))
+						.allowsHitTesting(false)
+
+					SidebarDividerActionButton(
+						title: nil,
+						symbol: "paintbrush",
+						arcTooltip: ArcTooltipContent(title: "Tidy Today tabs"),
+						accessibilityLabel: "Tidy Today Tabs",
+						colors: colors,
+						showsHoverPill: true,
+						isEnabled: isTidyVisible,
+						onHoverChanged: { isTidyButtonHovered = $0 }
+					) {
+						model.tidyTodayTabs()
+					}
+					.fixedSize()
+					.padding(.leading, 6)
+					.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: isTidyVisible))
+					.allowsHitTesting(isTidyVisible)
+					.accessibilityHidden(!isTidyVisible)
 				}
-				.fixedSize()
-				.padding(.leading, 6)
+				.fixedSize(horizontal: true, vertical: false)
+				.animation(
+					allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil,
+					value: isTidyVisible
+				)
 			}
 
 			if clearPresentation.showsButton {
@@ -1861,7 +1885,7 @@ struct SidebarSectionDividerRow: View {
 						model.clearTodayTabs()
 					}
 					.fixedSize()
-					.padding(.leading, showsTidy ? 4 : 6)
+					.padding(.leading, isTidyVisible ? 4 : 6)
 					.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showsClear))
 					.allowsHitTesting(showsClear)
 					.accessibilityHidden(!showsClear)
@@ -1873,9 +1897,17 @@ struct SidebarSectionDividerRow: View {
 				)
 			}
 		}
+		.onHover { inside in
+			isDividerHovered = inside
+			if !inside {
+				isTidyButtonHovered = false
+			}
+		}
 		.onValueChange(of: model.isSidebarHovered) { hovered in
-			if !hovered && isClearButtonHovered {
-				isClearButtonHovered = false
+			if !hovered {
+				if isClearButtonHovered { isClearButtonHovered = false }
+				if isDividerHovered { isDividerHovered = false }
+				if isTidyButtonHovered { isTidyButtonHovered = false }
 			}
 		}
 		.padding(.leading, 10)

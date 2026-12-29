@@ -20,7 +20,7 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 		selectionFillColor: NSColor,
 		selectionTextColor: NSColor
 	) {
-		CommandBarInputField.applySelectionStyle(
+		OmnibarFieldEditor.applySelectionStyle(
 			to: field,
 			textColor: textColor,
 			selectionFillColor: selectionFillColor,
@@ -36,7 +36,7 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 		selectionTextColor: NSColor,
 		selectAll: Bool = true
 	) -> Bool {
-		CommandBarInputField.focus(
+		OmnibarFieldEditor.focus(
 			field,
 			textColor: textColor,
 			selectionFillColor: selectionFillColor,
@@ -52,25 +52,13 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 
 	func makeNSView(context: Context) -> InlineRenameNSTextField {
 		let field = InlineRenameNSTextField(frame: .zero)
-		field.isBordered = isBordered
-		field.isBezeled = isBordered
-		field.bezelStyle = isBordered ? .roundedBezel : .squareBezel
-		field.drawsBackground = isBordered
-		field.backgroundColor = isBordered ? .textBackgroundColor : .clear
-		field.focusRingType = isBordered ? .default : .none
-		if !isBordered {
-			field.wantsLayer = true
-			field.layer?.backgroundColor = NSColor.clear.cgColor
-			field.layer?.isOpaque = false
-		}
-		field.isEditable = true
-		field.isSelectable = true
-		field.font = font
-		field.textColor = textColor
-		field.placeholderString = placeholder
-		field.lineBreakMode = .byTruncatingTail
-		field.cell?.usesSingleLineMode = true
-		field.cell?.isScrollable = true
+		OmnibarFieldEditor.configureTextField(
+			field,
+			bordered: isBordered,
+			font: font,
+			textColor: textColor,
+			placeholder: placeholder
+		)
 		field.delegate = context.coordinator
 		field.stringValue = text
 		field.onMoveToWindow = { [weak coordinator = context.coordinator] attachedField in
@@ -95,10 +83,7 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 		if nsView.placeholderString != placeholder {
 			nsView.placeholderString = placeholder
 		}
-		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
-		if !isComposing, nsView.stringValue != text {
-			nsView.stringValue = text
-		}
+		OmnibarFieldEditor.syncPlainText(text, into: nsView)
 		context.coordinator.applyCurrentStyle(to: nsView)
 		context.coordinator.focusInitialIfNeeded(nsView)
 	}
@@ -172,7 +157,7 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 
 		func controlTextDidChange(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField else { return }
-			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+			if IMECompositionGuard.hasActiveMarkedText(in: field) {
 				return
 			}
 			parent.text = field.stringValue
@@ -188,10 +173,10 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 		}
 
 		func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+			if textView.hasMarkedText() {
+				return false
+			}
 			if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-				if textView.hasMarkedText() {
-					return false
-				}
 				if let field = control as? NSTextField {
 					parent.text = field.stringValue
 				}
@@ -201,9 +186,6 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 				return true
 			}
 			if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-				if textView.hasMarkedText() {
-					return false
-				}
 				guard !didFinish else { return true }
 				didFinish = true
 				parent.onCancel()

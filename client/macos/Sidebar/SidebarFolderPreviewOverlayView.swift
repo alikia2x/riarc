@@ -115,11 +115,11 @@ final class SidebarFolderPreviewModel: ObservableObject {
 }
 
 final class SidebarFolderPreviewOverlayView: NSView {
-	static let cardWidth: CGFloat = 278
-	static let cardRadius: CGFloat = 12
-	static let searchBarHeight: CGFloat = 42
-	static let rowHeight: CGFloat = 48
-	static let maxCardHeight: CGFloat = 356
+	static let cardWidth: CGFloat = DesignTokens.Overlay.folderPreviewCardWidth
+	static let cardRadius: CGFloat = DesignTokens.Overlay.folderPreviewCardRadius
+	static let searchBarHeight: CGFloat = DesignTokens.Overlay.folderPreviewSearchBarHeight
+	static let rowHeight: CGFloat = DesignTokens.Overlay.folderPreviewRowHeight
+	static let maxCardHeight: CGFloat = DesignTokens.Overlay.folderPreviewMaxCardHeight
 
 	let previewModel = SidebarFolderPreviewModel()
 	var onHoverChanged: ((Bool) -> Void)?
@@ -266,6 +266,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 			_ = window.makeFirstResponder(field)
 		}
 		if let editor = field.currentEditor() as? NSTextView {
+			OmnibarFieldEditor.configureFieldEditor(editor, for: field)
 			editor.insertionPointColor = .controlAccentColor
 		}
 		let focusedNow = (window.firstResponder === field) || (window.firstResponder === field.currentEditor())
@@ -587,26 +588,6 @@ private struct FolderPreviewTabRowView: View {
 	}
 }
 
-private final class FolderPreviewNSTextField: NSTextField {
-	var onWillFocus: ((NSResponder?) -> Void)?
-	var onDidFocus: (() -> Void)?
-
-	override func mouseDown(with event: NSEvent) {
-		onWillFocus?(window?.firstResponder)
-		super.mouseDown(with: event)
-	}
-
-	override func becomeFirstResponder() -> Bool {
-		let priorResponder = window?.firstResponder
-		onWillFocus?(priorResponder)
-		let became = super.becomeFirstResponder()
-		if became {
-			onDidFocus?()
-		}
-		return became
-	}
-}
-
 private struct FolderPreviewSearchField: NSViewRepresentable {
 	@Binding var text: String
 	let placeholder: String
@@ -623,55 +604,49 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSTextField {
-		let field = FolderPreviewNSTextField()
-		field.isBordered = false
-		field.isBezeled = false
-		field.drawsBackground = false
-		field.backgroundColor = .clear
-		field.focusRingType = .none
-		field.wantsLayer = true
-		field.layer?.backgroundColor = NSColor.clear.cgColor
-		field.layer?.isOpaque = false
-		field.font = .systemFont(ofSize: 13.5, weight: .regular)
-		field.lineBreakMode = .byTruncatingTail
-		field.usesSingleLineMode = true
-		field.cell?.isScrollable = true
-		field.cell?.wraps = false
+		let field = OmnibarNSTextField()
+		OmnibarFieldEditor.configureTextField(
+			field,
+			bordered: false,
+			font: .systemFont(ofSize: DesignTokens.Typography.folderPreviewSearchSize, weight: .regular),
+			textColor: textColor,
+			placeholder: placeholder
+		)
 		field.delegate = context.coordinator
 		field.onWillFocus = { responder in
 			context.coordinator.parent.onWillFocus(responder)
 		}
-		field.onDidFocus = {
+		field.onDidBecomeFirstResponder = { _ in
 			context.coordinator.parent.onFocusChanged(true)
 		}
-		updateField(field)
 		onFieldReady(field)
 		return field
 	}
 
 	func updateNSView(_ nsView: NSTextField, context: Context) {
 		context.coordinator.parent = self
-		if let custom = nsView as? FolderPreviewNSTextField {
+		if let custom = nsView as? OmnibarNSTextField {
 			custom.onWillFocus = { responder in
 				context.coordinator.parent.onWillFocus(responder)
 			}
-			custom.onDidFocus = {
+			custom.onDidBecomeFirstResponder = { _ in
 				context.coordinator.parent.onFocusChanged(true)
 			}
 		}
-		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
-		if !isComposing, nsView.stringValue != text {
-			nsView.stringValue = text
-		}
+		OmnibarFieldEditor.syncPlainText(text, into: nsView)
 		if let editor = nsView.currentEditor() as? NSTextView {
-			CommandBarInputField.configureFieldEditor(editor, for: nsView)
+			OmnibarFieldEditor.configureFieldEditor(editor, for: nsView)
 		}
 		updateField(nsView)
 	}
 
 	private func updateField(_ field: NSTextField) {
-		field.placeholderString = placeholder
-		field.textColor = textColor
+		if field.placeholderString != placeholder {
+			field.placeholderString = placeholder
+		}
+		if field.textColor != textColor {
+			field.textColor = textColor
+		}
 	}
 
 	final class Coordinator: NSObject, NSTextFieldDelegate {
@@ -684,7 +659,7 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 		func controlTextDidBeginEditing(_ obj: Notification) {
 			if let field = obj.object as? NSTextField,
 			   let editor = field.currentEditor() as? NSTextView {
-				CommandBarInputField.configureFieldEditor(editor, for: field)
+				OmnibarFieldEditor.configureFieldEditor(editor, for: field)
 			}
 			parent.onFocusChanged(true)
 		}
@@ -695,7 +670,7 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 
 		func controlTextDidChange(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField else { return }
-			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+			if IMECompositionGuard.hasActiveMarkedText(in: field) {
 				return
 			}
 			parent.text = field.stringValue

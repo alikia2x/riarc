@@ -150,19 +150,7 @@ enum NavigationHistoryPreviewLayout {
 	}
 }
 
-final class NavigationHistoryPreviewPanel: NSPanel {
-	override var canBecomeKey: Bool { false }
-	override var canBecomeMain: Bool { false }
-
-	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-		frameRect
-	}
-
-	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
-		if place != .out && NSApp.activationPolicy() == .prohibited { return }
-		super.order(place, relativeTo: otherWin)
-	}
-}
+typealias NavigationHistoryPreviewPanel = AnchoredPanel
 
 final class NavigationHistoryPopoverModel: ObservableObject {
 	@Published var entries: [NavigationHistoryPreviewEntry] = []
@@ -193,21 +181,15 @@ final class NavigationHistoryPreviewController {
 	static let pointerHandoffGraceDelay: TimeInterval = 0.22
 	static let popoverExitGraceDelay: TimeInterval = 0.14
 
-	private var panel: NavigationHistoryPreviewPanel?
+	private let presenter: AnchoredPanelPresenter
 	private var hostingController: NSHostingController<NavigationHistoryPreviewCardView>?
 	private let model = NavigationHistoryPopoverModel()
-	private weak var attachedParentWindow: NSWindow?
 	private var activeOwnerID: UUID?
 	private var showWorkItem: DispatchWorkItem?
 	private var hoverDismissWorkItem: DispatchWorkItem?
 	private var generation: UInt64 = 0
 	private var requestedFaviconKeys: Set<String> = []
 	private var activeSelectHandler: ((Int) -> Void)?
-	private var activeCardFrameInPanel: NSRect = .zero
-	private var eventMonitor: Any?
-	private var appResignObserver: NSObjectProtocol?
-	private var windowResignObserver: NSObjectProtocol?
-	private var windowCloseObserver: NSObjectProtocol?
 
 	private(set) var activeEntries: [NavigationHistoryPreviewEntry] = []
 	private(set) var pendingEntries: [NavigationHistoryPreviewEntry] = []
@@ -226,11 +208,32 @@ final class NavigationHistoryPreviewController {
 	}
 
 	var activePanel: NavigationHistoryPreviewPanel? {
-		isVisible ? panel : nil
+		isVisible ? presenter.activePanel : nil
 	}
 
 	var contentLayer: CALayer? {
-		hostingController?.view.layer
+		hostingController?.view.layer ?? presenter.contentLayer
+	}
+
+	init() {
+		var config = AnchoredPanelConfiguration()
+		config.level = .popUpMenu
+		config.elevatesAboveParent = false
+		config.keyWithoutMain = false
+		config.ignoresMouseEvents = false
+		config.acceptsMouseMovedEvents = true
+		config.hidesOnDeactivate = true
+		config.attachesAsChildWindow = true
+		config.shadowStyle = .none(padding: NavigationHistoryPreviewLayout.shadowPadding)
+		config.dismissMode = .outsideCardOrEscape
+		config.dismissOnParentResignKey = true
+		config.dismissOnAppResignActive = true
+		config.locksFloatingSidebarAutoHide = true
+		config.suppressesToggleAnchorClick = false
+		self.presenter = AnchoredPanelPresenter(configuration: config)
+		self.presenter.onDismiss = { [weak self] _ in
+			self?.hideImmediately()
+		}
 	}
 
 	func resolvedFavicon(for entry: NavigationHistoryPreviewEntry) -> NSImage? {
@@ -279,7 +282,7 @@ final class NavigationHistoryPreviewController {
 		activeOwnerID = ownerID
 		isAnchorHovered = true
 		pendingEntries = entries
-		installDismissMonitors(for: anchorView.window)
+		presenter.armPendingDismissMonitors(for: anchorView.window)
 
 		if delay <= 0 {
 			presentNow(
@@ -369,11 +372,7 @@ final class NavigationHistoryPreviewController {
 			|| activeOwnerID != nil
 			|| !pendingEntries.isEmpty
 			|| !activeEntries.isEmpty
-			|| attachedParentWindow != nil
-			|| eventMonitor != nil
-			|| appResignObserver != nil
-			|| windowResignObserver != nil
-			|| windowCloseObserver != nil
+			|| presenter.hasActiveResources
 			|| !model.entries.isEmpty
 			|| !model.faviconsByURLKey.isEmpty
 			|| model.hoveredEntryIndex != nil
@@ -392,16 +391,8 @@ final class NavigationHistoryPreviewController {
 
 	func resetForTesting() {
 		hideImmediately()
-		if let panel {
-			if let previousParent = attachedParentWindow {
-				previousParent.removeChildWindow(panel)
-			}
-			panel.orderOut(nil)
-			panel.contentViewController = nil
-		}
-		attachedParentWindow = nil
+		presenter.resetForTesting()
 		hostingController = nil
-		panel = nil
 	}
 
 	func hideImmediately() {
@@ -411,7 +402,6 @@ final class NavigationHistoryPreviewController {
 			&& activeEntries.isEmpty
 			&& activeArrowEdge == nil
 			&& activeSelectHandler == nil
-			&& activeCardFrameInPanel == .zero
 			&& !isAnchorHovered
 			&& !isPopoverHovered
 			&& !isPinnedUntilExplicitDismiss
@@ -423,11 +413,7 @@ final class NavigationHistoryPreviewController {
 			&& model.hoveredEntryIndex == nil
 			&& model.onSelectEntry == nil
 			&& model.onHoverChanged == nil
-			&& attachedParentWindow == nil
-			&& eventMonitor == nil
-			&& appResignObserver == nil
-			&& windowResignObserver == nil
-			&& windowCloseObserver == nil
+			&& !presenter.hasActiveResources
 		if isAlreadyIdle {
 			return
 		}
@@ -441,7 +427,6 @@ final class NavigationHistoryPreviewController {
 		activeEntries = []
 		activeArrowEdge = nil
 		activeSelectHandler = nil
-		activeCardFrameInPanel = .zero
 		isVisible = false
 		isAnchorHovered = false
 		isPopoverHovered = false
@@ -458,14 +443,7 @@ final class NavigationHistoryPreviewController {
 		}
 		model.onSelectEntry = nil
 		model.onHoverChanged = nil
-		removeDismissMonitors()
-		if let panel {
-			if let previousParent = attachedParentWindow {
-				previousParent.removeChildWindow(panel)
-			}
-			panel.orderOut(nil)
-		}
-		attachedParentWindow = nil
+		presenter.hide(notify: false)
 	}
 
 	private func scheduleHoverDismiss(after delay: TimeInterval) {
@@ -519,9 +497,7 @@ final class NavigationHistoryPreviewController {
 		isPinnedUntilExplicitDismiss = pinnedUntilExplicitDismiss
 		isPopoverHovered = false
 
-		let panel = ensurePanel()
-		guard let hostingController else { return }
-
+		let controller = ensureHostingController()
 		let metrics = NavigationHistoryPreviewLayout.cardMetrics(for: entries)
 		let pad = NavigationHistoryPreviewLayout.shadowPadding
 		let panelSize = NSSize(
@@ -531,9 +507,7 @@ final class NavigationHistoryPreviewController {
 
 		let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
 		let anchorRectInScreen = parentWindow.convertToScreen(anchorRectInWindow)
-		let visibleScreen = parentWindow.screen?.visibleFrame
-			?? NSScreen.main?.visibleFrame
-			?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let visibleScreen = AnchoredPlacementSolver.visibleScreenFrame(forAnchorRect: nil, parentWindow: parentWindow)
 
 		let geometry = NavigationHistoryPreviewLayout.panelGeometry(
 			anchorRectInScreen: anchorRectInScreen,
@@ -542,7 +516,7 @@ final class NavigationHistoryPreviewController {
 		)
 
 		activeArrowEdge = geometry.arrowEdge
-		activeCardFrameInPanel = NSRect(
+		let cardFrameInPanel = NSRect(
 			x: pad,
 			y: pad,
 			width: metrics.cardSize.width,
@@ -577,23 +551,13 @@ final class NavigationHistoryPreviewController {
 			}
 		}
 
-		panel.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-		panel.setFrame(NSRect(origin: geometry.origin, size: panelSize), display: true)
-		hostingController.view.frame = NSRect(origin: .zero, size: panelSize)
-		hostingController.view.layoutSubtreeIfNeeded()
-
-		if attachedParentWindow !== parentWindow {
-			if let previousParent = attachedParentWindow {
-				previousParent.removeChildWindow(panel)
-			}
-			parentWindow.addChildWindow(panel, ordered: .above)
-			attachedParentWindow = parentWindow
-		}
-		installDismissMonitors(for: parentWindow)
-		panel.alphaValue = 1.0
-		if NSApp.activationPolicy() != .prohibited {
-			panel.orderFront(nil)
-		}
+		presenter.present(
+			contentView: controller.view,
+			paddedFrame: NSRect(origin: geometry.origin, size: panelSize),
+			cardFrameInPanel: cardFrameInPanel,
+			parentWindow: parentWindow,
+			isDark: isDark
+		)
 		isVisible = true
 
 		if let faviconAsyncProvider {
@@ -615,125 +579,19 @@ final class NavigationHistoryPreviewController {
 		}
 	}
 
-	private func ensurePanel() -> NavigationHistoryPreviewPanel {
-		if let panel {
-			return panel
+	private func ensureHostingController() -> NSHostingController<NavigationHistoryPreviewCardView> {
+		if let hostingController {
+			return hostingController
 		}
-		let controller = NSHostingController(
-			rootView: NavigationHistoryPreviewCardView(model: model)
-		)
-		if #available(macOS 13.0, *) { controller.sizingOptions = [] }
-		if #available(macOS 13.3, *) { controller.safeAreaRegions = [] }
-
-		let newPanel = NavigationHistoryPreviewPanel(
-			contentRect: NSRect(origin: .zero, size: NSSize(width: 220, height: 64)),
-			styleMask: [.borderless, .nonactivatingPanel],
-			backing: .buffered,
-			defer: false
-		)
-		newPanel.isOpaque = false
-		newPanel.backgroundColor = .clear
-		newPanel.hasShadow = false
-		newPanel.ignoresMouseEvents = false
-		newPanel.acceptsMouseMovedEvents = true
-		newPanel.isReleasedWhenClosed = false
-		newPanel.hidesOnDeactivate = true
-		newPanel.animationBehavior = .none
-		newPanel.level = .popUpMenu
-		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-		newPanel.contentViewController = controller
+		let controller = NSHostingController(rootView: NavigationHistoryPreviewCardView(model: model))
+		controller.sizingOptions = []
+		controller.safeAreaRegions = []
 		controller.view.wantsLayer = true
-		if #available(macOS 14.0, *) {
-			controller.view.clipsToBounds = false
-		}
+		controller.view.clipsToBounds = false
 		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
 		controller.view.layer?.masksToBounds = false
-
-		self.panel = newPanel
 		self.hostingController = controller
-		return newPanel
-	}
-
-	private func isEventInsideActiveCard(_ event: NSEvent) -> Bool {
-		guard let panel, event.window === panel else { return false }
-		return activeCardFrameInPanel.contains(event.locationInWindow)
-	}
-
-	private func installDismissMonitors(for window: NSWindow?) {
-		removeDismissMonitors()
-		eventMonitor = NSEvent.addLocalMonitorForEvents(
-			matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
-		) { [weak self] event in
-			guard let self else { return event }
-			switch event.type {
-			case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-				if self.isEventInsideActiveCard(event) {
-					return event
-				}
-				self.hideImmediately()
-				return event
-			case .scrollWheel:
-				if self.isEventInsideActiveCard(event) {
-					return event
-				}
-				self.hideImmediately()
-				return event
-			case .leftMouseDragged:
-				if self.isEventInsideActiveCard(event) {
-					return event
-				}
-				self.hideImmediately()
-				return event
-			case .keyDown:
-				let isEscape = (event.keyCode == 53)
-				self.hideImmediately()
-				return isEscape ? nil : event
-			default:
-				return event
-			}
-		}
-		appResignObserver = NotificationCenter.default.addObserver(
-			forName: NSApplication.didResignActiveNotification,
-			object: nil,
-			queue: .main
-		) { [weak self] _ in
-			self?.hideImmediately()
-		}
-		if let window {
-			windowResignObserver = NotificationCenter.default.addObserver(
-				forName: NSWindow.didResignKeyNotification,
-				object: window,
-				queue: .main
-			) { [weak self] _ in
-				self?.hideImmediately()
-			}
-			windowCloseObserver = NotificationCenter.default.addObserver(
-				forName: NSWindow.willCloseNotification,
-				object: window,
-				queue: .main
-			) { [weak self] _ in
-				self?.hideImmediately()
-			}
-		}
-	}
-
-	private func removeDismissMonitors() {
-		if let eventMonitor {
-			NSEvent.removeMonitor(eventMonitor)
-			self.eventMonitor = nil
-		}
-		if let appResignObserver {
-			NotificationCenter.default.removeObserver(appResignObserver)
-			self.appResignObserver = nil
-		}
-		if let windowResignObserver {
-			NotificationCenter.default.removeObserver(windowResignObserver)
-			self.windowResignObserver = nil
-		}
-		if let windowCloseObserver {
-			NotificationCenter.default.removeObserver(windowCloseObserver)
-			self.windowCloseObserver = nil
-		}
+		return controller
 	}
 
 	deinit {

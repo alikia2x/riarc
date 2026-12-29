@@ -182,22 +182,13 @@ enum WindowEditableTextFocusCoordinator {
 			return false
 		}
 
-		if let layout = window.contentView as? ArcLayoutContainerView {
-			if !layout.commandBar.isHidden, owningControl.isDescendant(of: layout.commandBar) {
-				return false
-			}
-			if !layout.inlineURLBar.isHidden, owningControl.isDescendant(of: layout.inlineURLBar) {
-				return false
-			}
-			if !layout.folderPreviewOverlay.isHidden,
-			   owningControl.isDescendant(of: layout.folderPreviewOverlay),
-			   layout.folderPreviewOverlay.containsWindowPoint(event.locationInWindow) {
-				return false
-			}
-			if layout.stage.isFindBarDescendant(owningControl),
-			   layout.stage.isPointInsideFindBar(event.locationInWindow) {
-				return false
-			}
+		if let layout = window.contentView as? ArcLayoutContainerView,
+		   layout.overlayController.shouldExemptEditableTextResign(
+			owningControl: owningControl,
+			windowPoint: event.locationInWindow,
+			stage: layout.stage
+		   ) {
+			return false
 		}
 
 		if ArcModalPresenter.isPresented(in: window),
@@ -329,10 +320,15 @@ final class ArcWindow: NSWindow {
 	var preferences: BrowserPreferences = .shared
 	var pendingUnzoomedRestoreFrame: NSRect?
 	private(set) var frameAtPresentation: NSRect?
+	private var ownedPanelKeyObserver: NSObjectProtocol?
+
+	var hasKeyOwnedPanel: Bool {
+		AnchoredPanelPresenter.hasKeyOwnedPanel(for: self)
+	}
 
 	init() {
 		super.init(
-			contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+			contentRect: NSRect(origin: .zero, size: DesignTokens.Window.defaultSize),
 			styleMask: [.titled, .fullSizeContentView, .closable, .miniaturizable, .resizable],
 			backing: .buffered,
 			defer: false
@@ -344,9 +340,40 @@ final class ArcWindow: NSWindow {
 		backgroundColor = .clear
 		hasShadow = true
 		isReleasedWhenClosed = false
-		minSize = NSSize(width: 620, height: 420)
+		minSize = DesignTokens.Window.minSize
 		collectionBehavior = [.fullScreenPrimary]
+		ownedPanelKeyObserver = NotificationCenter.default.addObserver(
+			forName: AnchoredPanelPresenter.ownedPanelKeyStateDidChangeNotification,
+			object: self,
+			queue: .main
+		) { [weak self] _ in
+			self?.syncActiveChromeVibrancyState()
+		}
 		center()
+	}
+
+	deinit {
+		if let ownedPanelKeyObserver {
+			NotificationCenter.default.removeObserver(ownedPanelKeyObserver)
+		}
+	}
+
+	func syncActiveChromeVibrancyState() {
+		guard let layout = contentView as? ArcLayoutContainerView else { return }
+		let targetState: NSVisualEffectView.State = hasKeyOwnedPanel ? .active : .followsWindowActiveState
+		if layout.background.state != targetState {
+			layout.background.state = targetState
+		}
+	}
+
+	override func becomeKey() {
+		super.becomeKey()
+		syncActiveChromeVibrancyState()
+	}
+
+	override func resignKey() {
+		super.resignKey()
+		syncActiveChromeVibrancyState()
 	}
 
 	override var canBecomeKey: Bool { true }
@@ -415,24 +442,27 @@ final class ArcWindow: NSWindow {
 		case .leftMouseDown, .rightMouseDown, .otherMouseDown:
 			WindowEditableTextFocusCoordinator.resignEditableTextFocusIfNeeded(for: event, in: self)
 		case .flagsChanged:
-			if commandDelegate?.handleTabSwitcherEvent(event) == true {
+			if !hasActiveMarkedText(in: event.window ?? self),
+			   commandDelegate?.handleTabSwitcherEvent(event) == true {
 				return
 			}
 		case .keyDown:
-			let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
-			if !hasMarkedText, commandDelegate?.handleTabSwitcherEvent(event) == true {
-				return
-			}
-			if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-				if event.keyCode == 53, !hasMarkedText, commandDelegate?.handleEscapeKey() == true {
+			// Never swallow Esc, Enter, Delete, or browser shortcuts during active CJK IME composition.
+			let hasMarkedText = hasActiveMarkedText(in: event.window ?? self)
+			if !hasMarkedText {
+				if commandDelegate?.handleTabSwitcherEvent(event) == true {
 					return
 				}
-				if (event.keyCode == 36 || event.keyCode == 76),
-				   !hasMarkedText,
-				   ArcModalPresenter.isPresented(in: self),
-				   (firstResponder as? NSText)?.isEditable != true,
-				   ArcModalPresenter.confirmActiveModal(in: self) {
-					return
+				if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+					if event.keyCode == 53, commandDelegate?.handleEscapeKey() == true {
+						return
+					}
+					if (event.keyCode == 36 || event.keyCode == 76),
+					   ArcModalPresenter.isPresented(in: self),
+					   (firstResponder as? NSText)?.isEditable != true,
+					   ArcModalPresenter.confirmActiveModal(in: self) {
+						return
+					}
 				}
 			}
 		default:
@@ -442,7 +472,7 @@ final class ArcWindow: NSWindow {
 	}
 
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {
-		if let textInputClient = firstResponder as? NSTextInputClient, textInputClient.hasMarkedText() {
+		if hasActiveMarkedText(in: event.window ?? self) {
 			return super.performKeyEquivalent(with: event)
 		}
 		if event.type == .keyDown, commandDelegate?.handleTabSwitcherEvent(event) == true {
@@ -498,6 +528,10 @@ final class ArcWindow: NSWindow {
 	}
 
 	override func cancelOperation(_ sender: Any?) {
+		if hasActiveMarkedText(in: self) {
+			super.cancelOperation(sender)
+			return
+		}
 		if commandDelegate?.handleEscapeKey() == true {
 			return
 		}

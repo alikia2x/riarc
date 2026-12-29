@@ -36,20 +36,14 @@ private struct FindInputTextField: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSTextField {
-		let field = NSTextField(frame: .zero)
-		field.isBordered = false
-		field.drawsBackground = false
-		field.backgroundColor = .clear
-		field.focusRingType = .none
-		field.wantsLayer = true
-		field.layer?.backgroundColor = NSColor.clear.cgColor
-		field.layer?.isOpaque = false
-		field.font = .systemFont(ofSize: 13)
-		field.placeholderString = "Find in page"
-		field.textColor = textColor
-		field.lineBreakMode = .byTruncatingTail
-		field.cell?.usesSingleLineMode = true
-		field.cell?.isScrollable = true
+		let field = OmnibarNSTextField(frame: .zero)
+		OmnibarFieldEditor.configureTextField(
+			field,
+			bordered: false,
+			font: .systemFont(ofSize: DesignTokens.Typography.findBarInputSize),
+			textColor: textColor,
+			placeholder: "Find in page"
+		)
 		field.delegate = context.coordinator
 		field.stringValue = text
 		consumePendingFocusIfNeeded(field)
@@ -61,12 +55,9 @@ private struct FindInputTextField: NSViewRepresentable {
 		if nsView.textColor != textColor {
 			nsView.textColor = textColor
 		}
-		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
-		if !isComposing, nsView.stringValue != text {
-			nsView.stringValue = text
-		}
+		OmnibarFieldEditor.syncPlainText(text, into: nsView)
 		if let editor = nsView.currentEditor() as? NSTextView {
-			CommandBarInputField.configureFieldEditor(editor, for: nsView)
+			OmnibarFieldEditor.configureFieldEditor(editor, for: nsView)
 		}
 		consumePendingFocusIfNeeded(nsView)
 	}
@@ -76,8 +67,10 @@ private struct FindInputTextField: NSViewRepresentable {
 		if let window = field.window, !field.isHiddenOrHasHiddenAncestor {
 			window.makeFirstResponder(field)
 			if let editor = field.currentEditor() as? NSTextView {
-				CommandBarInputField.configureFieldEditor(editor, for: field)
-				editor.selectAll(nil)
+				OmnibarFieldEditor.configureFieldEditor(editor, for: field)
+				if !IMECompositionGuard.hasActiveMarkedText(in: field) {
+					editor.selectAll(nil)
+				}
 			}
 		} else {
 			DispatchQueue.main.async { [weak field] in
@@ -86,8 +79,10 @@ private struct FindInputTextField: NSViewRepresentable {
 				      !field.isHiddenOrHasHiddenAncestor else { return }
 				window.makeFirstResponder(field)
 				if let editor = field.currentEditor() as? NSTextView {
-					CommandBarInputField.configureFieldEditor(editor, for: field)
-					editor.selectAll(nil)
+					OmnibarFieldEditor.configureFieldEditor(editor, for: field)
+					if !IMECompositionGuard.hasActiveMarkedText(in: field) {
+						editor.selectAll(nil)
+					}
 				}
 			}
 		}
@@ -103,12 +98,12 @@ private struct FindInputTextField: NSViewRepresentable {
 		func controlTextDidBeginEditing(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField,
 			      let editor = field.currentEditor() as? NSTextView else { return }
-			CommandBarInputField.configureFieldEditor(editor, for: field)
+			OmnibarFieldEditor.configureFieldEditor(editor, for: field)
 		}
 
 		func controlTextDidChange(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField else { return }
-			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+			if IMECompositionGuard.hasActiveMarkedText(in: field) {
 				return
 			}
 			let value = field.stringValue
@@ -135,7 +130,7 @@ private struct FindInputTextField: NSViewRepresentable {
 }
 
 struct StageFindBarView: View {
-	static let shadowPadding: CGFloat = 32
+	static let shadowPadding: CGFloat = DesignTokens.Overlay.findBarShadowPadding
 
 	@ObservedObject var model: StageFindBarModel
 
@@ -248,11 +243,11 @@ struct StageFindBarView: View {
 			.padding(.horizontal, 10)
 			.padding(.vertical, 7)
 			.background(
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
+				RoundedRectangle(cornerRadius: DesignTokens.Overlay.findBarCornerRadius, style: .continuous)
 					.fill(Color(nsColor: model.colors.stage).opacity(0.96))
 			)
 			.overlay(
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
+				RoundedRectangle(cornerRadius: DesignTokens.Overlay.findBarCornerRadius, style: .continuous)
 					.strokeBorder(Color(nsColor: model.colors.border), lineWidth: 1)
 			)
 			.shadow(color: Color.black.opacity(model.colors.isDark ? 0.40 : 0.14), radius: 12, y: 4)

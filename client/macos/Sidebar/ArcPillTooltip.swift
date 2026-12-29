@@ -179,34 +179,17 @@ enum ArcTooltipLayout {
 	}
 }
 
-final class ArcPillTooltipPanel: NSPanel {
-	override var canBecomeKey: Bool { false }
-	override var canBecomeMain: Bool { false }
-
-	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-		frameRect
-	}
-
-	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
-		if place != .out && NSApp.activationPolicy() == .prohibited { return }
-		super.order(place, relativeTo: otherWin)
-	}
-}
+typealias ArcPillTooltipPanel = AnchoredPanel
 
 final class ArcTooltipController {
 	static let shared = ArcTooltipController()
 	static let defaultHoverDelay: TimeInterval = 0.45
 
-	private var panel: ArcPillTooltipPanel?
+	private let presenter: AnchoredPanelPresenter
 	private var hostingController: NSHostingController<ArcPillTooltipCardView>?
-	private weak var attachedParentWindow: NSWindow?
 	private var activeOwnerID: UUID?
 	private var showWorkItem: DispatchWorkItem?
 	private var generation: UInt64 = 0
-	private var eventMonitor: Any?
-	private var appResignObserver: NSObjectProtocol?
-	private var windowResignObserver: NSObjectProtocol?
-	private var windowCloseObserver: NSObjectProtocol?
 
 	private(set) var activeContent: ArcTooltipContent?
 	private(set) var activeStyle: BrowserAppearance.ArcTooltipStyle?
@@ -215,11 +198,29 @@ final class ArcTooltipController {
 	private(set) var isVisible = false
 
 	var activePanel: ArcPillTooltipPanel? {
-		isVisible ? panel : nil
+		isVisible ? presenter.activePanel : nil
 	}
 
 	var contentLayer: CALayer? {
-		hostingController?.view.layer
+		hostingController?.view.layer ?? presenter.contentLayer
+	}
+
+	init() {
+		var config = AnchoredPanelConfiguration()
+		config.level = .popUpMenu
+		config.elevatesAboveParent = true
+		config.keyWithoutMain = false
+		config.ignoresMouseEvents = true
+		config.hidesOnDeactivate = true
+		config.attachesAsChildWindow = true
+		config.shadowStyle = .none(padding: ArcTooltipLayout.shadowPadding)
+		config.dismissMode = .anyInteraction
+		config.dismissOnParentResignKey = true
+		config.dismissOnAppResignActive = true
+		self.presenter = AnchoredPanelPresenter(configuration: config)
+		self.presenter.onDismiss = { [weak self] _ in
+			self?.hideImmediately()
+		}
 	}
 
 	static func resolveTooltipStyle(
@@ -274,7 +275,7 @@ final class ArcTooltipController {
 		let expectedGeneration = generation
 		activeOwnerID = ownerID
 		pendingContent = content
-		installDismissMonitors(for: anchorView.window)
+		presenter.armPendingDismissMonitors(for: anchorView.window)
 
 		if delay <= 0 {
 			let resolvedCursor = anchorToCursor ? (cursorInScreen ?? NSEvent.mouseLocation) : cursorInScreen
@@ -328,16 +329,8 @@ final class ArcTooltipController {
 
 	func resetForTesting() {
 		hideImmediately()
-		if let panel {
-			if let parent = attachedParentWindow {
-				parent.removeChildWindow(panel)
-			}
-			panel.orderOut(nil)
-			panel.contentViewController = nil
-		}
-		attachedParentWindow = nil
+		presenter.resetForTesting()
 		hostingController = nil
-		panel = nil
 	}
 
 	func hideImmediately() {
@@ -350,14 +343,7 @@ final class ArcTooltipController {
 		activeStyle = nil
 		activePlacement = nil
 		isVisible = false
-		removeDismissMonitors()
-		if let panel {
-			if let parent = attachedParentWindow {
-				parent.removeChildWindow(panel)
-			}
-			panel.orderOut(nil)
-		}
-		attachedParentWindow = nil
+		presenter.hide(notify: false)
 	}
 
 	private func presentNow(
@@ -386,14 +372,10 @@ final class ArcTooltipController {
 		)
 		activeStyle = style
 
-		let panel = ensurePanel(content: content, style: style)
-		panel.appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
-		guard let hostingController else { return }
-		let panelSize = Self.measurePanelSize(for: content, style: style, flippedHorizontal: false, using: hostingController)
+		let controller = ensureHostingController(content: content, style: style)
+		let panelSize = Self.measurePanelSize(for: content, style: style, flippedHorizontal: false, using: controller)
 
-		let visibleScreen = parentWindow.screen?.visibleFrame
-			?? NSScreen.main?.visibleFrame
-			?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let visibleScreen = AnchoredPlacementSolver.visibleScreenFrame(forAnchorRect: nil, parentWindow: parentWindow)
 		let origin: NSPoint
 		let flippedHorizontal: Bool
 		if let cursorInScreen {
@@ -419,29 +401,19 @@ final class ArcTooltipController {
 			flippedHorizontal = resolved.flippedHorizontal
 		}
 		if flippedHorizontal {
-			hostingController.rootView = ArcPillTooltipCardView(
+			controller.rootView = ArcPillTooltipCardView(
 				content: content,
 				style: style,
 				flippedHorizontal: true
 			)
 		}
 
-		panel.level = NSWindow.Level(rawValue: max(NSWindow.Level.popUpMenu.rawValue, parentWindow.level.rawValue + 1))
-		panel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
-		hostingController.view.frame = NSRect(origin: .zero, size: panelSize)
-		hostingController.view.layoutSubtreeIfNeeded()
-		if attachedParentWindow !== parentWindow {
-			if let previousParent = attachedParentWindow {
-				previousParent.removeChildWindow(panel)
-			}
-			parentWindow.addChildWindow(panel, ordered: .above)
-			attachedParentWindow = parentWindow
-		}
-		installDismissMonitors(for: parentWindow)
-		panel.alphaValue = 1.0
-		if NSApp.activationPolicy() != .prohibited {
-			panel.orderFront(nil)
-		}
+		presenter.present(
+			contentView: controller.view,
+			paddedFrame: NSRect(origin: origin, size: panelSize),
+			parentWindow: parentWindow,
+			isDark: style.isDark
+		)
 		isVisible = true
 	}
 
@@ -457,108 +429,29 @@ final class ArcTooltipController {
 			flippedHorizontal: flippedHorizontal
 		)
 		let proposal = ArcTooltipLayout.measurementProposal(for: content)
-		let measured: CGSize
-		if #available(macOS 13.0, *) {
-			measured = hostingController.sizeThatFits(in: proposal)
-		} else {
-			hostingController.view.layoutSubtreeIfNeeded()
-			measured = hostingController.view.fittingSize
-		}
+		let measured = hostingController.sizeThatFits(in: proposal)
 		return NSSize(
 			width: max(40, measured.width.rounded(.up)),
 			height: max(32, measured.height.rounded(.up))
 		)
 	}
 
-	private func ensurePanel(
+	private func ensureHostingController(
 		content: ArcTooltipContent,
 		style: BrowserAppearance.ArcTooltipStyle
-	) -> ArcPillTooltipPanel {
-		if let panel {
-			return panel
+	) -> NSHostingController<ArcPillTooltipCardView> {
+		if let hostingController {
+			return hostingController
 		}
 		let controller = NSHostingController(rootView: ArcPillTooltipCardView(content: content, style: style))
-		if #available(macOS 13.0, *) { controller.sizingOptions = [] }
-		if #available(macOS 13.3, *) { controller.safeAreaRegions = [] }
-
-		let newPanel = ArcPillTooltipPanel(
-			contentRect: NSRect(origin: .zero, size: NSSize(width: 120, height: 48)),
-			styleMask: [.borderless, .nonactivatingPanel],
-			backing: .buffered,
-			defer: false
-		)
-		newPanel.isOpaque = false
-		newPanel.backgroundColor = .clear
-		newPanel.hasShadow = false
-		newPanel.ignoresMouseEvents = true
-		newPanel.isReleasedWhenClosed = false
-		newPanel.hidesOnDeactivate = true
-		newPanel.animationBehavior = .none
-		newPanel.level = .popUpMenu
-		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-		newPanel.contentViewController = controller
+		controller.sizingOptions = []
+		controller.safeAreaRegions = []
 		controller.view.wantsLayer = true
-		if #available(macOS 14.0, *) {
-			controller.view.clipsToBounds = false
-		}
+		controller.view.clipsToBounds = false
 		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
 		controller.view.layer?.masksToBounds = false
-
-		self.panel = newPanel
 		self.hostingController = controller
-		return newPanel
-	}
-
-	private func installDismissMonitors(for window: NSWindow?) {
-		removeDismissMonitors()
-		eventMonitor = NSEvent.addLocalMonitorForEvents(
-			matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
-		) { [weak self] event in
-			self?.hideImmediately()
-			return event
-		}
-		appResignObserver = NotificationCenter.default.addObserver(
-			forName: NSApplication.didResignActiveNotification,
-			object: nil,
-			queue: .main
-		) { [weak self] _ in
-			self?.hideImmediately()
-		}
-		if let window {
-			windowResignObserver = NotificationCenter.default.addObserver(
-				forName: NSWindow.didResignKeyNotification,
-				object: window,
-				queue: .main
-			) { [weak self] _ in
-				self?.hideImmediately()
-			}
-			windowCloseObserver = NotificationCenter.default.addObserver(
-				forName: NSWindow.willCloseNotification,
-				object: window,
-				queue: .main
-			) { [weak self] _ in
-				self?.hideImmediately()
-			}
-		}
-	}
-
-	private func removeDismissMonitors() {
-		if let eventMonitor {
-			NSEvent.removeMonitor(eventMonitor)
-			self.eventMonitor = nil
-		}
-		if let appResignObserver {
-			NotificationCenter.default.removeObserver(appResignObserver)
-			self.appResignObserver = nil
-		}
-		if let windowResignObserver {
-			NotificationCenter.default.removeObserver(windowResignObserver)
-			self.windowResignObserver = nil
-		}
-		if let windowCloseObserver {
-			NotificationCenter.default.removeObserver(windowCloseObserver)
-			self.windowCloseObserver = nil
-		}
+		return controller
 	}
 
 	deinit {

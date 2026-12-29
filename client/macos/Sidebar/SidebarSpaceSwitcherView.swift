@@ -1373,40 +1373,41 @@ enum SidebarSpaceHoverPillLayout {
 	}
 }
 
-final class SidebarSpaceHoverPillPanel: NSPanel {
-	override var canBecomeKey: Bool { false }
-	override var canBecomeMain: Bool { false }
-
-	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-		frameRect
-	}
-
-	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
-		if place != .out && NSApp.activationPolicy() == .prohibited { return }
-		super.order(place, relativeTo: otherWin)
-	}
-}
+typealias SidebarSpaceHoverPillPanel = AnchoredPanel
 
 final class SidebarSpaceHoverPillController {
 	static let shared = SidebarSpaceHoverPillController()
 	static let initialHoverDelay: TimeInterval = 0.14
 
-	private var panel: SidebarSpaceHoverPillPanel?
+	private let presenter: AnchoredPanelPresenter
 	private var hostingController: NSHostingController<SidebarSpaceHoverPillCardView>?
-	private weak var attachedParentWindow: NSWindow?
 	private var activeOwnerID: UUID?
 	private var showWorkItem: DispatchWorkItem?
 	private var generation: UInt64 = 0
-	private var eventMonitor: Any?
-	private var appResignObserver: NSObjectProtocol?
-	private var windowResignObserver: NSObjectProtocol?
-	private var windowCloseObserver: NSObjectProtocol?
 
 	private(set) var activeModel: SidebarSpaceHoverPillModel?
 	private(set) var isVisible = false
 
 	var activePanel: SidebarSpaceHoverPillPanel? {
-		isVisible ? panel : nil
+		isVisible ? presenter.activePanel : nil
+	}
+
+	init() {
+		var config = AnchoredPanelConfiguration()
+		config.level = .popUpMenu
+		config.elevatesAboveParent = true
+		config.keyWithoutMain = false
+		config.ignoresMouseEvents = true
+		config.hidesOnDeactivate = true
+		config.attachesAsChildWindow = true
+		config.shadowStyle = .none(padding: SidebarSpaceHoverPillLayout.shadowPadding)
+		config.dismissMode = .anyInteraction
+		config.dismissOnParentResignKey = true
+		config.dismissOnAppResignActive = true
+		self.presenter = AnchoredPanelPresenter(configuration: config)
+		self.presenter.onDismiss = { [weak self] _ in
+			self?.hideImmediately()
+		}
 	}
 
 	func scheduleShow(
@@ -1422,7 +1423,7 @@ final class SidebarSpaceHoverPillController {
 		generation &+= 1
 		let expectedGeneration = generation
 		activeOwnerID = ownerID
-		installDismissMonitors(for: anchorView.window)
+		presenter.armPendingDismissMonitors(for: anchorView.window)
 
 		let effectiveDelay = delay ?? (isVisible ? 0 : Self.initialHoverDelay)
 		if effectiveDelay <= 0 {
@@ -1471,16 +1472,8 @@ final class SidebarSpaceHoverPillController {
 
 	func resetForTesting() {
 		hideImmediately()
-		if let panel {
-			if let parent = attachedParentWindow {
-				parent.removeChildWindow(panel)
-			}
-			panel.orderOut(nil)
-			panel.contentViewController = nil
-		}
-		attachedParentWindow = nil
+		presenter.resetForTesting()
 		hostingController = nil
-		panel = nil
 	}
 
 	func hideImmediately() {
@@ -1490,14 +1483,7 @@ final class SidebarSpaceHoverPillController {
 		activeOwnerID = nil
 		activeModel = nil
 		isVisible = false
-		removeDismissMonitors()
-		if let panel {
-			if let parent = attachedParentWindow {
-				parent.removeChildWindow(panel)
-			}
-			panel.orderOut(nil)
-		}
-		attachedParentWindow = nil
+		presenter.hide(notify: false)
 	}
 
 	private func presentNow(
@@ -1521,14 +1507,9 @@ final class SidebarSpaceHoverPillController {
 			explicitTheme: explicitTheme,
 			explicitAppearance: explicitAppearance
 		)
-		let panel = ensurePanel(model: model, style: style)
-		panel.appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
-		guard let hostingController else { return }
-
-		let panelSize = Self.measurePanelSize(for: model, style: style, using: hostingController)
-		let visibleScreen = parentWindow.screen?.visibleFrame
-			?? NSScreen.main?.visibleFrame
-			?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let controller = ensureHostingController(model: model, style: style)
+		let panelSize = Self.measurePanelSize(for: model, style: style, using: controller)
+		let visibleScreen = AnchoredPlacementSolver.visibleScreenFrame(forAnchorRect: nil, parentWindow: parentWindow)
 		let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
 		let anchorRectInScreen = parentWindow.convertToScreen(anchorRectInWindow)
 		let origin = SidebarSpaceHoverPillLayout.panelOrigin(
@@ -1537,22 +1518,12 @@ final class SidebarSpaceHoverPillController {
 			visibleScreenFrame: visibleScreen
 		)
 
-		panel.level = NSWindow.Level(rawValue: max(NSWindow.Level.popUpMenu.rawValue, parentWindow.level.rawValue + 1))
-		panel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
-		hostingController.view.frame = NSRect(origin: .zero, size: panelSize)
-		hostingController.view.layoutSubtreeIfNeeded()
-		if attachedParentWindow !== parentWindow {
-			if let previousParent = attachedParentWindow {
-				previousParent.removeChildWindow(panel)
-			}
-			parentWindow.addChildWindow(panel, ordered: .above)
-			attachedParentWindow = parentWindow
-		}
-		installDismissMonitors(for: parentWindow)
-		panel.alphaValue = 1.0
-		if NSApp.activationPolicy() != .prohibited {
-			panel.orderFront(nil)
-		}
+		presenter.present(
+			contentView: controller.view,
+			paddedFrame: NSRect(origin: origin, size: panelSize),
+			parentWindow: parentWindow,
+			isDark: style.isDark
+		)
 		isVisible = true
 	}
 
@@ -1566,108 +1537,29 @@ final class SidebarSpaceHoverPillController {
 			width: SidebarSpaceHoverPillLayout.maxPanelWidth,
 			height: SidebarSpaceHoverPillLayout.maxProposalHeight
 		)
-		let measured: CGSize
-		if #available(macOS 13.0, *) {
-			measured = hostingController.sizeThatFits(in: proposal)
-		} else {
-			hostingController.view.layoutSubtreeIfNeeded()
-			measured = hostingController.view.fittingSize
-		}
+		let measured = hostingController.sizeThatFits(in: proposal)
 		return NSSize(
 			width: max(60, measured.width.rounded(.up)),
 			height: max(36, measured.height.rounded(.up))
 		)
 	}
 
-	private func ensurePanel(
+	private func ensureHostingController(
 		model: SidebarSpaceHoverPillModel,
 		style: BrowserAppearance.ArcTooltipStyle
-	) -> SidebarSpaceHoverPillPanel {
-		if let panel {
-			return panel
+	) -> NSHostingController<SidebarSpaceHoverPillCardView> {
+		if let hostingController {
+			return hostingController
 		}
 		let controller = NSHostingController(rootView: SidebarSpaceHoverPillCardView(model: model, style: style))
-		if #available(macOS 13.0, *) { controller.sizingOptions = [] }
-		if #available(macOS 13.3, *) { controller.safeAreaRegions = [] }
-
-		let newPanel = SidebarSpaceHoverPillPanel(
-			contentRect: NSRect(origin: .zero, size: NSSize(width: 160, height: 64)),
-			styleMask: [.borderless, .nonactivatingPanel],
-			backing: .buffered,
-			defer: false
-		)
-		newPanel.isOpaque = false
-		newPanel.backgroundColor = .clear
-		newPanel.hasShadow = false
-		newPanel.ignoresMouseEvents = true
-		newPanel.isReleasedWhenClosed = false
-		newPanel.hidesOnDeactivate = true
-		newPanel.animationBehavior = .none
-		newPanel.level = .popUpMenu
-		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-		newPanel.contentViewController = controller
+		controller.sizingOptions = []
+		controller.safeAreaRegions = []
 		controller.view.wantsLayer = true
-		if #available(macOS 14.0, *) {
-			controller.view.clipsToBounds = false
-		}
+		controller.view.clipsToBounds = false
 		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
 		controller.view.layer?.masksToBounds = false
-
-		self.panel = newPanel
 		self.hostingController = controller
-		return newPanel
-	}
-
-	private func installDismissMonitors(for window: NSWindow?) {
-		removeDismissMonitors()
-		eventMonitor = NSEvent.addLocalMonitorForEvents(
-			matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
-		) { [weak self] event in
-			self?.hideImmediately()
-			return event
-		}
-		appResignObserver = NotificationCenter.default.addObserver(
-			forName: NSApplication.didResignActiveNotification,
-			object: nil,
-			queue: .main
-		) { [weak self] _ in
-			self?.hideImmediately()
-		}
-		if let window {
-			windowResignObserver = NotificationCenter.default.addObserver(
-				forName: NSWindow.didResignKeyNotification,
-				object: window,
-				queue: .main
-			) { [weak self] _ in
-				self?.hideImmediately()
-			}
-			windowCloseObserver = NotificationCenter.default.addObserver(
-				forName: NSWindow.willCloseNotification,
-				object: window,
-				queue: .main
-			) { [weak self] _ in
-				self?.hideImmediately()
-			}
-		}
-	}
-
-	private func removeDismissMonitors() {
-		if let eventMonitor {
-			NSEvent.removeMonitor(eventMonitor)
-			self.eventMonitor = nil
-		}
-		if let appResignObserver {
-			NotificationCenter.default.removeObserver(appResignObserver)
-			self.appResignObserver = nil
-		}
-		if let windowResignObserver {
-			NotificationCenter.default.removeObserver(windowResignObserver)
-			self.windowResignObserver = nil
-		}
-		if let windowCloseObserver {
-			NotificationCenter.default.removeObserver(windowCloseObserver)
-			self.windowCloseObserver = nil
-		}
+		return controller
 	}
 
 	deinit {

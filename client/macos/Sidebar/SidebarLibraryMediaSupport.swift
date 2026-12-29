@@ -210,13 +210,34 @@ final class LocalFileMetadataCache {
 
 final class ArcOverlayScrollerEnforcerView: NSView {
 	private var styleObserver: NSObjectProtocol?
+	var isDarkAppearance: Bool? {
+		didSet {
+			if oldValue != isDarkAppearance {
+				applyIfPossible()
+			}
+		}
+	}
+	var subtleSidebarScroller: Bool = false {
+		didSet {
+			if oldValue != subtleSidebarScroller {
+				applyIfPossible()
+			}
+		}
+	}
 
-	static func applyOverlayStyle(to scrollView: NSScrollView) {
+	static func applyOverlayStyle(
+		to scrollView: NSScrollView,
+		isDark: Bool? = nil,
+		subtleSidebarScroller: Bool = false
+	) {
 		if scrollView.scrollerStyle != .overlay {
 			scrollView.scrollerStyle = .overlay
 		}
 		if !scrollView.autohidesScrollers {
 			scrollView.autohidesScrollers = true
+		}
+		if scrollView.hasHorizontalScroller {
+			scrollView.hasHorizontalScroller = false
 		}
 		if scrollView.drawsBackground {
 			scrollView.drawsBackground = false
@@ -224,12 +245,48 @@ final class ArcOverlayScrollerEnforcerView: NSView {
 		if scrollView.contentView.drawsBackground {
 			scrollView.contentView.drawsBackground = false
 		}
+		if let isDark {
+			let targetKnobStyle: NSScroller.KnobStyle = isDark ? .light : .dark
+			if scrollView.scrollerKnobStyle != targetKnobStyle {
+				scrollView.scrollerKnobStyle = targetKnobStyle
+			}
+			let targetAppearanceName: NSAppearance.Name = isDark ? .darkAqua : .aqua
+			if scrollView.appearance?.name != targetAppearanceName {
+				scrollView.appearance = NSAppearance(named: targetAppearanceName)
+			}
+			if let verticalScroller = scrollView.verticalScroller {
+				if verticalScroller.scrollerStyle != .overlay {
+					verticalScroller.scrollerStyle = .overlay
+				}
+				if verticalScroller.knobStyle != targetKnobStyle {
+					verticalScroller.knobStyle = targetKnobStyle
+				}
+				if subtleSidebarScroller {
+					if verticalScroller.controlSize != .small {
+						verticalScroller.controlSize = .small
+					}
+					let targetAlpha: CGFloat = isDark ? 0.55 : 0.72
+					if abs(verticalScroller.alphaValue - targetAlpha) > 0.01 {
+						verticalScroller.alphaValue = targetAlpha
+					}
+				}
+			}
+		}
 	}
 
 	func applyIfPossible() {
 		if let scrollView = enclosingScrollView {
-			Self.applyOverlayStyle(to: scrollView)
+			Self.applyOverlayStyle(
+				to: scrollView,
+				isDark: isDarkAppearance,
+				subtleSidebarScroller: subtleSidebarScroller
+			)
 		}
+	}
+
+	override func layout() {
+		super.layout()
+		applyIfPossible()
 	}
 
 	override func viewDidMoveToSuperview() {
@@ -262,12 +319,19 @@ final class ArcOverlayScrollerEnforcerView: NSView {
 }
 
 struct ArcOverlayScrollerBridge: NSViewRepresentable {
+	var isDark: Bool? = nil
+	var subtleSidebarScroller: Bool = false
+
 	func makeNSView(context: Context) -> ArcOverlayScrollerEnforcerView {
 		let view = ArcOverlayScrollerEnforcerView(frame: .zero)
+		view.isDarkAppearance = isDark
+		view.subtleSidebarScroller = subtleSidebarScroller
 		return view
 	}
 
 	func updateNSView(_ nsView: ArcOverlayScrollerEnforcerView, context: Context) {
+		nsView.isDarkAppearance = isDark
+		nsView.subtleSidebarScroller = subtleSidebarScroller
 		nsView.applyIfPossible()
 	}
 }
@@ -275,8 +339,18 @@ struct ArcOverlayScrollerBridge: NSViewRepresentable {
 extension View {
 	/// Forces the enclosing AppKit NSScrollView to use translucent macOS overlay
 	/// scrollbars instead of a legacy opaque scrollbar track.
-	func arcOverlayScrollbars() -> some View {
-		background(ArcOverlayScrollerBridge().frame(width: 0, height: 0).allowsHitTesting(false))
+	func arcOverlayScrollbars(
+		isDark: Bool? = nil,
+		subtleSidebarScroller: Bool = false
+	) -> some View {
+		background(
+			ArcOverlayScrollerBridge(
+				isDark: isDark,
+				subtleSidebarScroller: subtleSidebarScroller
+			)
+			.frame(width: 0, height: 0)
+			.allowsHitTesting(false)
+		)
 	}
 }
 

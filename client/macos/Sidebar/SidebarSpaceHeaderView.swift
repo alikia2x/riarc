@@ -145,10 +145,6 @@ struct SidebarSpaceHeaderView: View {
 							.font(.system(size: 11.5, weight: .bold))
 							.foregroundColor(Color(nsColor: colors.spaceHeaderText))
 							.frame(width: 16, height: 16)
-							.contentShape(Rectangle())
-							.onTapGesture {
-								model.togglePinnedSectionCollapsed(space.id)
-							}
 					} else if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 						SidebarSpaceIconView(iconName: space.iconName, size: 13, weight: .semibold, color: iconColor(for: space))
 							.frame(width: 16, height: 16)
@@ -184,31 +180,10 @@ struct SidebarSpaceHeaderView: View {
 							.foregroundColor(Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.spaceHeaderText))
 							.lineLimit(1)
 							.truncationMode(.tail)
-							.contentShape(Rectangle())
 							.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isSpaceHeaderDropTarget)
-							.gesture(
-								TapGesture(count: 2)
-									.onEnded {
-										guard !isOutgoingTransition, !renameState.isRenaming else { return }
-										beginRename(space)
-									}
-									.exclusively(
-										before: TapGesture(count: 1).onEnded {
-											if hasPinnedItems && !renameState.isRenaming {
-												model.togglePinnedSectionCollapsed(space.id)
-											}
-										}
-									)
-							)
 					}
 
 					Spacer(minLength: 4)
-						.contentShape(Rectangle())
-						.onTapGesture {
-							if hasPinnedItems && !renameState.isRenaming {
-								model.togglePinnedSectionCollapsed(space.id)
-							}
-						}
 
 					if renameState.isRenaming {
 						Button {
@@ -245,9 +220,32 @@ struct SidebarSpaceHeaderView: View {
 						.arcHoverTransition(value: ellipsisHovered)
 					}
 				}
-				.padding(.leading, SidebarAppearance.outerHorizontalPadding + 10)
-				.padding(.trailing, SidebarAppearance.outerHorizontalPadding + 4)
+				.padding(.leading, 10)
+				.padding(.trailing, 4)
 				.frame(height: Self.rowHeight)
+				.background(
+					RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius, style: .continuous)
+						.fill(
+							isSpaceHeaderDropTarget
+								? Color(nsColor: colors.selected)
+								: (!renameState.isRenaming && (hovered || isMenuOpen) ? Color(nsColor: colors.hover) : .clear)
+						)
+						.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isMenuOpen || isSpaceHeaderDropTarget)
+				)
+				.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius, style: .continuous))
+				.onTapGesture {
+					guard !renameState.isRenaming else { return }
+					let clickCount = NSApp.currentEvent?.clickCount ?? 1
+					if clickCount >= 2 && !isOutgoingTransition {
+						if hasPinnedItems {
+							model.togglePinnedSectionCollapsed(space.id)
+						}
+						beginRename(space)
+					} else if hasPinnedItems {
+						model.togglePinnedSectionCollapsed(space.id)
+					}
+				}
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.background(
 					GeometryReader { proxy in
 						Color.clear.preference(
@@ -256,7 +254,6 @@ struct SidebarSpaceHeaderView: View {
 						)
 					}
 				)
-				.contentShape(Rectangle())
 				.onHover { inside in
 					hovered = inside
 					if !inside {

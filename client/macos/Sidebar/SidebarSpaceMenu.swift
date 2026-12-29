@@ -1,48 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
-	case planet = "arc.planet"
-	case shapes = "arc.shapes"
-	case database = "arc.database"
-	case music = "arc.music"
-	case code = "arc.code"
-	case terminal = "arc.terminal"
-	case copy = "arc.copy"
-	case campfire = "arc.campfire"
-	case pizza = "arc.pizza"
-	case skull = "arc.skull"
-
-	/// Resolves canonical `arc.*` icon identifiers as well as legacy wireframe SF Symbol
-	/// names persisted by earlier imports so existing databases render solid-filled Arc icons.
-	static func resolved(from rawName: String) -> ArcCustomSpaceIcon? {
-		if let direct = ArcCustomSpaceIcon(rawValue: rawName) {
-			return direct
-		}
-		switch rawName {
-		case "globe": return .planet
-		case "music.note": return .music
-		case "terminal": return .terminal
-		case "doc.on.doc": return .copy
-		default: return nil
-		}
-	}
-
-	var accessibilityTitle: String {
-		switch self {
-		case .planet: return "Planet"
-		case .shapes: return "Shapes"
-		case .database: return "Database"
-		case .music: return "Music"
-		case .code: return "Code"
-		case .terminal: return "Terminal"
-		case .copy: return "Copy"
-		case .campfire: return "Campfire"
-		case .pizza: return "Pizza"
-		case .skull: return "Skull"
-		}
-	}
-
+extension ArcCustomSpaceIcon {
 	func draw(in ctx: CGContext, rect: CGRect, fillColor: CGColor) {
 		let s = min(rect.width, rect.height)
 		let ox = rect.midX - s * 0.5
@@ -357,48 +316,78 @@ struct ArcCustomSpaceIconView: View {
 }
 
 struct SidebarSpaceIconView: View {
-	let iconName: String
+	let icon: WorkspaceIcon
 	var size: CGFloat = 13
 	var weight: Font.Weight = .semibold
 	var color: Color = .primary
 
-	private var customIcon: ArcCustomSpaceIcon? {
-		ArcCustomSpaceIcon.resolved(from: iconName)
+	init(
+		icon: WorkspaceIcon,
+		size: CGFloat = 13,
+		weight: Font.Weight = .semibold,
+		color: Color = .primary
+	) {
+		self.icon = icon
+		self.size = size
+		self.weight = weight
+		self.color = color
 	}
 
-	private var hasDedicatedVectorGlyph: Bool {
-		ArcSpaceIconGlyphRenderer.hasDedicatedVectorGlyph(for: iconName)
-	}
-
-	private var isSystemSymbol: Bool {
-		NSImage(systemSymbolName: iconName, accessibilityDescription: nil) != nil
+	init(
+		iconName: String,
+		size: CGFloat = 13,
+		weight: Font.Weight = .semibold,
+		color: Color = .primary
+	) {
+		self.icon = WorkspaceIconCodec.decode(iconName)
+		self.size = size
+		self.weight = weight
+		self.color = color
 	}
 
 	var body: some View {
-		if let customIcon {
+		switch icon.canonical {
+		case .none:
+			EmptyView()
+		case .custom(let customIcon):
 			ArcCustomSpaceIconView(icon: customIcon, size: size, color: color)
-		} else if hasDedicatedVectorGlyph {
-			Canvas { context, canvasSize in
-				let nsColor = NSColor(color)
-				let resolved = BrowserAppearance.resolveSRGB(nsColor)
-				context.withCGContext { cgContext in
-					ArcSpaceIconGlyphRenderer.draw(
-						iconName: iconName,
-						in: cgContext,
-						rect: CGRect(origin: .zero, size: canvasSize),
-						fillColor: resolved.cgColor
-					)
+		case .symbol(let symbolName):
+			if ArcSpaceIconGlyphRenderer.hasDedicatedVectorGlyph(for: .symbol(symbolName)) {
+				Canvas { context, canvasSize in
+					let nsColor = NSColor(color)
+					let resolved = BrowserAppearance.resolveSRGB(nsColor)
+					context.withCGContext { cgContext in
+						ArcSpaceIconGlyphRenderer.draw(
+							icon: .symbol(symbolName),
+							in: cgContext,
+							rect: CGRect(origin: .zero, size: canvasSize),
+							fillColor: resolved.cgColor
+						)
+					}
 				}
+				.frame(width: size, height: size)
+			} else if NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
+				Image(systemName: symbolName)
+					.symbolRenderingMode(.monochrome)
+					.font(.system(size: size, weight: weight))
+					.foregroundColor(color)
+			} else {
+				Text(symbolName)
+					.font(.system(size: max(10, size - 1.5)))
 			}
-			.frame(width: size, height: size)
-		} else if isSystemSymbol {
-			Image(systemName: iconName)
-				.symbolRenderingMode(.monochrome)
-				.font(.system(size: size, weight: weight))
-				.foregroundColor(color)
-		} else if !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-			Text(iconName)
+		case .emoji(let emojiText):
+			Text(emojiText)
 				.font(.system(size: max(10, size - 1.5)))
+		case .raw(let rawText):
+			if NSImage(systemSymbolName: rawText, accessibilityDescription: nil) != nil {
+				Image(systemName: rawText)
+					.symbolRenderingMode(.monochrome)
+					.font(.system(size: size, weight: weight))
+					.foregroundColor(color)
+			} else if !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+				Text(rawText)
+					.font(.system(size: max(10, size - 1.5)))
+			}
 		}
 	}
 }
