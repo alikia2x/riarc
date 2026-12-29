@@ -808,13 +808,17 @@ extension View {
 		anchorToCursor: Bool = false
 	) -> some View {
 		background(
-			ArcTooltipBridge(
-				content: content,
-				isHovered: isHovered,
-				isEnabled: enabled,
-				placement: placement,
-				anchorToCursor: anchorToCursor
-			)
+			Group {
+				if isHovered && enabled && content != nil {
+					ArcTooltipBridge(
+						content: content,
+						isHovered: true,
+						isEnabled: true,
+						placement: placement,
+						anchorToCursor: anchorToCursor
+					)
+				}
+			}
 		)
 	}
 }

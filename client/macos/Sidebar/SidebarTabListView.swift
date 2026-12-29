@@ -236,11 +236,23 @@ struct SidebarTabListView: View {
 			&& model.snapshot.animated
 	}
 
+	static let listSpringDuration: TimeInterval = 0.18
+	static let listRowInsertionFadeDuration: TimeInterval = 0.14
+	static let listRowRemovalFadeDuration: TimeInterval = 0.09
+
 	static func listSpringAnimation() -> Animation {
 		if #available(macOS 14.0, *) {
-			return .spring(duration: 0.28, bounce: 0.0)
+			return .spring(duration: listSpringDuration, bounce: 0.0)
 		}
-		return .spring(response: 0.28, dampingFraction: 1.0)
+		return .spring(response: listSpringDuration, dampingFraction: 1.0)
+	}
+
+	static func listRowTransition(animated: Bool) -> AnyTransition {
+		guard animated else { return .identity }
+		return .asymmetric(
+			insertion: .opacity.animation(.easeOut(duration: listRowInsertionFadeDuration)),
+			removal: .opacity.animation(.easeOut(duration: listRowRemovalFadeDuration))
+		)
 	}
 
 	static func splitPreviewSpringAnimation() -> Animation {
@@ -337,6 +349,7 @@ struct SidebarTabListView: View {
 						)
 					}
 				}
+				.transition(Self.listRowTransition(animated: allowsAnimation))
 			}
 
 			if SidebarViewModel.shouldShowDivider(
@@ -350,7 +363,7 @@ struct SidebarTabListView: View {
 					theme: resolvedTheme,
 					hasActiveDragOverride: rowContext.hasActiveDrag
 				)
-				.transition(.opacity)
+				.transition(Self.listRowTransition(animated: allowsAnimation))
 			}
 
 			SidebarNewTabRowView(
@@ -540,6 +553,7 @@ private struct SidebarListEntryView: View {
 				context: context
 			)
 			.id(node.id)
+			.transition(SidebarTabListView.listRowTransition(animated: context.allowsDrawerAnimation))
 		case .split(let groupID, let nodes):
 			SidebarSplitGroupRowView(
 				groupID: groupID,
@@ -548,6 +562,7 @@ private struct SidebarListEntryView: View {
 				rowWidth: rowWidth,
 				context: context
 			)
+			.transition(SidebarTabListView.listRowTransition(animated: context.allowsDrawerAnimation))
 		}
 	}
 }
@@ -1024,9 +1039,10 @@ struct SidebarTabRowView: View {
 						? SidebarAppearance.splitDropContainerFill(colors: colors)
 						: Color(nsColor: fill)
 				)
+				.animation(nil, value: isHighlightedActive)
 				.animation(
 					allowsRowTransition ? .easeInOut(duration: 0.12) : nil,
-					value: (hovered ? 1 : 0) | (isHighlightedActive ? 2 : 0) | (isDraggedSource ? 4 : 0)
+					value: (hovered ? 1 : 0) | (isDraggedSource ? 2 : 0)
 				)
 		)
 		.overlay(
@@ -1322,7 +1338,8 @@ private struct SidebarSplitGroupRowView: View {
 								: (hoveredSegmentID != nil ? colors.hover : .clear)
 						)
 				)
-				.animation(allowsRowTransition ? .easeInOut(duration: 0.12) : nil, value: (hoveredSegmentID != nil ? 1 : 0) | (containsHighlightedActive ? 2 : 0))
+				.animation(nil, value: containsHighlightedActive)
+				.animation(allowsRowTransition ? .easeInOut(duration: 0.12) : nil, value: hoveredSegmentID != nil)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
@@ -1581,7 +1598,8 @@ private struct SidebarSplitSegmentView: View {
 		.background(
 			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2))
 				.fill(Color(nsColor: segmentFill))
-				.animation(allowsRowTransition ? .easeInOut(duration: 0.12) : nil, value: (isHovered ? 1 : 0) | (isHighlightedActive ? 2 : 0))
+				.animation(nil, value: isHighlightedActive)
+				.animation(allowsRowTransition ? .easeInOut(duration: 0.12) : nil, value: isHovered)
 		)
 		.overlay(
 			Group {
@@ -1885,12 +1903,13 @@ struct ConditionalSidebarDropModifier<D: DropDelegate>: ViewModifier {
 	let enabled: Bool
 	let delegate: () -> D
 
-	@ViewBuilder
 	func body(content: Content) -> some View {
-		if enabled {
-			content.onDrop(of: [SidebarViewModel.dragType], delegate: delegate())
-		} else {
-			content
+		content.overlay {
+			if enabled {
+				Color.clear
+					.contentShape(Rectangle())
+					.onDrop(of: [SidebarViewModel.dragType], delegate: delegate())
+			}
 		}
 	}
 }
@@ -1899,13 +1918,13 @@ struct ConditionalTabRowTooltipModifier: ViewModifier {
 	let contentData: ArcTooltipContent
 	let active: Bool
 
-	@ViewBuilder
 	func body(content: Content) -> some View {
-		if active {
-			content.arcPillTooltip(contentData, isHovered: true, enabled: true, anchorToCursor: true)
-		} else {
-			content
-		}
+		content.arcPillTooltip(
+			contentData,
+			isHovered: active,
+			enabled: active,
+			anchorToCursor: true
+		)
 	}
 }
 
@@ -1914,8 +1933,10 @@ struct SidebarAtomicRowGeometryModifier: ViewModifier {
 		if #available(macOS 14.0, *) {
 			content
 				.geometryGroup()
+				.compositingGroup()
 		} else {
 			content
+				.compositingGroup()
 		}
 	}
 }
@@ -1927,13 +1948,15 @@ struct OptionalRowShadowModifier: ViewModifier {
 	var x: CGFloat = 0
 	var y: CGFloat = 0
 
-	@ViewBuilder
 	func body(content: Content) -> some View {
-		if enabled {
-			content.shadow(color: color, radius: radius, x: x, y: y)
-		} else {
-			content
-		}
+		content
+			.shadow(
+				color: enabled ? color : .clear,
+				radius: enabled ? radius : 0,
+				x: enabled ? x : 0,
+				y: enabled ? y : 0
+			)
+			.animation(nil, value: enabled)
 	}
 }
 
