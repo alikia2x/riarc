@@ -1160,10 +1160,14 @@ enum CommandBarTests {
 					}
 				}
 			}
-			precondition(model.snapshot.suggestions.count == 2,
-			             "pre-extension 48-byte candidate stride must parse both candidates cleanly; got \(model.snapshot.suggestions.count)")
-			precondition(model.snapshot.suggestions[0].title == "First Legacy"
-				&& model.snapshot.suggestions[1].title == "Second Legacy",
+			let nonActionLegacy = model.snapshot.suggestions.filter {
+				if case .action = $0.kind { return false }
+				return true
+			}
+			precondition(nonActionLegacy.count == 2,
+			             "pre-extension 48-byte candidate stride must parse both candidates cleanly; got \(nonActionLegacy.count)")
+			precondition(nonActionLegacy[0].title == "First Legacy"
+				&& nonActionLegacy[1].title == "Second Legacy",
 			             "pre-extension candidate stride must read second candidate at offsetof(inline_autocompletion) without corruption")
 
 			// 2d. RI_FAVICON_CHANGED from an older engine whose struct_size ends at favicon_png_size (< sizeof(ri_event))
@@ -1280,7 +1284,7 @@ enum CommandBarTests {
 		precondition(SidebarInlineURLBarView.panelRadius == 14 &&
 		             SidebarInlineURLBarView.panelBorderWidth == 1 &&
 		             SidebarInlineURLBarView.compactEmptyWidth == 340 &&
-		             SidebarInlineURLBarView.preferredWidth == 520 &&
+		             SidebarInlineURLBarView.preferredWidth == 700 &&
 		             SidebarInlineURLBarView.inputRowHeight == 46 &&
 		             SidebarInlineURLBarView.inputTopPadding == 4 &&
 		             SidebarInlineURLBarView.suggestionRowHeight == 44 &&

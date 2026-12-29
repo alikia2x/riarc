@@ -1,6 +1,119 @@
 import AppKit
 import Combine
 
+enum CommandBarSubmitDisposition: Equatable, Sendable {
+	case defaultAction
+	case newTab
+	case splitView
+}
+
+struct CommandBarSiteSearchEngine: Equatable, Sendable {
+	let id: String
+	let name: String
+	let host: String
+	let aliases: [String]
+	let urlTemplate: String
+
+	static let builtIn: [CommandBarSiteSearchEngine] = [
+		CommandBarSiteSearchEngine(
+			id: "youtube",
+			name: "YouTube",
+			host: "youtube.com",
+			aliases: ["yt", "youtube", "youtube.com"],
+			urlTemplate: "https://www.youtube.com/results?search_query=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "github",
+			name: "GitHub",
+			host: "github.com",
+			aliases: ["gh", "github", "github.com"],
+			urlTemplate: "https://github.com/search?q=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "wikipedia",
+			name: "Wikipedia",
+			host: "wikipedia.org",
+			aliases: ["wiki", "wikipedia", "wikipedia.org"],
+			urlTemplate: "https://en.wikipedia.org/w/index.php?search=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "google",
+			name: "Google",
+			host: "google.com",
+			aliases: ["g", "google", "google.com"],
+			urlTemplate: "https://www.google.com/search?q=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "duckduckgo",
+			name: "DuckDuckGo",
+			host: "duckduckgo.com",
+			aliases: ["ddg", "duckduckgo", "duckduckgo.com"],
+			urlTemplate: "https://duckduckgo.com/?q=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "reddit",
+			name: "Reddit",
+			host: "reddit.com",
+			aliases: ["r", "reddit", "reddit.com"],
+			urlTemplate: "https://www.reddit.com/search/?q=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "mdn",
+			name: "MDN",
+			host: "developer.mozilla.org",
+			aliases: ["mdn", "developer.mozilla.org"],
+			urlTemplate: "https://developer.mozilla.org/en-US/search?q=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "stackoverflow",
+			name: "Stack Overflow",
+			host: "stackoverflow.com",
+			aliases: ["so", "stackoverflow", "stackoverflow.com"],
+			urlTemplate: "https://stackoverflow.com/search?q=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "amazon",
+			name: "Amazon",
+			host: "amazon.com",
+			aliases: ["az", "amazon", "amazon.com"],
+			urlTemplate: "https://www.amazon.com/s?k=%s"
+		),
+		CommandBarSiteSearchEngine(
+			id: "x",
+			name: "X",
+			host: "x.com",
+			aliases: ["x", "twitter", "x.com", "twitter.com"],
+			urlTemplate: "https://x.com/search?q=%s"
+		)
+	]
+
+	static func match(for query: String, suggestedURL: String? = nil) -> CommandBarSiteSearchEngine? {
+		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return nil }
+
+		if let exact = builtIn.first(where: { $0.aliases.contains(trimmed) }) {
+			return exact
+		}
+		if let suggestedURL,
+		   let host = URL(string: suggestedURL)?.host?.lowercased() {
+			let bareHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+			if let hostMatch = builtIn.first(where: { bareHost == $0.host || bareHost.hasSuffix(".\($0.host)") }) {
+				return hostMatch
+			}
+		}
+		if trimmed.count >= 2 {
+			return builtIn.first { engine in
+				engine.name.lowercased().hasPrefix(trimmed) || engine.host.hasPrefix(trimmed)
+			}
+		}
+		return nil
+	}
+
+	func searchURL(for query: String) -> String? {
+		BrowserPreferences.buildSearchURL(template: urlTemplate, query: query)
+	}
+}
+
 struct CommandBarSplitPaneSummary: Equatable, Sendable {
 	let title: String
 	let faviconKey: String?
@@ -217,6 +330,7 @@ struct CommandBarSnapshot {
 final class CommandBarViewModel: ObservableObject {
 	@Published var text = ""
 	@Published private(set) var inlineCompletionSuffix = ""
+	@Published private(set) var activeSiteSearch: CommandBarSiteSearchEngine? = nil
 	@Published private(set) var snapshot = CommandBarSnapshot()
 	@Published private(set) var presentationID = 0
 	@Published var isPresented = false
@@ -228,6 +342,7 @@ final class CommandBarViewModel: ObservableObject {
 	@Published var activeTheme: SpaceTheme = .default
 	var onChange: ((String) -> Void)?
 	var onSubmit: (() -> Void)?
+	var onSubmitWithDisposition: ((CommandBarSubmitDisposition) -> Void)?
 	var onDismiss: (() -> Void)?
 	var onFocus: (() -> Void)?
 	var onFieldReady: ((NSTextField) -> Void)?
@@ -242,10 +357,45 @@ final class CommandBarViewModel: ObservableObject {
 	private(set) var didRejectInlineCompletion = false
 
 	var effectiveSubmissionText: String {
-		inlineCompletionSuffix.isEmpty ? text : (text + inlineCompletionSuffix)
+		if activeSiteSearch != nil {
+			return text
+		}
+		return inlineCompletionSuffix.isEmpty ? text : (text + inlineCompletionSuffix)
+	}
+
+	var effectivePlaceholder: String {
+		if let engine = activeSiteSearch {
+			return "Search \(engine.name)"
+		}
+		return "Search or Enter URL"
+	}
+
+	var candidateSiteSearchEngine: CommandBarSiteSearchEngine? {
+		guard activeSiteSearch == nil, !isInitialEditLocationText else { return nil }
+		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return nil }
+		var suggestedURL: String? = nil
+		if !snapshot.pending,
+		   !suggestionsStaleForCurrentText,
+		   snapshot.suggestions.indices.contains(snapshot.selected) {
+			let selectedSuggestion = snapshot.suggestions[snapshot.selected]
+			if let fill = selectedSuggestion.fillIntoEdit, !fill.isEmpty {
+				suggestedURL = fill.contains("://") ? fill : "https://\(fill)"
+			} else if !selectedSuggestion.detail.isEmpty, selectedSuggestion.detail.contains(".") {
+				suggestedURL = "https://\(selectedSuggestion.detail)"
+			}
+		}
+		if suggestedURL == nil, !inlineCompletionSuffix.isEmpty {
+			let combined = text + inlineCompletionSuffix
+			suggestedURL = combined.contains("://") ? combined : "https://\(combined)"
+		}
+		return CommandBarSiteSearchEngine.match(for: trimmed, suggestedURL: suggestedURL)
 	}
 
 	var resolvedLeadingIcon: CommandBarLeadingIcon {
+		if activeSiteSearch != nil {
+			return .symbol("magnifyingglass")
+		}
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		if trimmed.isEmpty && !snapshot.explicitSelection {
 			return .symbol("magnifyingglass")
@@ -374,6 +524,9 @@ final class CommandBarViewModel: ObservableObject {
 		if !inlineCompletionSuffix.isEmpty {
 			inlineCompletionSuffix = ""
 		}
+		if activeSiteSearch != nil {
+			activeSiteSearch = nil
+		}
 		isInitialEditLocationText = (!newTab && !text.isEmpty)
 		suggestionsStaleForCurrentText = false
 		suppressInlineAutocomplete = false
@@ -451,6 +604,35 @@ final class CommandBarViewModel: ObservableObject {
 		return true
 	}
 
+	@discardableResult
+	func activateSiteSearchIfAvailable() -> Bool {
+		guard let engine = candidateSiteSearchEngine else { return false }
+		activeSiteSearch = engine
+		inlineCompletionSuffix = ""
+		isInitialEditLocationText = false
+		if self.favicon != nil {
+			self.favicon = nil
+		}
+		suppressInlineAutocomplete = true
+		didRejectInlineCompletion = false
+		reportedText = ""
+		text = ""
+		snapshot = CommandBarSnapshot()
+		suggestionsStaleForCurrentText = false
+		return true
+	}
+
+	func clearSiteSearch() {
+		guard let engine = activeSiteSearch else { return }
+		activeSiteSearch = nil
+		suppressInlineAutocomplete = true
+		let restored = engine.host
+		reportedText = restored
+		text = restored
+		suggestionsStaleForCurrentText = true
+		onChange?(restored)
+	}
+
 	func clearInlineCompletion(suppressUntilNextEdit: Bool = true) {
 		guard !inlineCompletionSuffix.isEmpty else { return }
 		inlineCompletionSuffix = ""
@@ -499,7 +681,8 @@ final class CommandBarViewModel: ObservableObject {
 		}
 
 		let nextSuffix: String
-		if !isInitialEditLocationText,
+		if activeSiteSearch == nil,
+		   !isInitialEditLocationText,
 		   !suppressInlineAutocomplete,
 		   !next.explicitSelection,
 		   !text.isEmpty,
@@ -534,6 +717,9 @@ final class CommandBarViewModel: ObservableObject {
 		reportedText = ""
 		text = ""
 		inlineCompletionSuffix = ""
+		if activeSiteSearch != nil {
+			activeSiteSearch = nil
+		}
 		isInitialEditLocationText = false
 		suggestionsStaleForCurrentText = false
 		if self.favicon != nil {
@@ -639,8 +825,12 @@ final class CommandBarViewModel: ObservableObject {
 		submit()
 	}
 
-	func submit() {
+	func submit(disposition: CommandBarSubmitDisposition = .defaultAction) {
 		guard hasMarkedText?() != true else { return }
-		onSubmit?()
+		if let onSubmitWithDisposition {
+			onSubmitWithDisposition(disposition)
+		} else {
+			onSubmit?()
+		}
 	}
 }

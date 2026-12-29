@@ -182,7 +182,7 @@ enum ArcPolishTests {
 			"copyCleanURLForActiveTab must write the cleaned URL to the injected pasteboard"
 		)
 		precondition(coordinator.layout.isToastVisible)
-		precondition(coordinator.layout.activeToastMessage == "Copied Current URL")
+		precondition(coordinator.layout.activeToastMessage == "Copied a clean link without trackers")
 		precondition(
 			coordinator.layout.activeToastShareURL == URL(string: "https://example.com/post?id=7"),
 			"Copy Current URL toast must carry the cleaned shareable URL"

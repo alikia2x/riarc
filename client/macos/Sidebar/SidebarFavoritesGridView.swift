@@ -363,6 +363,19 @@ private enum FavoriteTilePopover: String, Identifiable {
 	var id: String { rawValue }
 }
 
+private struct FavoriteTilePressButtonStyle: ButtonStyle {
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	func makeBody(configuration: Configuration) -> some View {
+		configuration.label
+			.scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+			.animation(
+				reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.72),
+				value: configuration.isPressed
+			)
+	}
+}
+
 private struct SidebarFavoriteTileView: View {
 	let item: SidebarFavoriteItem
 	let model: SidebarViewModel
@@ -410,9 +423,26 @@ private struct SidebarFavoriteTileView: View {
 
 	private var hostDisplay: String {
 		if let url = URL(string: item.urlString), let host = url.host, !host.isEmpty {
-			return host
+			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
 		}
 		return item.urlString
+	}
+
+	private var normalizedBadgeText: String? {
+		guard let raw = item.badgeText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+			return nil
+		}
+		return raw
+	}
+
+	private var tooltipContent: ArcTooltipContent {
+		let primaryTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+		let title = primaryTitle.isEmpty ? hostDisplay : primaryTitle
+		if item.isAwayFromAnchor && !(item.anchorURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+			return ArcTooltipContent(title: title, subtitle: "Double-click to return to pinned URL")
+		}
+		let subtitle = (primaryTitle.isEmpty || hostDisplay == primaryTitle) ? nil : hostDisplay
+		return ArcTooltipContent(title: title, subtitle: subtitle)
 	}
 
 	private var activeBorderRingGradient: AngularGradient {
@@ -456,7 +486,13 @@ private struct SidebarFavoriteTileView: View {
 	var body: some View {
 		ZStack(alignment: .topTrailing) {
 			Button {
-				model.selectItem(id: item.id)
+				let clickCount = NSApp.currentEvent?.clickCount ?? 1
+				let hasAnchor = !(item.anchorURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+				if clickCount >= 2 && hasAnchor && item.isAwayFromAnchor {
+					model.resetToAnchor(item.id)
+				} else {
+					model.selectItem(id: item.id)
+				}
 			} label: {
 				ZStack {
 					if let customIcon = item.iconName, !customIcon.isEmpty {
@@ -494,10 +530,43 @@ private struct SidebarFavoriteTileView: View {
 				.frame(height: SidebarAppearance.favoriteTileHeight)
 				.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
 			}
-			.buttonStyle(PlainButtonStyle())
+			.buttonStyle(FavoriteTilePressButtonStyle())
 			.focusable(false)
 			.accessibilityLabel(Text(item.title.isEmpty ? hostDisplay : item.title))
 			.accessibilityAddTraits(isActive ? .isSelected : [])
+
+			if !isDraggedPlaceholder && (normalizedBadgeText != nil || item.isUnread) {
+				if let badge = normalizedBadgeText {
+					Text(badge)
+						.font(.system(size: 9.5, weight: .bold))
+						.foregroundColor(.white)
+						.lineLimit(1)
+						.padding(.horizontal, 4.5)
+						.frame(minWidth: 16, minHeight: 16)
+						.background(
+							Capsule(style: .continuous)
+								.fill(Color(nsColor: colors.focusRingColor(for: activeTheme)))
+						)
+						.overlay(
+							Capsule(style: .continuous)
+								.strokeBorder(Color(nsColor: colors.stage).opacity(0.65), lineWidth: 1.0)
+						)
+						.padding(3)
+						.allowsHitTesting(false)
+						.accessibilityLabel(Text("\(badge) notifications"))
+				} else {
+					Circle()
+						.fill(Color(nsColor: colors.focusRingColor(for: activeTheme)))
+						.frame(width: 7, height: 7)
+						.overlay(
+							Circle()
+								.strokeBorder(Color(nsColor: colors.stage).opacity(0.75), lineWidth: 1.0)
+						)
+						.padding(5)
+						.allowsHitTesting(false)
+						.accessibilityLabel(Text("Unread"))
+				}
+			}
 
 			if !isDraggedPlaceholder && (item.isAudible || item.isMuted) {
 				VStack {
@@ -581,34 +650,75 @@ private struct SidebarFavoriteTileView: View {
 		.onHover { inside in
 			hovered = inside
 		}
+		.arcPillTooltip(
+			tooltipContent,
+			isHovered: hovered && activePopover == nil && !isDraggedPlaceholder && !isDraggedElsewhere,
+			enabled: activePopover == nil && !isDraggedPlaceholder && !isDraggedElsewhere,
+			placement: .below
+		)
 		.opacity(isHiddenForLanding ? 0 : 1)
 		.animation(nil, value: isHiddenForLanding)
 		.popover(item: $activePopover, arrowEdge: .bottom) { popover in
 			Group {
 				switch popover {
 				case .rename:
-					VStack(alignment: .leading, spacing: 8) {
-						Text("Rename Favorite")
-							.font(.system(size: 12, weight: .semibold))
-						SidebarInlineRenameTextField(
-							text: $draftTitle,
-							placeholder: "Title",
-							font: .systemFont(ofSize: 13),
-							textColor: colors.text,
-							selectionFillColor: colors.commandSelectionColor(for: activeTheme),
-							selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
-							isBordered: true,
-							commitOnFocusLoss: false,
-							onCommit: { commitRename() },
-							onCancel: { activePopover = nil }
-						)
-						.frame(width: 190, height: 22)
-						HStack {
-							Spacer()
-							Button("Cancel") { activePopover = nil }
-							Button("Save") { commitRename() }
-								.keyboardShortcut(.defaultAction)
+					VStack(alignment: .leading, spacing: 6) {
+						HStack(spacing: 8) {
+							Group {
+								if let customIcon = item.iconName, !customIcon.isEmpty {
+									SidebarSpaceIconView(
+										iconName: customIcon,
+										size: 14,
+										weight: .medium,
+										color: Color(nsColor: colors.text)
+									)
+								} else if let favicon = item.favicon {
+									Image(nsImage: favicon)
+										.renderingMode(.original)
+										.resizable()
+										.interpolation(.high)
+										.scaledToFit()
+								} else {
+									Image(systemName: SidebarFavicon.restingFallbackSymbol)
+										.font(.system(size: 13, weight: .regular))
+										.foregroundColor(Color(nsColor: colors.secondaryText))
+								}
+							}
+							.frame(width: 18, height: 18)
+
+							SidebarInlineRenameTextField(
+								text: $draftTitle,
+								placeholder: hostDisplay,
+								font: .systemFont(ofSize: 13.5, weight: .medium),
+								textColor: colors.text,
+								selectionFillColor: colors.commandSelectionColor(for: activeTheme),
+								selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
+								isBordered: false,
+								commitOnFocusLoss: true,
+								onCommit: { commitRename() },
+								onCancel: { activePopover = nil }
+							)
+							.frame(width: 196, height: 22)
 						}
+						.padding(.horizontal, 10)
+						.padding(.vertical, 8)
+						.background(
+							RoundedRectangle(cornerRadius: 8, style: .continuous)
+								.fill(colors.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+						)
+
+						HStack(spacing: 6) {
+							Text(hostDisplay)
+								.font(.system(size: 11, weight: .regular))
+								.foregroundColor(Color(nsColor: colors.mutedText))
+								.lineLimit(1)
+								.truncationMode(.tail)
+							Spacer(minLength: 4)
+							Text("Return to save")
+								.font(.system(size: 10.5, weight: .medium))
+								.foregroundColor(Color(nsColor: colors.mutedText).opacity(0.75))
+						}
+						.padding(.horizontal, 4)
 					}
 					.padding(10)
 				case .icon:

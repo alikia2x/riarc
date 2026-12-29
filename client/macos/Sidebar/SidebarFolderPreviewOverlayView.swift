@@ -263,7 +263,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 			_ = window.makeFirstResponder(field)
 		}
 		if let editor = field.currentEditor() as? NSTextView {
-			editor.insertionPointColor = previewModel.colors.text
+			editor.insertionPointColor = .controlAccentColor
 		}
 		let focusedNow = (window.firstResponder === field) || (window.firstResponder === field.currentEditor())
 		if focusedNow {

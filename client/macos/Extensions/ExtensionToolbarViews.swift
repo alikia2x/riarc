@@ -383,6 +383,10 @@ struct SiteControlsExtensionsSectionView: View {
 	let isDarkSurface: Bool
 	let onDismissPopover: () -> Void
 	let onAddExtension: () -> Void
+	var onManageExtensions: (() -> Void)? = nil
+
+	@State private var headerHovered = false
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private var enabledExtensions: [SDKExtensionInfo] {
 		extensionsState.enabledExtensions
@@ -394,9 +398,31 @@ struct SiteControlsExtensionsSectionView: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 8) {
-			Text("Extensions")
-				.font(.system(size: 13, weight: .semibold))
-				.foregroundColor(.primary)
+			HStack {
+				Text("Extensions")
+					.font(.system(size: 13, weight: .semibold))
+					.foregroundColor(.primary)
+
+				Spacer(minLength: 4)
+
+				Button("Manage") {
+					ArcTooltipController.shared.hideImmediately()
+					onDismissPopover()
+					if let onManageExtensions {
+						onManageExtensions()
+					} else {
+						extensionsState.onOpenManageExtensions?()
+					}
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.font(.system(size: 12, weight: .medium))
+				.foregroundColor(.secondary)
+				.opacity(headerHovered ? 1 : 0)
+				.allowsHitTesting(headerHovered)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: headerHovered)
+				.accessibilityLabel(Text("Manage Extensions"))
+			}
 
 			LazyVGrid(columns: gridColumns, alignment: .leading, spacing: Self.tileSpacing) {
 				ForEach(enabledExtensions) { ext in
@@ -417,6 +443,9 @@ struct SiteControlsExtensionsSectionView: View {
 						},
 						onRightClick: { anchorView, event in
 							extensionsState.onPresentContextMenu?(ext.id, nil, anchorView, event)
+						},
+						onTogglePin: {
+							extensionsState.onTogglePin?(ext.id, !ext.isPinned)
 						}
 					)
 				}
@@ -428,6 +457,8 @@ struct SiteControlsExtensionsSectionView: View {
 				}
 			}
 		}
+		.contentShape(Rectangle())
+		.onHover { headerHovered = $0 }
 	}
 }
 
@@ -437,26 +468,38 @@ private struct SiteControlExtensionTile: View {
 	let isDarkSurface: Bool
 	let onLeftClick: (NSView) -> Void
 	let onRightClick: (NSView, NSEvent) -> Void
+	let onTogglePin: () -> Void
 
 	@State private var hovered = false
+	@State private var pinHovered = false
 
 	private var tileFill: Color {
 		if isDarkSurface {
-			return Color.white.opacity(hovered ? 0.18 : 0.11)
+			return Color.white.opacity(hovered || pinHovered ? 0.18 : 0.11)
 		}
-		return Color.black.opacity(hovered ? 0.13 : 0.08)
+		return Color.black.opacity(hovered || pinHovered ? 0.13 : 0.08)
 	}
 
 	private var pinBadgeFill: Color {
-		isDarkSurface ? Color.white.opacity(0.92) : Color.black.opacity(0.88)
+		if extensionInfo.isPinned {
+			return isDarkSurface ? Color.white.opacity(pinHovered ? 1.0 : 0.92) : Color.black.opacity(pinHovered ? 1.0 : 0.88)
+		}
+		return isDarkSurface ? Color(white: 0.28).opacity(pinHovered ? 1.0 : 0.92) : Color.white.opacity(pinHovered ? 1.0 : 0.95)
 	}
 
 	private var pinBadgeForeground: Color {
-		isDarkSurface ? Color.black : Color.white
+		if extensionInfo.isPinned {
+			return isDarkSurface ? Color.black : Color.white
+		}
+		return isDarkSurface ? Color.white.opacity(0.9) : Color.black.opacity(0.75)
+	}
+
+	private var showPinButton: Bool {
+		extensionInfo.isPinned || hovered || pinHovered
 	}
 
 	var body: some View {
-		ZStack(alignment: .bottomTrailing) {
+		ZStack(alignment: .topTrailing) {
 			ExtensionIconWithBadgeView(
 				extensionInfo: extensionInfo,
 				iconImage: iconImage,
@@ -483,20 +526,41 @@ private struct SiteControlExtensionTile: View {
 			.arcHoverTransition(value: hovered)
 			.arcPillTooltip(
 				ArcTooltipContent(title: extensionInfo.displayTitle),
-				isHovered: hovered,
-				enabled: true
+				isHovered: hovered && !pinHovered,
+				enabled: !pinHovered
 			)
 
-			if extensionInfo.isPinned {
-				Image(systemName: "pin.fill")
-					.font(.system(size: 8.5, weight: .bold))
-					.foregroundColor(pinBadgeForeground)
-					.rotationEffect(.degrees(45))
-					.frame(width: 16, height: 16)
-					.background(Circle().fill(pinBadgeFill))
-					.offset(x: 3, y: 3)
-					.allowsHitTesting(false)
-					.accessibilityHidden(true)
+			if showPinButton {
+				Button {
+					ArcTooltipController.shared.hideImmediately()
+					onTogglePin()
+				} label: {
+					Image(systemName: extensionInfo.isPinned ? "pin.fill" : "pin")
+						.font(.system(size: 8.5, weight: .bold))
+						.foregroundColor(pinBadgeForeground)
+						.rotationEffect(.degrees(45))
+						.frame(width: 17, height: 17)
+						.background(Circle().fill(pinBadgeFill))
+						.overlay(
+							Circle()
+								.strokeBorder(
+									isDarkSurface ? Color.white.opacity(0.18) : Color.black.opacity(0.12),
+									lineWidth: extensionInfo.isPinned ? 0 : 0.5
+								)
+						)
+						.shadow(color: Color.black.opacity(0.18), radius: 2, x: 0, y: 1)
+						.contentShape(Circle())
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.offset(x: 4, y: -4)
+				.onHover { pinHovered = $0 }
+				.arcPillTooltip(
+					ArcTooltipContent(title: extensionInfo.isPinned ? "Unpin Extension" : "Pin Extension"),
+					isHovered: pinHovered,
+					enabled: true
+				)
+				.accessibilityLabel(Text(extensionInfo.isPinned ? "Unpin \(extensionInfo.displayTitle)" : "Pin \(extensionInfo.displayTitle)"))
 			}
 		}
 	}

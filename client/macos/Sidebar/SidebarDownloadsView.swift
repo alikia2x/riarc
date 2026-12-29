@@ -211,7 +211,7 @@ enum DownloadFormatting {
 		return lowered.hasPrefix("www.") ? String(lowered.dropFirst(4)) : lowered
 	}
 
-	static func librarySubtitle(for record: DownloadRecord) -> String {
+	static func librarySubtitle(for record: DownloadRecord, fileExists: Bool = true) -> String {
 		switch record.state {
 		case .inProgress:
 			let bytes = byteSummary(for: record)
@@ -224,6 +224,9 @@ enum DownloadFormatting {
 		case .failed:
 			return "Failed"
 		case .completed:
+			if !fileExists {
+				return "File deleted or moved"
+			}
 			let kind = fileKindLabel(for: record)
 			if let domain = sourceDomain(for: record.sourceURL) {
 				let normalizedKind = (kind == "Zip Archive") ? "Archive" : kind
@@ -231,6 +234,26 @@ enum DownloadFormatting {
 			}
 			return kind
 		}
+	}
+}
+
+private struct DownloadSlimProgressBar: View {
+	let fraction: Double?
+	let colors: BrowserColors
+
+	var body: some View {
+		GeometryReader { geometry in
+			let clamped = min(1.0, max(0.0, fraction ?? 0.35))
+			ZStack(alignment: .leading) {
+				Capsule()
+					.fill(colors.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.09))
+
+				Capsule()
+					.fill(Color(nsColor: colors.text).opacity(fraction == nil ? 0.45 : 0.78))
+					.frame(width: max(6, geometry.size.width * clamped))
+			}
+		}
+		.frame(height: 3)
 	}
 }
 
@@ -456,7 +479,7 @@ private struct QuickStackRowView: View {
 									.foregroundColor(Color(nsColor: colors.toolbarIcon))
 									.frame(width: 20, height: 20)
 							}
-							.buttonStyle(.plain)
+							.buttonStyle(ArcPressableButtonStyle())
 							.help(record.isPaused ? "Resume Download" : "Pause Download")
 							.accessibilityLabel(Text(record.isPaused ? "Resume \(record.fileName)" : "Pause \(record.fileName)"))
 
@@ -466,7 +489,7 @@ private struct QuickStackRowView: View {
 									.foregroundColor(Color(nsColor: colors.closeIcon))
 									.frame(width: 20, height: 20)
 							}
-							.buttonStyle(.plain)
+							.buttonStyle(ArcPressableButtonStyle())
 							.help("Cancel Download")
 							.accessibilityLabel(Text("Cancel \(record.fileName)"))
 						} else {
@@ -477,7 +500,7 @@ private struct QuickStackRowView: View {
 										.foregroundColor(Color(nsColor: colors.toolbarIcon))
 										.frame(width: 20, height: 20)
 								}
-								.buttonStyle(.plain)
+								.buttonStyle(ArcPressableButtonStyle())
 								.help("Reveal in Finder")
 								.accessibilityLabel(Text("Reveal \(item.fileName) in Finder"))
 							}
@@ -488,7 +511,7 @@ private struct QuickStackRowView: View {
 									.foregroundColor(Color(nsColor: colors.closeIcon))
 									.frame(width: 20, height: 20)
 							}
-							.buttonStyle(.plain)
+							.buttonStyle(ArcPressableButtonStyle())
 							.help("Dismiss")
 							.accessibilityLabel(Text("Dismiss \(item.fileName)"))
 						}
@@ -497,15 +520,7 @@ private struct QuickStackRowView: View {
 			}
 
 			if let record = item.downloadRecord, record.state == .inProgress {
-				if let fraction = record.progressFraction {
-					ProgressView(value: fraction, total: 1.0)
-						.progressViewStyle(.linear)
-						.controlSize(.mini)
-				} else {
-					ProgressView()
-						.progressViewStyle(.linear)
-						.controlSize(.mini)
-				}
+				DownloadSlimProgressBar(fraction: record.progressFraction, colors: colors)
 			}
 		}
 		.padding(.horizontal, 8)
@@ -639,13 +654,13 @@ struct SidebarFullDownloadsView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
-			LibrarySearchFilterHeader(
+		VStack(alignment: .leading, spacing: 0) {
+			LibraryPopoverFilterHeader(
 				searchPlaceholder: "Search Downloads…",
 				filterTitle: "Filter Downloads",
 				filterHelp: "Filter Downloads",
 				searchQuery: $searchQuery,
-				isFiltering: $isFiltering,
+				isFilterPresented: $isFiltering,
 				hasActiveFilters: hasActiveFilters,
 				embedded: embedded,
 				colors: colors
@@ -683,7 +698,7 @@ struct SidebarFullDownloadsView: View {
 							Button("Reset Filters") {
 								selectedKinds.removeAll()
 							}
-							.buttonStyle(.plain)
+							.buttonStyle(ArcPressableButtonStyle())
 							.font(.system(size: 11.5, weight: .medium))
 							.foregroundColor(secondaryInk)
 						}
@@ -691,24 +706,28 @@ struct SidebarFullDownloadsView: View {
 						if hasClearableDownloads {
 							Button("Clear Completed") {
 								model.clearCompletedDownloads()
+								isFiltering = false
 							}
-							.buttonStyle(.plain)
+							.buttonStyle(ArcPressableButtonStyle())
 							.font(.system(size: 11.5, weight: .medium))
 							.foregroundColor(secondaryInk)
 						}
 					}
 				}
 			}
+			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
+			.padding(.top, HistoryLayoutMetrics.horizontalInset)
+			.padding(.bottom, 6)
 
 			if dateSections.isEmpty {
-				VStack(spacing: 8) {
-					Image(systemName: "arrow.down.circle")
-						.font(.system(size: 24))
-						.foregroundColor(secondaryInk.opacity(0.75))
-					Text(model.snapshot.downloads.isEmpty ? "No Downloads Yet" : "No Matching Downloads")
-						.font(.system(size: 12.5, weight: .medium))
-						.foregroundColor(secondaryInk)
-				}
+				LibraryEmptyStateView(
+					systemImage: "arrow.down.circle",
+					title: model.snapshot.downloads.isEmpty ? "Nothing here yet!" : "No matching downloads",
+					subtitle: model.snapshot.downloads.isEmpty
+						? "Files you download in this profile will appear here."
+						: "Try a different search or filter.",
+					secondaryInk: secondaryInk
+				)
 				.frame(maxWidth: .infinity, maxHeight: embedded ? .infinity : 220)
 				.frame(minHeight: 160)
 			} else {
@@ -717,10 +736,15 @@ struct SidebarFullDownloadsView: View {
 						ForEach(Array(dateSections.enumerated()), id: \.element.id) { sectionIndex, section in
 							Text(section.title)
 								.font(.system(size: 11.5, weight: .semibold))
-								.foregroundColor(secondaryInk)
-								.padding(.horizontal, 6)
-								.padding(.top, sectionIndex == 0 ? 2 : 12)
-								.padding(.bottom, 4)
+								.foregroundColor(secondaryInk.opacity(0.9))
+								.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+								.padding(
+									.top,
+									sectionIndex == 0
+										? HistoryLayoutMetrics.sectionFirstTopSpacing
+										: HistoryLayoutMetrics.sectionTopSpacing
+								)
+								.padding(.bottom, HistoryLayoutMetrics.sectionBottomSpacing)
 
 							ForEach(section.downloads) { record in
 								FullDownloadRowView(
@@ -730,24 +754,36 @@ struct SidebarFullDownloadsView: View {
 									onPause: { model.pauseDownload(record.id) },
 									onResume: { model.resumeDownload(record.id) },
 									onCancel: { model.cancelDownload(record.id) },
+									onRetry: {
+										guard !record.sourceURL.isEmpty else { return }
+										model.openHistoryURL(record.sourceURL)
+										isPresented = false
+									},
 									onOpen: {
 										model.openDownload(record.id)
 										isPresented = false
 									},
 									onReveal: { model.revealDownload(record.id) },
+									onCopyLink: {
+										guard !record.sourceURL.isEmpty else { return }
+										DefaultClipboard.make().writeString(record.sourceURL)
+									},
 									onRemove: { model.removeDownload(record.id) }
 								)
 							}
 						}
 					}
-					.padding(.bottom, 8)
+					.padding(.leading, HistoryLayoutMetrics.horizontalInset)
+					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
+					.padding(.top, 2)
+					.padding(.bottom, 16)
 					.arcOverlayScrollbars()
 				}
+				.mask(LibraryScrollEdgeFadeMask())
 				.frame(maxWidth: .infinity, maxHeight: embedded ? .infinity : 260)
 				.frame(minHeight: 160)
 			}
 		}
-		.padding(12)
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil)
 		.id(model.snapshot.activeProfile?.id)
@@ -766,12 +802,15 @@ private struct FullDownloadRowView: View {
 	let onPause: () -> Void
 	let onResume: () -> Void
 	let onCancel: () -> Void
+	let onRetry: () -> Void
 	let onOpen: () -> Void
 	let onReveal: () -> Void
+	let onCopyLink: () -> Void
 	let onRemove: () -> Void
 
 	@State private var hovered = false
 	@State private var fileExists = false
+	@State private var metadataLoaded = false
 	@State private var resolvedIcon: NSImage?
 
 	private var dragURL: URL? {
@@ -780,6 +819,14 @@ private struct FullDownloadRowView: View {
 
 	private var canOpenOrDrag: Bool {
 		dragURL != nil
+	}
+
+	private var canRetry: Bool {
+		(record.state == .failed || record.state == .cancelled) && !record.sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+	}
+
+	private var isMissingCompletedFile: Bool {
+		record.state == .completed && metadataLoaded && !fileExists
 	}
 
 	private var fallbackIcon: NSImage {
@@ -796,7 +843,7 @@ private struct FullDownloadRowView: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 5) {
-			HStack(spacing: 10) {
+			HStack(spacing: HistoryLayoutMetrics.rowIconTextSpacing) {
 				QuickLookThumbnailView(
 					filePath: record.targetPath,
 					fallbackIcon: fallbackIcon,
@@ -805,17 +852,18 @@ private struct FullDownloadRowView: View {
 					fillAspect: false
 				)
 				.frame(width: 30, height: 30)
+				.opacity(isMissingCompletedFile ? 0.52 : 1.0)
 
 				VStack(alignment: .leading, spacing: 2) {
 					Text(record.fileName)
 						.font(.system(size: 12.5, weight: .medium))
-						.foregroundColor(primaryInk)
+						.foregroundColor(isMissingCompletedFile ? secondaryInk : primaryInk)
 						.lineLimit(1)
 						.truncationMode(.tail)
 
-					Text(DownloadFormatting.librarySubtitle(for: record))
+					Text(DownloadFormatting.librarySubtitle(for: record, fileExists: !isMissingCompletedFile))
 						.font(.system(size: 11))
-						.foregroundColor(secondaryInk)
+						.foregroundColor(isMissingCompletedFile ? secondaryInk.opacity(0.75) : secondaryInk)
 						.lineLimit(1)
 						.truncationMode(.tail)
 				}
@@ -840,8 +888,10 @@ private struct FullDownloadRowView: View {
 								Image(systemName: record.isPaused ? "play.circle" : "pause.circle")
 									.font(.system(size: 13))
 									.foregroundColor(primaryInk)
+									.frame(width: 22, height: 22)
 							}
-							.buttonStyle(.borderless)
+							.buttonStyle(ArcPressableButtonStyle())
+							.focusable(false)
 							.help(record.isPaused ? "Resume Download" : "Pause Download")
 							.accessibilityLabel(Text(record.isPaused ? "Resume \(record.fileName)" : "Pause \(record.fileName)"))
 
@@ -849,19 +899,33 @@ private struct FullDownloadRowView: View {
 								Image(systemName: "xmark.circle")
 									.font(.system(size: 13))
 									.foregroundColor(secondaryInk)
+									.frame(width: 22, height: 22)
 							}
-							.buttonStyle(.borderless)
+							.buttonStyle(ArcPressableButtonStyle())
+							.focusable(false)
 							.help("Cancel Download")
 							.accessibilityLabel(Text("Cancel \(record.fileName)"))
 						} else {
-							if fileExists {
+							if canRetry {
+								Button(action: onRetry) {
+									Image(systemName: "arrow.clockwise")
+										.font(.system(size: 12, weight: .medium))
+										.foregroundColor(primaryInk)
+										.frame(width: 22, height: 22)
+								}
+								.buttonStyle(ArcPressableButtonStyle())
+								.focusable(false)
+								.help("Retry Download")
+								.accessibilityLabel(Text("Retry \(record.fileName)"))
+							} else if fileExists {
 								Button(action: onReveal) {
 									Image(systemName: "folder")
 										.font(.system(size: 12.5))
 										.foregroundColor(secondaryInk)
 										.frame(width: 22, height: 22)
 								}
-								.buttonStyle(.plain)
+								.buttonStyle(ArcPressableButtonStyle())
+								.focusable(false)
 								.help("Reveal in Finder")
 								.accessibilityLabel(Text("Reveal \(record.fileName) in Finder"))
 							}
@@ -872,7 +936,8 @@ private struct FullDownloadRowView: View {
 									.foregroundColor(secondaryInk)
 									.frame(width: 22, height: 22)
 							}
-							.buttonStyle(.plain)
+							.buttonStyle(ArcPressableButtonStyle())
+							.focusable(false)
 							.help("Remove Download")
 							.accessibilityLabel(Text("Remove \(record.fileName)"))
 						}
@@ -881,24 +946,30 @@ private struct FullDownloadRowView: View {
 			}
 
 			if record.state == .inProgress {
-				if let fraction = record.progressFraction {
-					ProgressView(value: fraction, total: 1.0)
-						.progressViewStyle(.linear)
-						.controlSize(.mini)
-				} else {
-					ProgressView()
-						.progressViewStyle(.linear)
-						.controlSize(.mini)
-				}
+				DownloadSlimProgressBar(fraction: record.progressFraction, colors: colors)
 			}
 		}
-		.padding(.horizontal, 8)
-		.padding(.vertical, 6)
+		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 		.background(
-			RoundedRectangle(cornerRadius: 10, style: .continuous)
+			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
 		)
-		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+		.contentShape(RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous))
+		.contextMenu {
+			if fileExists {
+				Button("Open") { onOpen() }
+				Button("Reveal in Finder") { onReveal() }
+			}
+			if canRetry {
+				Button("Retry Download") { onRetry() }
+			}
+			if !record.sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+				Button("Copy Download Link") { onCopyLink() }
+			}
+			Divider()
+			Button("Remove") { onRemove() }
+		}
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
 		.modifier(FinderURLDragModifier(url: dragURL))
@@ -918,11 +989,13 @@ private struct FullDownloadRowView: View {
 		if let cached = LocalFileMetadataCache.shared.cachedMetadata(forPath: path) {
 			fileExists = cached.exists
 			resolvedIcon = cached.icon
+			metadataLoaded = true
 		}
 		LocalFileMetadataCache.shared.resolve(path: path, includeIcon: true) { metadata in
 			if record.targetPath == path {
 				fileExists = metadata.exists
 				resolvedIcon = metadata.icon
+				metadataLoaded = true
 			}
 		}
 	}

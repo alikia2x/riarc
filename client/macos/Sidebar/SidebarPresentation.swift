@@ -98,11 +98,24 @@ struct SidebarPresentation: Equatable {
 }
 
 struct SidebarPointerTracker {
+	static let leftBezelRevealWidth: CGFloat = 10
+	static let topLeftCornerRevealWidth: CGFloat = 80
+	static let topLeftCornerRevealHeight: CGFloat = 42
 	private var previous: (x: CGFloat, timestamp: TimeInterval)?
 
-	mutating func shouldReveal(x: CGFloat, timestamp: TimeInterval) -> Bool {
+	mutating func shouldReveal(
+		x: CGFloat,
+		y: CGFloat? = nil,
+		containerHeight: CGFloat? = nil,
+		timestamp: TimeInterval
+	) -> Bool {
 		defer { previous = (x, timestamp) }
-		if x <= 4 { return true }
+		if x <= Self.leftBezelRevealWidth { return true }
+		if let y, let containerHeight,
+		   x <= Self.topLeftCornerRevealWidth,
+		   y >= containerHeight - Self.topLeftCornerRevealHeight {
+			return true
+		}
 		guard x <= 36, let previous else { return false }
 		let elapsed = timestamp - previous.timestamp
 		guard elapsed > 0 && elapsed < 0.25 else { return false }

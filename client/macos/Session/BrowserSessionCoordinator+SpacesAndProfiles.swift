@@ -360,7 +360,7 @@ extension BrowserSessionCoordinator {
 			}
 			syncExtensionsForActiveContext(forceRefresh: true)
 		}
-		layout.showToast("Space deleted! Use \u{2318}Z to undo.")
+		layout.showToast("Space deleted! Use \u{2318}Z to undo.", keycapToken: "\u{2318}Z")
 		refresh()
 	}
 

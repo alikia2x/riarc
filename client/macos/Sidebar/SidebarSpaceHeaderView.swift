@@ -123,7 +123,7 @@ struct SidebarSpaceHeaderView: View {
 
 	var body: some View {
 		Group {
-			if let space = model.snapshot.activeSpace {
+			if let space = model.snapshot.activeSpace, !model.isSpaceHeaderHidden(space.id) {
 				let exportTargets = model.sameProfileOtherSpaces(for: space.id)
 				HStack(spacing: 7) {
 					if hasPinnedItems && model.snapshot.isPinnedSectionCollapsed {
@@ -133,7 +133,10 @@ struct SidebarSpaceHeaderView: View {
 							.frame(width: 16, height: 16)
 							.contentShape(Rectangle())
 							.onTapGesture {
-								if !renameState.isRenaming {
+								if renameState.isRenaming {
+									draftIcon = space.iconName
+									showingIconPicker = true
+								} else {
 									model.togglePinnedSectionCollapsed(space.id)
 								}
 							}
@@ -151,7 +154,10 @@ struct SidebarSpaceHeaderView: View {
 							.frame(width: 16, height: 16)
 							.contentShape(Rectangle())
 							.onTapGesture {
-								if hasPinnedItems && !renameState.isRenaming {
+								if renameState.isRenaming {
+									draftIcon = space.iconName
+									showingIconPicker = true
+								} else if hasPinnedItems {
 									model.togglePinnedSectionCollapsed(space.id)
 								}
 							}
@@ -228,6 +234,7 @@ struct SidebarSpaceHeaderView: View {
 							profiles: model.snapshot.profiles,
 							exportTargetSpaces: exportTargets,
 							canDeleteSpace: model.snapshot.spaces.count > 1,
+							isSpaceHeaderHidden: model.isSpaceHeaderHidden(space.id),
 							foreground: colors.spaceHeaderText,
 							hoverFill: isMenuOpen ? colors.selected : (ellipsisHovered ? colors.hover : .clear),
 							isMenuOpen: $isMenuOpen,
@@ -238,9 +245,19 @@ struct SidebarSpaceHeaderView: View {
 						.arcHoverTransition(value: ellipsisHovered)
 					}
 				}
-				.padding(.leading, SidebarAppearance.outerHorizontalPadding + 10)
-				.padding(.trailing, SidebarAppearance.outerHorizontalPadding + 4)
+				.padding(.leading, 10)
+				.padding(.trailing, 6)
 				.frame(height: Self.rowHeight)
+				.background(
+					RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius, style: .continuous)
+						.fill(
+							isSpaceHeaderDropTarget
+								? Color(nsColor: colors.selected)
+								: (hasPinnedItems && (hovered || isMenuOpen) ? Color(nsColor: colors.hover) : .clear)
+						)
+						.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isMenuOpen || isSpaceHeaderDropTarget)
+				)
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.background(
 					GeometryReader { proxy in
 						Color.clear.preference(
@@ -265,6 +282,7 @@ struct SidebarSpaceHeaderView: View {
 						profiles: model.snapshot.profiles,
 						exportTargetSpaces: exportTargets,
 						canDeleteSpace: model.snapshot.spaces.count > 1,
+						isSpaceHeaderHidden: model.isSpaceHeaderHidden(space.id),
 						actions: menuActions(for: space)
 					)
 				}
@@ -384,6 +402,9 @@ struct SidebarSpaceHeaderView: View {
 			},
 			onManageSpaces: {
 				model.openLibrary(tab: .spaces)
+			},
+			onToggleSpaceHeaderHidden: {
+				model.toggleSpaceHeaderHidden(space.id)
 			},
 			onDeleteSpace: {
 				model.deleteSpace(space.id)

@@ -1062,17 +1062,17 @@ enum SidebarDragAndMiddleClickTests {
 		for (appearance, label) in [(darkAppearance, "dark"), (lightAppearance, "light")] {
 			let style = StageSplitDropOverlayView.resolvedStyle(for: .default, effectiveAppearance: appearance)
 			assertNeutralSRGB(style.highlightFillColor, label: "stage split default fill (\(label))", maxAlpha: 0.35)
-			assertNeutralSRGB(style.highlightBorderColor, label: "stage split default border (\(label))", maxAlpha: 0.30)
+			assertNeutralSRGB(style.highlightBorderColor, label: "stage split default border (\(label))", maxAlpha: 0.45)
 			assertNeutralSRGB(style.badgeFillColor, label: "stage split default badge fill (\(label))")
 			assertNeutralSRGB(style.badgeBorderColor, label: "stage split default badge border (\(label))", maxAlpha: 0.25)
 			assertNeutralSRGB(style.badgeIconTintColor, label: "stage split default badge icon (\(label))")
 			precondition(
-				style.highlightBorderWidth <= 1.0,
-				"stage split drop highlight must use a subtle hairline border rather than a heavy 2pt outline"
+				style.highlightBorderWidth == 2.0,
+				"stage split drop highlight must use crisp 2pt Arc outline"
 			)
 
 			let themedStyle = StageSplitDropOverlayView.resolvedStyle(for: .sunset, effectiveAppearance: appearance)
-			assertNeutralSRGB(themedStyle.highlightBorderColor, label: "stage split themed border (\(label))", maxAlpha: 0.30)
+			assertNeutralSRGB(themedStyle.highlightBorderColor, label: "stage split themed border (\(label))", maxAlpha: 0.45)
 			assertNeutralSRGB(themedStyle.badgeBorderColor, label: "stage split themed badge border (\(label))", maxAlpha: 0.25)
 			assertNeutralSRGB(themedStyle.badgeIconTintColor, label: "stage split themed badge icon (\(label))")
 			let themedFill = BrowserAppearance.resolveSRGB(themedStyle.highlightFillColor)

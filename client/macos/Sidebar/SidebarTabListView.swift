@@ -105,6 +105,8 @@ struct SidebarTabListView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var showingEmptyMenuIconPicker = false
+	@State private var emptyMenuDraftIcon = ""
 
 	static func resolvedItemLayout(
 		for itemID: UUID,
@@ -121,11 +123,12 @@ struct SidebarTabListView: View {
 			for entry in entries {
 				switch entry {
 				case .single(let node):
+					let indent = CGFloat(node.depth) * SidebarAppearance.folderIndentWidth
 					if node.kind == .folder {
 						let pillRect = CGRect(
-							x: outerPadding,
+							x: outerPadding + indent,
 							y: cursorY + halfSpacing,
-							width: rowWidth,
+							width: max(1, rowWidth - indent),
 							height: SidebarAppearance.rowHeight
 						)
 						if node.id == itemID {
@@ -154,9 +157,9 @@ struct SidebarTabListView: View {
 							developerModeSubtitle: devSubtitle
 						)
 						let pillRect = CGRect(
-							x: outerPadding,
+							x: outerPadding + indent,
 							y: cursorY + halfSpacing,
-							width: rowWidth,
+							width: max(1, rowWidth - indent),
 							height: height
 						)
 						if node.id == itemID {
@@ -171,12 +174,15 @@ struct SidebarTabListView: View {
 					}
 				case .split(_, let nodes):
 					let count = max(1, nodes.count)
+					let depth = nodes.first?.depth ?? 0
+					let indent = CGFloat(depth) * SidebarAppearance.folderIndentWidth
+					let effectiveRowWidth = max(1, rowWidth - indent)
 					let containerHeight = SidebarAppearance.rowHeight
 					if let slotIndex = nodes.firstIndex(where: { $0.id == itemID }) {
-						let innerWidth = max(1, rowWidth - 4 - CGFloat(max(0, count - 1)))
+						let innerWidth = max(1, effectiveRowWidth - 4 - CGFloat(max(0, count - 1)))
 						let segmentWidth = innerWidth / CGFloat(count)
 						let segmentHeight = max(1, containerHeight - 4)
-						let segmentX = outerPadding + 2 + CGFloat(slotIndex) * (segmentWidth + 1)
+						let segmentX = outerPadding + indent + 2 + CGFloat(slotIndex) * (segmentWidth + 1)
 						let segmentY = cursorY + halfSpacing + 2
 						return SidebarResolvedItemLayout(
 							rectInTabListContent: CGRect(
@@ -187,7 +193,7 @@ struct SidebarTabListView: View {
 							),
 							style: .splitHalf,
 							cornerRadius: max(6, SidebarAppearance.rowRadius - 2),
-							depth: 0
+							depth: depth
 						)
 					}
 					cursorY += containerHeight + spacing
@@ -372,6 +378,52 @@ struct SidebarTabListView: View {
 				.frame(height: max(40, viewportHeight - estimatedRowsHeight))
 				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.contentShape(Rectangle())
+				.contextMenu {
+					if let space = model.snapshot.activeSpace {
+						SidebarSpaceMenuContent(
+							spaceID: space.id,
+							spaceName: space.name,
+							currentProfileID: space.profileID,
+							profiles: model.snapshot.profiles,
+							exportTargetSpaces: model.sameProfileOtherSpaces(for: space.id),
+							canDeleteSpace: model.snapshot.spaces.count > 1,
+							isSpaceHeaderHidden: model.isSpaceHeaderHidden(space.id),
+							actions: SidebarSpaceMenuActions(
+								onChangeIcon: {
+									emptyMenuDraftIcon = space.iconName
+									showingEmptyMenuIconPicker = true
+								},
+								onRename: { model.requestRenameSpace(space.id) },
+								onEditTheme: { model.requestEditActiveSpaceTheme() },
+								onSelectProfile: { profileID in model.reassignSpaceProfile(space.id, to: profileID) },
+								onNewProfile: { model.requestCreateProfile(assigningToSpaceID: space.id) },
+								onNewFolder: { model.createFolder(title: "New Folder", spaceID: space.id, parentFolderID: nil) },
+								onExportIntoSpace: { targetID in model.exportSpaceIntoFolder(space.id, targetSpaceID: targetID) },
+								onManageSpaces: { model.openLibrary(tab: .spaces) },
+								onToggleSpaceHeaderHidden: { model.toggleSpaceHeaderHidden(space.id) },
+								onDeleteSpace: { model.deleteSpace(space.id) }
+							)
+						)
+					}
+				}
+				.popover(isPresented: $showingEmptyMenuIconPicker, arrowEdge: .trailing) {
+					if let space = model.snapshot.activeSpace {
+						SidebarIconPickerPopover(
+							selectedIcon: $emptyMenuDraftIcon,
+							showsReset: !emptyMenuDraftIcon.isEmpty,
+							theme: activeTheme,
+							onSelect: { symbol in
+								showingEmptyMenuIconPicker = false
+								model.updateSpaceTheme(space.id, theme: space.theme, iconName: symbol)
+							},
+							onReset: {
+								showingEmptyMenuIconPicker = false
+								model.updateSpaceTheme(space.id, theme: space.theme, iconName: "")
+							}
+						)
+						.sidebarPopoverAppearance(for: activeTheme)
+					}
+				}
 				.modifier(
 					ConditionalSidebarDropModifier(enabled: rowContext.hasActiveDrag) {
 						SidebarSectionEndDropDelegate(
@@ -492,6 +544,11 @@ private struct SidebarListEntryView: View {
 				context: context
 			)
 			.id(node.id)
+			.transition(
+				context.allowsDrawerAnimation
+					? .opacity.combined(with: .scale(scale: 0.98))
+					: .identity
+			)
 		case .split(let groupID, let nodes):
 			SidebarSplitGroupRowView(
 				groupID: groupID,
@@ -499,6 +556,11 @@ private struct SidebarListEntryView: View {
 				model: model,
 				rowWidth: rowWidth,
 				context: context
+			)
+			.transition(
+				context.allowsDrawerAnimation
+					? .opacity.combined(with: .scale(scale: 0.98))
+					: .identity
 			)
 		}
 	}
@@ -771,11 +833,20 @@ struct SidebarTabRowView: View {
 		node.urlString ?? node.anchorURL ?? ""
 	}
 
+	private var isResettableFaviconHovered: Bool {
+		isPinned && hasPinnedAnchorURL && node.isAwayFromAnchor && faviconHovered && !isRenaming && !effectiveHasActiveDrag
+	}
+
 	var body: some View {
 		HStack(spacing: 0) {
 			HStack(spacing: isSplitDropTarget ? 5 : 9) {
 				Group {
-					if let customIcon = node.iconName, !customIcon.isEmpty {
+					if isResettableFaviconHovered {
+						Image(systemName: "arrow.counterclockwise")
+							.font(.system(size: 12, weight: .semibold))
+							.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
+							.frame(width: 16, height: 16)
+					} else if let customIcon = node.iconName, !customIcon.isEmpty {
 						SidebarSpaceIconView(
 							iconName: customIcon,
 							size: 13.5,
@@ -791,17 +862,23 @@ struct SidebarTabRowView: View {
 				.background(
 					RoundedRectangle(cornerRadius: 5, style: .continuous)
 						.fill(
-							isPinned && hasPinnedAnchorURL && node.isAwayFromAnchor && faviconHovered && !isRenaming && !effectiveHasActiveDrag
+							isResettableFaviconHovered
 								? Color(nsColor: colors.closeHover)
 								: .clear
 						)
 						.padding(-3)
-						.arcHoverTransition(value: faviconHovered)
+						.arcHoverTransition(value: isResettableFaviconHovered)
 				)
 				.contentShape(Rectangle())
 				.onHover { inside in
 					faviconHovered = inside
 				}
+				.arcPillTooltip(
+					ArcTooltipContent(title: "Back to Pinned URL"),
+					isHovered: isResettableFaviconHovered,
+					enabled: isResettableFaviconHovered,
+					placement: .below
+				)
 				.onTapGesture {
 					let clickCount = NSApp.currentEvent?.clickCount ?? 1
 					switch Self.faviconClickAction(
@@ -820,6 +897,21 @@ struct SidebarTabRowView: View {
 					case .none:
 						break
 					}
+				}
+
+				if (node.isAudible || node.isMuted) && !isRenaming && !isSplitDropTarget {
+					SidebarIconButton(
+						symbol: node.isMuted ? "speaker.slash" : "speaker.wave.2",
+						label: node.isMuted ? "Unmute Tab" : "Mute Tab",
+						foreground: isHighlightedActive ? colors.activeTabSecondaryText : (node.isMuted ? colors.mutedText : colors.secondaryText),
+						hoverFill: colors.closeHover,
+						symbolSize: 12.5,
+						buttonSize: 20,
+						cornerRadius: 5
+					) {
+						model.toggleMute(node.id)
+					}
+					.background(SidebarNoDragRegion())
 				}
 
 				if isRenaming {
@@ -857,23 +949,10 @@ struct SidebarTabRowView: View {
 				}
 
 				Spacer(minLength: 0)
-
-				if (node.isAudible || node.isMuted) && !isRenaming && !isSplitDropTarget {
-					SidebarIconButton(
-						symbol: node.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-						label: node.isMuted ? "Unmute Tab" : "Mute Tab",
-						foreground: isHighlightedActive ? colors.activeTabSecondaryText : (node.isMuted ? colors.mutedText : colors.secondaryText),
-						hoverFill: colors.closeHover,
-						symbolSize: 10.5
-					) {
-						model.toggleMute(node.id)
-					}
-					.background(SidebarNoDragRegion())
-				}
 			}
 			.opacity(isDraggedSource ? 0.30 : 1.0)
 			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
-			.padding(.leading, isSplitDropTarget ? 7 : (SidebarAppearance.tabRowLeadingInset + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth))
+			.padding(.leading, isSplitDropTarget ? 7 : SidebarAppearance.tabRowLeadingInset)
 			.padding(.trailing, isSplitDropTarget ? 7 : (showsTrailingActionButton ? 6 : 12))
 			.frame(maxWidth: .infinity)
 			.frame(height: isSplitDropTarget ? rowHeight - 4 : rowHeight)
@@ -910,11 +989,11 @@ struct SidebarTabRowView: View {
 						if node.isLive {
 							SidebarIconButton(
 								symbol: "minus",
-								label: "Unload Tab",
+								label: "Close and Keep Pinned",
 								foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
 								hoverFill: colors.closeHover,
 								symbolSize: 11,
-								arcTooltip: ArcTooltipContent.action("Unload this tab", commandID: "closeTab"),
+								arcTooltip: ArcTooltipContent.action("Close and Keep Pinned", commandID: "closeTab"),
 								onHoverChanged: { trailingButtonHovered = $0 }
 							) {
 								model.closeItem(id: node.id)
@@ -994,8 +1073,8 @@ struct SidebarTabRowView: View {
 		)
 		.modifier(
 			OptionalRowShadowModifier(
-				enabled: isHighlightedActive && !isSplitDropTarget,
-				color: Color.black.opacity(colors.isDark ? 0.24 : 0.08),
+				enabled: isHighlightedActive && !isSplitDropTarget && !colors.isDark,
+				color: Color.black.opacity(0.19),
 				radius: 4,
 				y: 1
 			)
@@ -1011,7 +1090,7 @@ struct SidebarTabRowView: View {
 		.modifier(
 			ConditionalTabRowTooltipModifier(
 				contentData: ArcTooltipContent.tabRow(title: node.title),
-				active: hovered && !trailingButtonHovered && !isRenaming && !effectiveHasActiveDrag && !isSplitDropTarget && !isDraggedSource
+				active: hovered && !trailingButtonHovered && !isResettableFaviconHovered && !isRenaming && !effectiveHasActiveDrag && !isSplitDropTarget && !isDraggedSource
 			)
 		)
 		.animation(allowsRowTransition ? .easeInOut(duration: 0.16) : nil, value: showsDeveloperModeChrome)
@@ -1061,6 +1140,7 @@ struct SidebarTabRowView: View {
 		.onValueChange(of: effectivePopoverDismissToken) { _ in
 			activePopover = nil
 		}
+		.padding(.leading, CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
@@ -1132,15 +1212,21 @@ private struct SidebarSplitGroupRowView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hoveredSegmentID: UUID?
 	@State private var activePopover: SplitSegmentPopover?
+	@State private var renamingSegmentID: UUID?
 	@State private var draftIcon = ""
 	@State private var draftTitle = ""
 
 	private var activeTheme: SpaceTheme { context.theme }
 	private var colors: BrowserColors { context.colors }
+	private var groupDepth: Int { nodes.first?.depth ?? 0 }
 
 	private var containsHighlightedActive: Bool {
 		context.commandBarFocusTarget != .newTab
 			&& nodes.contains { $0.id == context.activeItemID && !context.isDragged($0.id) }
+	}
+
+	private var showsSplitDivider: Bool {
+		containsHighlightedActive || hoveredSegmentID != nil || isSplitDropTarget
 	}
 
 	private var splitPreviewSlotIndex: Int? {
@@ -1184,8 +1270,9 @@ private struct SidebarSplitGroupRowView: View {
 			ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
 				if index > 0 {
 					Rectangle()
-						.fill(Color(nsColor: colors.border).opacity(0.65))
+						.fill(Color(nsColor: colors.border).opacity(showsSplitDivider ? 0.65 : 0.0))
 						.frame(width: 1, height: 18)
+						.animation(allowsRowTransition ? .easeInOut(duration: 0.12) : nil, value: showsSplitDivider)
 				}
 
 				SidebarSplitSegmentView(
@@ -1194,6 +1281,8 @@ private struct SidebarSplitGroupRowView: View {
 					groupNodes: nodes,
 					paneCount: nodes.count + (isSplitDropTarget ? 1 : 0),
 					isHovered: hoveredSegmentID == node.id,
+					isRenaming: renamingSegmentID == node.id,
+					draftTitle: $draftTitle,
 					colors: colors,
 					model: model,
 					context: context,
@@ -1208,9 +1297,18 @@ private struct SidebarSplitGroupRowView: View {
 						draftIcon = target.iconName ?? ""
 						activePopover = .icon(target.id)
 					},
-					onRequestRenamePopover: { target in
+					onRequestRenameInline: { target in
+						ArcTooltipController.shared.hideImmediately()
 						draftTitle = target.title
-						activePopover = .rename(target.id)
+						renamingSegmentID = target.id
+					},
+					onCommitRename: { targetID in
+						commitRename(for: targetID)
+					},
+					onCancelRename: {
+						if renamingSegmentID == node.id {
+							renamingSegmentID = nil
+						}
 					},
 					onRequestEditURLModal: { target in
 						model.requestEditPinnedURL(target.id)
@@ -1273,38 +1371,15 @@ private struct SidebarSplitGroupRowView: View {
 							model.updateItemIcon(targetID, iconName: nil)
 						}
 					)
-				case .rename(let targetID):
-					VStack(alignment: .leading, spacing: 8) {
-						Text("Rename Tab")
-							.font(.system(size: 12, weight: .semibold))
-						SidebarInlineRenameTextField(
-							text: $draftTitle,
-							placeholder: "Title",
-							font: .systemFont(ofSize: 13),
-							textColor: colors.text,
-							selectionFillColor: colors.commandSelectionColor(for: activeTheme),
-							selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
-							isBordered: true,
-							commitOnFocusLoss: false,
-							onCommit: { commitRename(for: targetID) },
-							onCancel: { activePopover = nil }
-						)
-						.frame(width: 190, height: 22)
-						HStack {
-							Spacer()
-							Button("Cancel") { activePopover = nil }
-							Button("Save") { commitRename(for: targetID) }
-								.keyboardShortcut(.defaultAction)
-						}
-					}
-					.padding(10)
 				}
 			}
 			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.onValueChange(of: context.popoverDismissToken) { _ in
 			activePopover = nil
+			renamingSegmentID = nil
 		}
+		.padding(.leading, CGFloat(groupDepth) * SidebarAppearance.folderIndentWidth)
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
@@ -1346,7 +1421,7 @@ private struct SidebarSplitGroupRowView: View {
 	}
 
 	private func commitRename(for targetID: UUID) {
-		activePopover = nil
+		renamingSegmentID = nil
 		let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 		model.renameItem(targetID, customTitle: trimmed.isEmpty ? nil : trimmed)
 	}
@@ -1354,12 +1429,10 @@ private struct SidebarSplitGroupRowView: View {
 
 private enum SplitSegmentPopover: Identifiable {
 	case icon(UUID)
-	case rename(UUID)
 
 	var id: String {
 		switch self {
 		case .icon(let id): return "icon-\(id.uuidString)"
-		case .rename(let id): return "rename-\(id.uuidString)"
 		}
 	}
 }
@@ -1370,13 +1443,18 @@ private struct SidebarSplitSegmentView: View {
 	let groupNodes: [SidebarTreeNode]
 	let paneCount: Int
 	let isHovered: Bool
+	let isRenaming: Bool
+	@Binding var draftTitle: String
 	let colors: BrowserColors
 	let model: SidebarViewModel
 	let context: SidebarRowRenderContext
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var faviconHovered = false
 	let onHoverChanged: (Bool) -> Void
 	let onRequestIconPopover: (SidebarTreeNode) -> Void
-	let onRequestRenamePopover: (SidebarTreeNode) -> Void
+	let onRequestRenameInline: (SidebarTreeNode) -> Void
+	let onCommitRename: (UUID) -> Void
+	let onCancelRename: () -> Void
 	let onRequestEditURLModal: (SidebarTreeNode) -> Void
 
 	private var active: Bool {
@@ -1420,32 +1498,87 @@ private struct SidebarSplitSegmentView: View {
 		return isHighlightedActive ? colors.activeTabFill : (isHovered ? colors.hover : .clear)
 	}
 
+	private var hasPinnedAnchor: Bool {
+		!(node.anchorURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+	}
+
+	private var isResettableFaviconHovered: Bool {
+		isPinned && hasPinnedAnchor && node.isAwayFromAnchor && faviconHovered && !isRenaming && !context.hasActiveDrag
+	}
+
 	var body: some View {
-		HStack(spacing: 5) {
+		HStack(spacing: 4) {
 			Group {
-				if let customIcon = node.iconName, !customIcon.isEmpty {
+				if isResettableFaviconHovered {
+					Image(systemName: "arrow.counterclockwise")
+						.font(.system(size: 11, weight: .semibold))
+						.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
+						.frame(width: 14, height: 14)
+				} else if let customIcon = node.iconName, !customIcon.isEmpty {
 					SidebarSpaceIconView(
 						iconName: customIcon,
-						size: 13.5,
+						size: 12.5,
 						weight: .medium,
 						color: Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
 					)
-					.frame(width: 16, height: 16)
+					.frame(width: 14, height: 14)
 				} else {
 					SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+						.frame(width: 14, height: 14)
 				}
 			}
+			.frame(width: 14, height: 14)
+			.background(
+				RoundedRectangle(cornerRadius: 4, style: .continuous)
+					.fill(isResettableFaviconHovered ? Color(nsColor: colors.closeHover) : .clear)
+					.padding(-2)
+					.arcHoverTransition(value: isResettableFaviconHovered)
+			)
 			.contentShape(Rectangle())
+			.onHover { faviconHovered = $0 }
+			.arcPillTooltip(
+				ArcTooltipContent(title: "Back to Pinned URL"),
+				isHovered: isResettableFaviconHovered,
+				enabled: isResettableFaviconHovered,
+				placement: .below
+			)
 			.onTapGesture {
-				let hasAnchor = !(node.anchorURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-				if isPinned && hasAnchor && node.isAwayFromAnchor {
+				guard !isRenaming else { return }
+				if isPinned && hasPinnedAnchor && node.isAwayFromAnchor {
 					model.resetToAnchor(node.id)
 				} else {
 					model.selectItem(id: node.id)
 				}
 			}
 
-			if showTitle {
+			if (node.isAudible || node.isMuted) && !isRenaming {
+				SidebarIconButton(
+					symbol: node.isMuted ? "speaker.slash" : "speaker.wave.2",
+					label: node.isMuted ? "Unmute Tab" : "Mute Tab",
+					foreground: isHighlightedActive ? colors.activeTabSecondaryText : (node.isMuted ? colors.mutedText : colors.secondaryText),
+					hoverFill: colors.closeHover,
+					symbolSize: 10.5,
+					buttonSize: 16,
+					cornerRadius: 4
+				) {
+					model.toggleMute(node.id)
+				}
+				.background(SidebarNoDragRegion())
+			}
+
+			if isRenaming {
+				SidebarInlineRenameTextField(
+					text: $draftTitle,
+					placeholder: "Tab Title",
+					font: .systemFont(ofSize: SidebarAppearance.splitTabTitleFontSize, weight: isHighlightedActive ? .medium : .regular),
+					textColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText,
+					selectionFillColor: colors.commandSelectionColor(for: context.theme),
+					selectionTextColor: colors.commandSelectionTextColor(for: context.theme),
+					onCommit: { onCommitRename(node.id) },
+					onCancel: { onCancelRename() }
+				)
+				.frame(height: 18)
+			} else if showTitle {
 				Text(node.title.isEmpty ? "New Tab" : node.title)
 					.font(.system(size: SidebarAppearance.splitTabTitleFontSize, weight: isHighlightedActive ? .medium : .regular))
 					.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText))
@@ -1455,15 +1588,19 @@ private struct SidebarSplitSegmentView: View {
 
 			Spacer(minLength: 0)
 
-			if isHovered && !isDraggedSource && !context.hasActiveDrag {
+			if isHovered && !isRenaming && !isDraggedSource && !context.hasActiveDrag {
+				let isOptionHeld = NSEvent.modifierFlags.contains(.option)
 				SidebarIconButton(
-					symbol: (isPinned && node.isLive) ? "minus" : "xmark",
-					label: isPinned ? (node.isLive ? "Unload Tab" : "Remove from Split") : "Close Tab",
+					symbol: (isPinned && node.isLive && !isOptionHeld) ? "minus" : "xmark",
+					label: isOptionHeld ? "Remove from Split" : (isPinned ? (node.isLive ? "Close and Keep Pinned" : "Remove from Split") : "Close Tab"),
 					foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
 					hoverFill: colors.closeHover,
-					symbolSize: 10
+					symbolSize: 10,
+					arcTooltip: isPinned && node.isLive && !isOptionHeld
+						? ArcTooltipContent.action("Close and Keep Pinned", commandID: "closeTab")
+						: nil
 				) {
-					if isPinned && !node.isLive {
+					if NSEvent.modifierFlags.contains(.option) || (isPinned && !node.isLive) {
 						model.removeFromSplit(node.id)
 					} else {
 						model.closeItem(id: node.id)
@@ -1490,8 +1627,8 @@ private struct SidebarSplitSegmentView: View {
 		)
 		.modifier(
 			OptionalRowShadowModifier(
-				enabled: isHighlightedActive,
-				color: Color.black.opacity(colors.isDark ? 0.24 : 0.08),
+				enabled: isHighlightedActive && !colors.isDark,
+				color: Color.black.opacity(0.18),
 				radius: 3,
 				y: 1
 			)
@@ -1500,19 +1637,32 @@ private struct SidebarSplitSegmentView: View {
 			SidebarMiddleClickTarget(
 				itemID: node.id,
 				supportsMiddleClick: true,
-				isDraggable: true,
+				isDraggable: !isRenaming,
 				isLiveSidebarItem: !context.isFrozenSnapshot
 			) {
-				model.middleClickItem(id: node.id)
+				if !isRenaming {
+					model.middleClickItem(id: node.id)
+				}
 			}
 		)
 		.opacity(isHiddenForLanding ? 0 : 1)
 		.animation(nil, value: isHiddenForLanding)
 		.contentShape(RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2)))
 		.onTapGesture {
-			model.selectItem(id: node.id)
+			guard !isRenaming else { return }
+			let clickCount = NSApp.currentEvent?.clickCount ?? 1
+			if SidebarTabRowView.shouldBeginInlineRename(for: node.section, clickCount: clickCount, isRenaming: isRenaming) {
+				onRequestRenameInline(node)
+			} else {
+				model.selectItem(id: node.id)
+			}
 		}
-		.onHover { onHoverChanged($0) }
+		.onHover { inside in
+			if !inside {
+				faviconHovered = false
+			}
+			onHoverChanged(inside)
+		}
 		.accessibilityAddTraits(active ? .isSelected : [])
 		.contextMenu {
 			SidebarSplitGroupContextMenuContent(
@@ -1524,7 +1674,7 @@ private struct SidebarSplitSegmentView: View {
 					onRequestIconPopover(target)
 				},
 				onRename: { target in
-					onRequestRenamePopover(target)
+					onRequestRenameInline(target)
 				},
 				onEditPinnedURL: { target in
 					onRequestEditURLModal(target)
@@ -1608,7 +1758,7 @@ private struct SidebarDividerActionButton: View {
 				}
 				if let title {
 					Text(title)
-						.font(.system(size: SidebarAppearance.dividerActionFontSize, weight: .medium))
+						.font(.system(size: SidebarAppearance.dividerActionFontSize, weight: .semibold))
 						.lineLimit(1)
 				}
 			}
@@ -1857,8 +2007,8 @@ private struct SidebarNewTabRowView: View {
 		)
 		.modifier(
 			OptionalRowShadowModifier(
-				enabled: isCommandBarFocused,
-				color: Color.black.opacity(colors.isDark ? 0.24 : 0.08),
+				enabled: isCommandBarFocused && !colors.isDark,
+				color: Color.black.opacity(0.18),
 				radius: 4,
 				y: 1
 			)
@@ -1940,21 +2090,25 @@ struct SidebarInsertionMarker: View {
 	}
 
 	var body: some View {
-		if visible {
-			let resolvedStroke = strokeColor
-			HStack(spacing: 0) {
-				Circle()
-					.strokeBorder(resolvedStroke, lineWidth: 1.5)
-					.frame(width: 6.5, height: 6.5)
-				Rectangle()
-					.fill(resolvedStroke)
-					.frame(height: 1.5)
+		Group {
+			if visible {
+				let resolvedStroke = strokeColor
+				HStack(spacing: 0) {
+					Circle()
+						.strokeBorder(resolvedStroke, lineWidth: 1.5)
+						.frame(width: 6.5, height: 6.5)
+					Rectangle()
+						.fill(resolvedStroke)
+						.frame(height: 1.5)
+				}
+				.padding(.horizontal, 6)
+				.frame(height: 6.5)
+				.allowsHitTesting(false)
+				.accessibilityHidden(true)
+				.transition(.opacity)
 			}
-			.padding(.horizontal, 6)
-			.frame(height: 6.5)
-			.allowsHitTesting(false)
-			.accessibilityHidden(true)
 		}
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.10), value: visible)
 	}
 }
 

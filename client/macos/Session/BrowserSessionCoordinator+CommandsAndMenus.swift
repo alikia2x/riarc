@@ -68,6 +68,8 @@ extension BrowserSessionCoordinator {
 			return targetItemID(for: target).flatMap { state.tabRuntime.runtime(forItemID: $0)?.isLoading } ?? false
 		case .selectNextTab, .selectPreviousTab:
 			return state.visibleTabIDs(for: state.activeSpace, includeCollapsedFolders: false).count > 1
+		case .tabSwitcherForward, .tabSwitcherBackward:
+			return displayedItems.count > 1
 		case .selectTab(let index):
 			let itemIDs = state.visibleTabIDs(for: state.activeSpace, includeCollapsedFolders: false)
 			guard (1...9).contains(index), !itemIDs.isEmpty else { return false }
@@ -89,8 +91,17 @@ extension BrowserSessionCoordinator {
 			return !clearableTodayItems().isEmpty
 		case .newFolder:
 			return state.activeSpace != nil
+		case .expandAllFolders, .collapseAllFolders:
+			guard let spaceID = state.activeSpace?.id else { return false }
+			return state.snapshot.items.contains { $0.spaceID == spaceID && $0.kind == .folder }
+		case .duplicateTab, .renameCurrentItem:
+			return state.activeItem != nil
+		case .openPeekOrLittleArc:
+			return state.activePeek != nil || !littleArcStore.windowsByHandle.isEmpty
 		case .newSpace:
 			return !state.snapshot.profiles.isEmpty
+		case .editActiveSpaceTheme:
+			return state.activeSpace != nil
 		case .reopenClosedTab:
 			guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else {
 				return false
@@ -121,6 +132,8 @@ extension BrowserSessionCoordinator {
 			return state.activeAttachedHandle != nil
 		case .capturePortrait:
 			return state.activeAttachedHandle != nil && hasPageCaptureAPI
+		case .captureFullPage:
+			return state.activeAttachedHandle != nil && hasPageCaptureAPI
 		case .sleepTab:
 			guard let active = state.activeItem,
 			      active.kind == .tab,
@@ -128,13 +141,13 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 			return state.tabRuntime.hasLiveTab(forItemID: active.id)
-		case .copyCleanURL, .copyURLAsMarkdown:
+		case .copyCleanURL, .copyURLAsMarkdown, .copyURLAsQuote:
 			return !SidebarHeaderView.isBlankOrEmptyURL(state.activeItem?.effectiveURL ?? "")
 		case .showHistory, .showDownloads:
 			return state.isActiveProfileReady
 		case .openLibrary:
 			return state.isActiveProfileReady || layout.sidebar.model.isLibraryPresented
-		case .openSettings:
+		case .openSettings, .openAirTrafficControl, .openShortcutsSettings, .manageExtensions, .revealDataDirectory:
 			return true
 		case .toggleSplitOrientation:
 			guard let group = state.activeSplitGroup else { return false }
@@ -396,12 +409,32 @@ extension BrowserSessionCoordinator {
 			let current = state.activeSpace?.activeItemID.flatMap { itemIDs.firstIndex(of: $0) } ?? 0
 			let prev = (current - 1 + itemIDs.count) % itemIDs.count
 			activateItem(itemIDs[prev])
+		case .tabSwitcherForward:
+			_ = beginTabSwitcher(backward: false)
+		case .tabSwitcherBackward:
+			_ = beginTabSwitcher(backward: true)
 		case .selectTab(let index):
-			let itemIDs = state.visibleTabIDs(for: state.activeSpace, includeCollapsedFolders: false)
+			let itemIDs = numberShortcutTargetIDs()
 			guard (1...9).contains(index), !itemIDs.isEmpty else { return }
-			let targetIndex = index == 9 ? itemIDs.count - 1 : index - 1
+			let targetIndex = (index == 9 && !preferences.ninthShortcutSelectsNinthTab) ? itemIDs.count - 1 : index - 1
 			guard itemIDs.indices.contains(targetIndex) else { return }
 			activateItem(itemIDs[targetIndex])
+		case .expandAllFolders:
+			setAllFoldersCollapsed(false)
+		case .collapseAllFolders:
+			setAllFoldersCollapsed(true)
+		case .duplicateTab:
+			if let activeID = state.activeItem?.id {
+				_ = duplicateItem(activeID)
+			}
+		case .renameCurrentItem:
+			if let activeID = state.activeItem?.id {
+				layout.sidebar.model.pendingRenameItemID = activeID
+			}
+		case .openPeekOrLittleArc:
+			promoteActivePeekOrLittleArc()
+		case .editActiveSpaceTheme:
+			beginEditActiveSpaceTheme()
 		case .revealTabInSidebar:
 			revealActiveTabInSidebar()
 		case .selectSpace(let index):
@@ -520,6 +553,8 @@ extension BrowserSessionCoordinator {
 			sidebarToggleDeveloperMode()
 		case .capturePortion:
 			startCapturePortion()
+		case .captureFullPage:
+			sidebarCapturePage(.fullPage, clipRect: nil)
 		case .capturePortrait:
 			sidebarCapturePage(.portrait, clipRect: nil)
 		case .copyCleanURL:
@@ -532,8 +567,18 @@ extension BrowserSessionCoordinator {
 			openLibraryView()
 		case .openSettings:
 			openSettingsWindow(tab: nil)
+		case .openAirTrafficControl:
+			openSettingsWindow(tab: .links)
+		case .openShortcutsSettings:
+			openSettingsWindow(tab: .shortcuts)
+		case .manageExtensions:
+			openManageExtensionsPage()
+		case .revealDataDirectory:
+			revealDataDirectoryInFinder()
 		case .copyURLAsMarkdown:
 			copyURLAsMarkdownForActiveTab()
+		case .copyURLAsQuote:
+			copyURLAsQuoteForActiveTab()
 		case .toggleSplitOrientation:
 			toggleActiveSplitOrientation()
 		case .quit:
@@ -1325,7 +1370,69 @@ extension BrowserSessionCoordinator {
 	}
 
 	func sidebarClearArchives() {
-		clearArchives()
+		presentClearArchivesModal()
+	}
+
+	func presentClearArchivesModal() {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      state.streams.archives.contains(where: { $0.profileID == profileID }) else {
+			return
+		}
+		prepareForOverlayFocus()
+		let confirmClear: () -> Void = { [weak self] in
+			guard let self else { return }
+			self.clearArchives()
+			self.layout.showToast("Archive cleared")
+		}
+		ArcModalPresenter.present(
+			in: window,
+			id: .clearArchives,
+			accessibilityIdentifier: "clearArchivesModalOverlay",
+			focusOverlayImmediately: true,
+			onConfirm: confirmClear
+		) { dismissOverlay in
+			ClearArchivesModalView(
+				onConfirm: {
+					dismissOverlay()
+					confirmClear()
+				},
+				onCancel: {
+					dismissOverlay()
+				}
+			)
+		}
+	}
+
+	func sidebarRequestClearHistory() {
+		presentClearHistoryModal()
+	}
+
+	func presentClearHistoryModal() {
+		prepareForOverlayFocus()
+		let profileName = state.activeProfile?.name
+		let confirmClear: () -> Void = { [weak self] in
+			guard let self else { return }
+			self.clearHistory()
+			self.layout.showToast("History cleared")
+		}
+		ArcModalPresenter.present(
+			in: window,
+			id: .clearHistory,
+			accessibilityIdentifier: "clearHistoryModalOverlay",
+			focusOverlayImmediately: true,
+			onConfirm: confirmClear
+		) { dismissOverlay in
+			ClearHistoryModalView(
+				profileName: profileName,
+				onConfirm: {
+					dismissOverlay()
+					confirmClear()
+				},
+				onCancel: {
+					dismissOverlay()
+				}
+			)
+		}
 	}
 
 	func sidebarCancelDownload(_ id: UUID) {
@@ -1510,6 +1617,43 @@ extension BrowserSessionCoordinator {
 		copyFolderLinks(folderID)
 	}
 
+	func sidebarCopyFolderLinksAsMarkdown(_ folderID: UUID) {
+		copyFolderLinksAsMarkdown(folderID)
+	}
+
+	func sidebarNewTabInFolder(_ folderID: UUID) {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+		if folder.isCollapsed {
+			toggleFolderCollapsed(folderID)
+		}
+		guard let profileHandle = state.profileRuntime.handle(forProfileID: folder.profileID) else { return }
+		var newHandle: ri_handle = 0
+		let status = "about:blank".withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
+		report(status, operation: "create tab in folder")
+		guard status == RI_OK, newHandle != 0 else { return }
+		guard insertTodayTab(
+			handle: newHandle,
+			profileID: folder.profileID,
+			sourceItem: nil,
+			url: nil,
+			title: "New Tab",
+			insertAtTopByDefault: false,
+			inBackground: false
+		),
+		let createdID = state.tabRuntime.itemID(forHandle: newHandle) else {
+			return
+		}
+		try? store.moveItem(
+			itemID: createdID,
+			toSection: folder.section,
+			spaceID: folder.spaceID,
+			parentFolderID: folder.id,
+			index: nil
+		)
+		try? reloadSnapshot(refreshing: [])
+		refresh()
+	}
+
 	func sidebarRefreshLibraryData() {
 		try? reloadSnapshot(refreshing: .all)
 		refresh()
@@ -1593,6 +1737,66 @@ extension BrowserSessionCoordinator {
 
 	func sidebarArchiveTabsBelow(_ itemID: UUID) {
 		_ = archiveTabsBelow(itemID)
+	}
+
+	func sidebarArchiveTabsAbove(_ itemID: UUID) {
+		_ = archiveTabsAbove(itemID)
+	}
+
+	func sidebarArchiveOtherTabs(_ itemID: UUID) {
+		_ = archiveOtherTabs(itemID)
+	}
+
+	func sidebarToggleSpaceHeaderHidden(_ spaceID: UUID) {
+		refresh()
+	}
+
+	func numberShortcutTargetIDs() -> [UUID] {
+		let spaceTabs = state.visibleTabIDs(for: state.activeSpace, includeCollapsedFolders: false)
+		guard preferences.includeFavoritesInNumberShortcuts,
+		      let profileID = state.activeSpace?.profileID else {
+			return spaceTabs
+		}
+		let favoriteIDs = state.containerSiblings(
+			profileID: profileID,
+			section: .favorite,
+			spaceID: nil,
+			parentFolderID: nil
+		)
+		.filter { $0.kind == .tab }
+		.map(\.id)
+		return favoriteIDs + spaceTabs
+	}
+
+	func promoteActivePeekOrLittleArc() {
+		if state.activePeek != nil {
+			layout.stage.peekContainerView.performExpandedAnimation { [weak self] in
+				_ = self?.promotePeekToTodayTab()
+			}
+			return
+		}
+		if let keyLittleArc = littleArcStore.windowsByHandle.values.first(where: { $0.window?.isKeyWindow == true })
+			?? littleArcStore.windowsByHandle.values.first {
+			_ = promoteLittleArcWindow(keyLittleArc, toSpaceID: keyLittleArc.model.targetSpace?.id)
+		}
+	}
+
+	func copyURLAsQuoteForActiveTab() {
+		guard let item = state.activeItem,
+		      let rawURL = item.effectiveURL,
+		      !SidebarHeaderView.isBlankOrEmptyURL(rawURL) else {
+			return
+		}
+		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(rawURL) : rawURL
+		let title = item.displayTitle
+		let quote = "> \(title)\n> \(output)"
+		clipboard.writeString(quote)
+		layout.showToast("Copied URL as Quote")
+	}
+
+	func revealDataDirectoryInFinder() {
+		let dirURL = store.databaseURL.deletingLastPathComponent()
+		NSWorkspace.shared.activateFileViewerSelecting([store.databaseURL.path.isEmpty ? dirURL : store.databaseURL])
 	}
 
 	func sidebarRestoreWebFocus() {

@@ -280,20 +280,21 @@ enum MiniPlayerTests {
 			precondition(coordinator.miniPlayerItem == nil, "Mini Player must stay hidden when no tab is audible")
 
 			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: musicHandle, audible: true)
-			precondition(coordinator.miniPlayerItem?.itemID == musicTab.id, "Mini Player must appear when active tab becomes audible")
-			precondition(coordinator.miniPlayerItem?.isPlaying == true)
-			precondition(coordinator.layout.sidebar.model.miniPlayerItem?.itemID == musicTab.id)
+			precondition(coordinator.miniPlayerItem == nil, "Mini Player must stay hidden while the audible tab itself is focused")
 
-			// Switch to Space 2 (same profile): Mini Player must remain visible for Space 1's playing tab.
+			// Switch to Space 2 (same profile): Mini Player appears for Space 1's playing tab.
 			coordinator.sidebarSelectSpace(space2.id)
 			precondition(coordinator.activeSpace?.id == space2.id)
-			precondition(coordinator.miniPlayerItem?.itemID == musicTab.id, "Mini Player must remain visible across Spaces in the same profile")
+			precondition(coordinator.miniPlayerItem?.itemID == musicTab.id, "Mini Player must appear when leaving an audible tab across Spaces in the same profile")
+			precondition(coordinator.miniPlayerItem?.isPlaying == true)
+			precondition(coordinator.layout.sidebar.model.miniPlayerItem?.itemID == musicTab.id)
 			precondition(coordinator.miniPlayerItem?.spaceID == space1.id)
 
-			// Clicking the Mini Player favicon/bar jumps straight back to the playing tab in Space 1.
+			// Clicking the Mini Player favicon/bar jumps straight back to the playing tab in Space 1 and hides the Mini Player.
 			coordinator.layout.sidebar.model.miniPlayerActivateTab(musicTab.id)
 			precondition(coordinator.activeSpace?.id == space1.id, "Activating Mini Player tab must switch to the tab's Space")
 			precondition(coordinator.activeItem?.id == musicTab.id, "Activating Mini Player tab must focus the playing tab")
+			precondition(coordinator.miniPlayerItem == nil, "Focusing the playing tab must hide the Mini Player")
 		}
 	}
 
@@ -305,6 +306,7 @@ enum MiniPlayerTests {
 		var spaceA: SpaceRecord!
 		var spaceB: SpaceRecord!
 		var tabA: SidebarItemRecord!
+		var silentTabA: SidebarItemRecord!
 
 		withSession(seed: { store in
 			let initial = try store.loadSnapshot()
@@ -319,9 +321,19 @@ enum MiniPlayerTests {
 				spaceID: spaceA.id,
 				section: .today,
 				title: "Podcast Episode 42",
-				url: "https://audio.example/ep42"
+				url: "https://audio.example/ep42",
+				sortOrder: 0
 			)
 			try store.insertItem(tabA)
+			silentTabA = makeTabItem(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				section: .today,
+				title: "Reading",
+				url: "https://docs.example/read",
+				sortOrder: 1
+			)
+			try store.insertItem(silentTabA)
 			try store.setActiveItem(spaceID: spaceA.id, itemID: tabA.id)
 			try store.setActiveSpace(id: spaceA.id)
 		}) { coordinator in
@@ -330,6 +342,8 @@ enum MiniPlayerTests {
 			let tabAHandle = coordinator.liveHandle(for: tabA.id)!
 
 			MiniPlayerMockSDK.emitAudioStateChanged(profile: handleA, tab: tabAHandle, audible: true)
+			precondition(coordinator.miniPlayerItem == nil, "Active audible tab must stay hidden while focused")
+			coordinator.activateItem(silentTabA.id)
 			precondition(coordinator.miniPlayerItem?.itemID == tabA.id)
 
 			// Switching to a Space in Profile B must hide Profile A's Mini Player.
@@ -349,6 +363,7 @@ enum MiniPlayerTests {
 		var profile: ProfileRecord!
 		var space: SpaceRecord!
 		var mediaTab: SidebarItemRecord!
+		var readingTab: SidebarItemRecord!
 
 		withSession(seed: { store in
 			let initial = try store.loadSnapshot()
@@ -362,6 +377,14 @@ enum MiniPlayerTests {
 				url: "https://video.example/watch/99"
 			)
 			try store.insertItem(mediaTab)
+			readingTab = makeTabItem(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .today,
+				title: "Notes",
+				url: "https://docs.example/notes"
+			)
+			try store.insertItem(readingTab)
 			try store.setActiveItem(spaceID: space.id, itemID: mediaTab.id)
 		}) { coordinator in
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
@@ -369,6 +392,7 @@ enum MiniPlayerTests {
 			let mediaHandle = coordinator.liveHandle(for: mediaTab.id)!
 
 			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: mediaHandle, audible: true)
+			coordinator.activateItem(readingTab.id)
 			precondition(coordinator.miniPlayerItem?.isPlaying == true)
 
 			// Pause via Mini Player: evaluates isolated-world JS and stays visible even after Chromium reports audible=false.
@@ -417,6 +441,7 @@ enum MiniPlayerTests {
 		var profile: ProfileRecord!
 		var space: SpaceRecord!
 		var mediaTab: SidebarItemRecord!
+		var readingTab: SidebarItemRecord!
 
 		withSession(seed: { store in
 			let initial = try store.loadSnapshot()
@@ -427,9 +452,19 @@ enum MiniPlayerTests {
 				spaceID: space.id,
 				section: .today,
 				title: "Ambient Radio",
-				url: "https://radio.example/stream"
+				url: "https://radio.example/stream",
+				sortOrder: 0
 			)
 			try store.insertItem(mediaTab)
+			readingTab = makeTabItem(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .today,
+				title: "Notes",
+				url: "https://docs.example/notes",
+				sortOrder: 1
+			)
+			try store.insertItem(readingTab)
 			try store.setActiveItem(spaceID: space.id, itemID: mediaTab.id)
 		}) { coordinator in
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
@@ -437,6 +472,7 @@ enum MiniPlayerTests {
 			let mediaHandle = coordinator.liveHandle(for: mediaTab.id)!
 
 			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: mediaHandle, audible: true)
+			coordinator.activateItem(readingTab.id)
 			precondition(coordinator.miniPlayerItem?.isMuted == false)
 
 			// Mute via Mini Player uses toggleMuteItem and keeps the card visible even if audible drops to false while muted.
@@ -510,11 +546,11 @@ enum MiniPlayerTests {
 			let handleA = coordinator.liveHandle(for: tabA.id)!
 			let handleB = coordinator.liveHandle(for: tabB.id)!
 
-			// Tab A becomes audible while active.
+			// Tab A becomes audible while active: excluded until switching away.
 			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: handleA, audible: true)
-			precondition(coordinator.miniPlayerItem?.itemID == tabA.id)
+			precondition(coordinator.miniPlayerItem == nil, "Active audible Tab A must stay hidden while focused")
 
-			// Switch to silent tab: Mini Player keeps Tab A.
+			// Switch to silent tab: Mini Player reveals Tab A.
 			coordinator.activateItem(silentTab.id)
 			precondition(coordinator.miniPlayerItem?.itemID == tabA.id)
 
@@ -522,11 +558,11 @@ enum MiniPlayerTests {
 			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: handleB, audible: true)
 			precondition(coordinator.miniPlayerItem?.itemID == tabB.id, "Mini Player must prefer the most recently audible background tab")
 
-			// Switching to active audible Tab A switches Mini Player focus to Tab A.
+			// Switching to active audible Tab A hides Tab A and shows background audible Tab B while bumping Tab A's recency.
 			coordinator.activateItem(tabA.id)
-			precondition(coordinator.miniPlayerItem?.itemID == tabA.id, "Mini Player must track the active tab when it is audible")
+			precondition(coordinator.miniPlayerItem?.itemID == tabB.id, "Focusing audible Tab A must exclude Tab A and show background audible Tab B")
 
-			// Switching back to silent tab retains Tab A (most recently active audible tab).
+			// Switching back to silent tab reveals Tab A (most recently active audible tab).
 			coordinator.activateItem(silentTab.id)
 			precondition(coordinator.miniPlayerItem?.itemID == tabA.id)
 
@@ -547,6 +583,7 @@ enum MiniPlayerTests {
 		var space: SpaceRecord!
 		var todayMedia: SidebarItemRecord!
 		var pinnedMedia: SidebarItemRecord!
+		var readingTab: SidebarItemRecord!
 
 		withSession(seed: { store in
 			let initial = try store.loadSnapshot()
@@ -561,6 +598,15 @@ enum MiniPlayerTests {
 				sortOrder: 0
 			)
 			try store.insertItem(todayMedia)
+			readingTab = makeTabItem(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .today,
+				title: "Notes",
+				url: "https://docs.example/notes",
+				sortOrder: 1
+			)
+			try store.insertItem(readingTab)
 			pinnedMedia = makeTabItem(
 				profileID: profile.id,
 				spaceID: space.id,
@@ -576,6 +622,7 @@ enum MiniPlayerTests {
 			MiniPlayerMockSDK.emitProfileReady(profile: profileHandle)
 			coordinator.activateItem(pinnedMedia.id)
 			coordinator.activateItem(todayMedia.id)
+			coordinator.activateItem(readingTab.id)
 
 			let todayHandle = coordinator.liveHandle(for: todayMedia.id)!
 			let pinnedHandle = coordinator.liveHandle(for: pinnedMedia.id)!
@@ -597,27 +644,35 @@ enum MiniPlayerTests {
 			MiniPlayerMockSDK.emitNavigationCommitted(profile: profileHandle, tab: todayHandle, url: "https://news.example/home")
 			precondition(coordinator.miniPlayerItem == nil, "Navigating a paused tab away from its media URL must dismiss the Mini Player")
 
-			// 3. Closing a Today media tab via Mini Player close button removes it and hides the Mini Player.
+			// 3. "Close Mini Player" on a Today media tab pauses/mutes and dismisses Mini Player without closing the tab.
 			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: todayHandle, audible: true)
 			precondition(coordinator.miniPlayerItem?.itemID == todayMedia.id)
+			let scriptCountBeforeClose = MiniPlayerMockSDK.evaluatedScripts.count
 			coordinator.layout.sidebar.model.miniPlayerCloseTab(todayMedia.id)
-			precondition(coordinator.miniPlayerItem == nil, "Closing the media tab must immediately hide the Mini Player")
-			precondition(MiniPlayerMockSDK.closedHandles.contains(todayHandle))
+			precondition(coordinator.miniPlayerItem == nil, "Close Mini Player must immediately dismiss the Mini Player")
+			precondition(!MiniPlayerMockSDK.closedHandles.contains(todayHandle), "Close Mini Player must not close the underlying tab")
+			precondition(coordinator.state.item(for: todayMedia.id) != nil && coordinator.liveHandle(for: todayMedia.id) == todayHandle,
+			             "Close Mini Player must preserve the Today tab and its live WebContents")
+			precondition(MiniPlayerMockSDK.evaluatedScripts.count == scriptCountBeforeClose + 1 &&
+			             MiniPlayerMockSDK.evaluatedScripts.last?.2.contains("pause()") == true,
+			             "Close Mini Player must pause media playback")
+			precondition(MiniPlayerMockSDK.muteCalls.last?.0 == todayHandle && MiniPlayerMockSDK.muteCalls.last?.1 == true,
+			             "Close Mini Player must mute the tab")
+			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: todayHandle, audible: false)
 
-			// 4. Closing a Pinned media tab via Mini Player unloads its WebContents while preserving the pinned entry.
+			// 4. "Close Mini Player" on a Pinned media tab pauses/mutes and dismisses Mini Player while keeping it live.
 			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: pinnedHandle, audible: true)
 			precondition(coordinator.miniPlayerItem?.itemID == pinnedMedia.id)
 			coordinator.layout.sidebar.model.miniPlayerCloseTab(pinnedMedia.id)
 			precondition(coordinator.miniPlayerItem == nil)
-			precondition(coordinator.state.item(for: pinnedMedia.id) != nil, "Closing a pinned media tab must keep the pinned sidebar entry")
-			precondition(coordinator.liveHandle(for: pinnedMedia.id) == nil, "Closing a pinned media tab must unload its live WebContents")
+			precondition(coordinator.state.item(for: pinnedMedia.id) != nil, "Close Mini Player must keep the pinned sidebar entry")
+			precondition(coordinator.liveHandle(for: pinnedMedia.id) == pinnedHandle, "Close Mini Player must not unload the live WebContents")
+			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: pinnedHandle, audible: false)
 
 			// 5. Renderer termination clears Mini Player cleanly.
-			coordinator.activateItem(pinnedMedia.id)
-			let reloadedHandle = coordinator.liveHandle(for: pinnedMedia.id)!
-			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: reloadedHandle, audible: true)
+			MiniPlayerMockSDK.emitAudioStateChanged(profile: profileHandle, tab: pinnedHandle, audible: true)
 			precondition(coordinator.miniPlayerItem?.itemID == pinnedMedia.id)
-			MiniPlayerMockSDK.emitRendererTerminated(profile: profileHandle, tab: reloadedHandle)
+			MiniPlayerMockSDK.emitRendererTerminated(profile: profileHandle, tab: pinnedHandle)
 			precondition(coordinator.miniPlayerItem == nil, "Renderer crash must immediately clear the Mini Player")
 		}
 	}

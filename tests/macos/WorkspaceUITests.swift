@@ -313,8 +313,8 @@ enum WorkspaceUITests {
 		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 124)) == .selectNextSpace)
 		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 126)) == .selectPreviousTab)
 		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 125)) == .selectNextTab)
-		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .selectNextTab)
-		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .selectPreviousTab)
+		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .tabSwitcherForward)
+		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .tabSwitcherBackward)
 		precondition(BrowserCommand(event: makeEvent("d", .command, 2)) == .togglePinActiveTab)
 		precondition(BrowserCommand(event: makeEvent("n", .command, 45)) == nil)
 		precondition(BrowserCommand(event: makeEvent("K", [.command, .shift], 40)) == .clearTodayTabs)
@@ -2128,7 +2128,8 @@ enum WorkspaceUITests {
 				precondition(layout.stage.activeTheme == mintTheme, "empty stage must track active Space theme")
 				precondition(layout.stage.showsEmptyBackdrop, "empty Space with no attached web view must show empty backdrop")
 				precondition(!layout.stage.emptyBackdropGradient.isHidden, "empty stage gradient layer must be visible")
-				precondition(layout.stageShadowView.isHidden, "outer dark stage shadow must stay hidden behind translucent empty backdrop")
+				precondition(!layout.stageShadowView.isHidden && (layout.stageShadowView.layer?.shadowOpacity ?? 0) > 0,
+				             "empty stage must keep subtle outer stage shadow visible")
 				let expectedMintColors = BrowserAppearance.emptyStageBackdropColors(
 					for: mintTheme,
 					effectiveAppearance: layout.stage.effectiveAppearance

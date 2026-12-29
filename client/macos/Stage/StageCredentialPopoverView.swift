@@ -68,27 +68,28 @@ struct StageCredentialPopoverView: View {
 	@State private var secondaryHovered = false
 
 	private var isDark: Bool { colorScheme == .dark }
-	private var primaryText: Color { isDark ? Color.white.opacity(0.92) : Color.primary }
-	private var secondaryText: Color { isDark ? Color.white.opacity(0.66) : Color.secondary }
+	private var primaryText: Color { isDark ? Color.white.opacity(0.94) : Color(white: 0.10) }
+	private var secondaryText: Color { isDark ? Color.white.opacity(0.62) : Color(white: 0.42) }
 	private var iconCircleFill: Color { isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.06) }
+	private var inputFill: Color { isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.045) }
+	private var inputBorder: Color { isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10) }
 
 	private var primaryFill: Color {
-		if isDark {
-			return Color.white.opacity(primaryHovered ? 0.34 : 0.26)
-		}
-		return Color.black.opacity(primaryHovered ? 0.18 : 0.12)
+		Color.accentColor.opacity(primaryHovered ? 0.92 : 1.0)
 	}
 
 	private var secondaryFill: Color {
 		if isDark {
 			return Color.white.opacity(secondaryHovered ? 0.16 : 0.10)
 		}
-		return Color.black.opacity(secondaryHovered ? 0.10 : 0.06)
+		return Color.black.opacity(secondaryHovered ? 0.10 : 0.055)
 	}
+
+	@FocusState private var isUsernameFocused: Bool
 
 	var body: some View {
 		if let prompt = model.prompt {
-			VStack(alignment: .leading, spacing: 13) {
+			VStack(alignment: .leading, spacing: 14) {
 				switch prompt {
 				case .password(let pw):
 					passwordContent(pw)
@@ -96,8 +97,8 @@ struct StageCredentialPopoverView: View {
 					autofillContent(af)
 				}
 			}
-			.padding(.horizontal, 15)
-			.padding(.vertical, 14)
+			.padding(.horizontal, 16)
+			.padding(.vertical, 15)
 			.frame(width: Self.popoverWidth)
 		}
 	}
@@ -106,9 +107,9 @@ struct StageCredentialPopoverView: View {
 	private func passwordContent(_ pw: SDKPasswordPrompt) -> some View {
 		HStack(alignment: .center, spacing: 11) {
 			Image(systemName: "key.fill")
-				.font(.system(size: 15, weight: .medium))
+				.font(.system(size: 14.5, weight: .semibold))
 				.foregroundColor(primaryText)
-				.frame(width: 36, height: 36)
+				.frame(width: 34, height: 34)
 				.background(Circle().fill(iconCircleFill))
 
 			VStack(alignment: .leading, spacing: 2) {
@@ -123,21 +124,46 @@ struct StageCredentialPopoverView: View {
 			Spacer(minLength: 0)
 		}
 
-		VStack(spacing: 7) {
-			TextField("Username", text: $model.editedUsername)
-				.textFieldStyle(.roundedBorder)
-				.font(.system(size: 12.5))
+		VStack(spacing: 8) {
+			VStack(alignment: .leading, spacing: 4) {
+				Text("Username")
+					.font(.system(size: 11, weight: .medium))
+					.foregroundColor(secondaryText)
+				TextField("Username", text: $model.editedUsername)
+					.textFieldStyle(.plain)
+					.font(.system(size: 12.5))
+					.foregroundColor(primaryText)
+					.focused($isUsernameFocused)
+					.padding(.horizontal, 10)
+					.frame(height: 30)
+					.background(
+						RoundedRectangle(cornerRadius: 8, style: .continuous)
+							.fill(inputFill)
+					)
+					.overlay(
+						RoundedRectangle(cornerRadius: 8, style: .continuous)
+							.strokeBorder(
+								isUsernameFocused ? Color.accentColor.opacity(0.65) : inputBorder,
+								lineWidth: isUsernameFocused ? 1.2 : 0.6
+							)
+					)
+			}
 
 			HStack {
 				Text("Password")
-					.font(.system(size: 11.5))
+					.font(.system(size: 11.5, weight: .medium))
 					.foregroundColor(secondaryText)
 				Spacer()
 				Text(pw.maskedPassword)
-					.font(.system(size: 12.5))
+					.font(.system(size: 12.5, weight: .medium, design: .monospaced))
 					.foregroundColor(primaryText)
 			}
-			.padding(.horizontal, 4)
+			.padding(.horizontal, 10)
+			.frame(height: 30)
+			.background(
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
+					.fill(inputFill.opacity(0.65))
+			)
 		}
 
 		HStack(spacing: 8) {
@@ -148,6 +174,7 @@ struct StageCredentialPopoverView: View {
 				.buttonStyle(.plain)
 				.font(.system(size: 12, weight: .medium))
 				.foregroundColor(secondaryText)
+				.padding(.horizontal, 4)
 				Spacer(minLength: 4)
 			}
 
@@ -155,7 +182,7 @@ struct StageCredentialPopoverView: View {
 				model.dismiss()
 			} label: {
 				Text("Not Now")
-					.font(.system(size: 13, weight: .semibold))
+					.font(.system(size: 12.5, weight: .semibold))
 					.foregroundColor(primaryText)
 					.frame(maxWidth: pw.canOfferNever ? nil : .infinity)
 					.padding(.horizontal, pw.canOfferNever ? 12 : 0)
@@ -164,20 +191,22 @@ struct StageCredentialPopoverView: View {
 			}
 			.buttonStyle(.plain)
 			.onHover { secondaryHovered = $0 }
+			.arcHoverTransition(value: secondaryHovered)
 
 			Button {
 				model.accept()
 			} label: {
 				Text(pw.kind == .update ? "Update" : "Save")
-					.font(.system(size: 13, weight: .semibold))
-					.foregroundColor(primaryText)
+					.font(.system(size: 12.5, weight: .semibold))
+					.foregroundColor(.white)
 					.frame(maxWidth: pw.canOfferNever ? nil : .infinity)
-					.padding(.horizontal, pw.canOfferNever ? 14 : 0)
+					.padding(.horizontal, pw.canOfferNever ? 16 : 0)
 					.frame(height: 32)
 					.background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(primaryFill))
 			}
 			.buttonStyle(.plain)
 			.onHover { primaryHovered = $0 }
+			.arcHoverTransition(value: primaryHovered)
 		}
 	}
 
@@ -192,9 +221,9 @@ struct StageCredentialPopoverView: View {
 
 		HStack(alignment: .center, spacing: 11) {
 			Image(systemName: symbol)
-				.font(.system(size: 15, weight: .medium))
+				.font(.system(size: 14.5, weight: .semibold))
 				.foregroundColor(primaryText)
-				.frame(width: 36, height: 36)
+				.frame(width: 34, height: 34)
 				.background(Circle().fill(iconCircleFill))
 
 			VStack(alignment: .leading, spacing: 2) {
@@ -222,7 +251,7 @@ struct StageCredentialPopoverView: View {
 				model.decline()
 			} label: {
 				Text(af.resolvedDeclineLabel)
-					.font(.system(size: 13, weight: .semibold))
+					.font(.system(size: 12.5, weight: .semibold))
 					.foregroundColor(primaryText)
 					.frame(maxWidth: .infinity)
 					.frame(height: 32)
@@ -230,19 +259,21 @@ struct StageCredentialPopoverView: View {
 			}
 			.buttonStyle(.plain)
 			.onHover { secondaryHovered = $0 }
+			.arcHoverTransition(value: secondaryHovered)
 
 			Button {
 				model.accept()
 			} label: {
 				Text(af.resolvedAcceptLabel)
-					.font(.system(size: 13, weight: .semibold))
-					.foregroundColor(primaryText)
+					.font(.system(size: 12.5, weight: .semibold))
+					.foregroundColor(.white)
 					.frame(maxWidth: .infinity)
 					.frame(height: 32)
 					.background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(primaryFill))
 			}
 			.buttonStyle(.plain)
 			.onHover { primaryHovered = $0 }
+			.arcHoverTransition(value: primaryHovered)
 		}
 	}
 }

@@ -31,6 +31,7 @@ struct SitePermissionDefinition: Equatable, Identifiable {
 }
 
 enum SiteControlActionTileKind: Equatable, Hashable, CaseIterable, Identifiable {
+	case copyURL
 	case share
 	case capturePortion
 	case captureFullPage
@@ -39,6 +40,7 @@ enum SiteControlActionTileKind: Equatable, Hashable, CaseIterable, Identifiable 
 
 	var symbol: String {
 		switch self {
+		case .copyURL: return "link"
 		case .share: return "square.and.arrow.up"
 		case .capturePortion: return "camera"
 		case .captureFullPage: return "text.viewfinder"
@@ -47,6 +49,7 @@ enum SiteControlActionTileKind: Equatable, Hashable, CaseIterable, Identifiable 
 
 	var accessibilityLabel: String {
 		switch self {
+		case .copyURL: return "Copy URL"
 		case .share: return "Share"
 		case .capturePortion: return "Capture a portion of this page"
 		case .captureFullPage: return "Capture the full page"
@@ -55,6 +58,13 @@ enum SiteControlActionTileKind: Equatable, Hashable, CaseIterable, Identifiable 
 
 	func tooltipContent(preferences: BrowserPreferences = .shared) -> ArcTooltipContent {
 		switch self {
+		case .copyURL:
+			return ArcTooltipContent.action(
+				"Copy URL",
+				commandID: "copyCleanURL",
+				fallbackCommand: .copyCleanURL,
+				preferences: preferences
+			)
 		case .share:
 			return ArcTooltipContent(title: "Share")
 		case .capturePortion:
@@ -82,7 +92,7 @@ enum SiteControlsOverflowAction: Equatable, Hashable, CaseIterable, Identifiable
 	var title: String {
 		switch self {
 		case .clearCache: return "Clear Cache"
-		case .clearCookies: return "Clear Cookies"
+		case .clearCookies: return "Clear Cookies and Refresh"
 		case .allSiteSettings: return "All Site Settings…"
 		case .manageExtensions: return "Manage Extensions…"
 		case .addExtension: return "Add Extension…"
@@ -184,10 +194,12 @@ struct SidebarSiteControlsView: View {
 	static let allContentSettingsURL = "chrome://settings/content"
 
 	@ObservedObject var model: SidebarViewModel
+	@ObservedObject private var preferences = BrowserPreferences.shared
 	@Binding var isPresented: Bool
 	@Environment(\.colorScheme) private var environmentColorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var settingsSectionHovered = false
+	@State private var copiedURLRecently = false
 
 	static let permissionDefinitions: [SitePermissionDefinition] = [
 		SitePermissionDefinition(
@@ -366,6 +378,19 @@ struct SidebarSiteControlsView: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 14) {
 			HStack(spacing: 8) {
+				SiteControlActionTile(
+					kind: .copyURL,
+					overrideSymbol: copiedURLRecently ? "checkmark" : nil,
+					enabled: hasLiveTab,
+					isDarkSurface: isDarkSurface
+				) {
+					model.copyCleanURL()
+					copiedURLRecently = true
+					DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+						copiedURLRecently = false
+					}
+				}
+
 				SiteControlShareTile(
 					url: shareURL,
 					tooltip: SiteControlActionTileKind.share.tooltipContent(),
@@ -398,7 +423,8 @@ struct SidebarSiteControlsView: View {
 					extensionsState: extensionsState,
 					isDarkSurface: isDarkSurface,
 					onDismissPopover: { isPresented = false },
-					onAddExtension: { model.openAddExtensionPage() }
+					onAddExtension: { model.openAddExtensionPage() },
+					onManageExtensions: { model.openManageExtensionsPage() }
 				)
 			}
 
@@ -435,6 +461,18 @@ struct SidebarSiteControlsView: View {
 					isDarkSurface: isDarkSurface
 				) {
 					model.toggleDeveloperMode()
+				}
+
+				SiteControlSettingRow(
+					label: "Automatic Picture-in-Picture",
+					subtitle: preferences.autoPiPOnLeaveVideoTab ? "On" : "Off",
+					symbol: "pip.enter",
+					badgeFill: preferences.autoPiPOnLeaveVideoTab ? activeBadgeFill : neutralBadgeFill,
+					iconColor: preferences.autoPiPOnLeaveVideoTab ? activeBadgeIconColor : neutralBadgeIconColor,
+					enabled: true,
+					isDarkSurface: isDarkSurface
+				) {
+					preferences.autoPiPOnLeaveVideoTab.toggle()
 				}
 
 				ForEach(visiblePermissions, id: \.definition.id) { entry in
@@ -554,21 +592,22 @@ private struct SiteControlSecurityPill: View {
 	@State private var hovered = false
 
 	private var pillBackground: Color {
-		let baseAlpha: Double = isDarkSurface ? 0.11 : 0.06
-		let hoverAlpha: Double = isDarkSurface ? 0.18 : 0.11
-		return Color.primary.opacity(presentation.canInspectCertificate && hovered ? hoverAlpha : baseAlpha)
+		guard presentation.canInspectCertificate && hovered else {
+			return .clear
+		}
+		return Color.primary.opacity(isDarkSurface ? 0.12 : 0.07)
 	}
 
 	private var pillContent: some View {
 		HStack(spacing: 6) {
 			Image(systemName: presentation.symbol)
 				.font(.system(size: 11.5, weight: .semibold))
-				.foregroundColor(presentation.isWarning ? .orange : .primary)
+				.foregroundColor(presentation.isWarning ? .orange : .secondary)
 			Text(presentation.label)
-				.font(.system(size: 12.5, weight: .semibold))
-				.foregroundColor(.primary)
+				.font(.system(size: 12.5, weight: .medium))
+				.foregroundColor(presentation.isWarning ? .primary : .secondary)
 		}
-		.padding(.horizontal, 10)
+		.padding(.horizontal, 8)
 		.frame(height: 28)
 		.background(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -601,6 +640,7 @@ private struct SiteControlSecurityPill: View {
 
 private struct SiteControlActionTile: View {
 	let kind: SiteControlActionTileKind
+	var overrideSymbol: String? = nil
 	let enabled: Bool
 	let isDarkSurface: Bool
 	let action: () -> Void
@@ -609,7 +649,7 @@ private struct SiteControlActionTile: View {
 	var body: some View {
 		Button(action: action) {
 			SiteControlTileLabel(
-				symbol: kind.symbol,
+				symbol: overrideSymbol ?? kind.symbol,
 				enabled: enabled,
 				hovered: hovered,
 				isDarkSurface: isDarkSurface

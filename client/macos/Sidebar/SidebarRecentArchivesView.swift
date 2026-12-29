@@ -272,29 +272,32 @@ struct SidebarRecentArchivesView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
-			LibrarySearchFilterHeader(
+		VStack(alignment: .leading, spacing: 0) {
+			LibraryPopoverFilterHeader(
 				searchPlaceholder: "Search Archive…",
 				filterTitle: "Filter Archived Tabs",
 				filterHelp: "Filter Archived Tabs",
 				searchQuery: $searchQuery,
-				isFiltering: $isFiltering,
+				isFilterPresented: $isFiltering,
 				hasActiveFilters: hasActiveFilters,
 				embedded: embedded,
 				colors: colors
 			) {
 				filterDrawerBody
 			}
+			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
+			.padding(.top, HistoryLayoutMetrics.horizontalInset)
+			.padding(.bottom, 6)
 
 			if dateSections.isEmpty && !showsHistoryCrossSearch {
-				VStack(spacing: 8) {
-					Image(systemName: "archivebox")
-						.font(.system(size: 24))
-						.foregroundColor(secondaryInk.opacity(0.75))
-					Text(model.snapshot.recentArchives.isEmpty ? "No Archived Tabs" : "No Matching Archives")
-						.font(.system(size: 12.5, weight: .medium))
-						.foregroundColor(secondaryInk)
-				}
+				LibraryEmptyStateView(
+					systemImage: "archivebox",
+					title: model.snapshot.recentArchives.isEmpty ? "Nothing here yet!" : "No matching archives",
+					subtitle: model.snapshot.recentArchives.isEmpty
+						? "Tabs you close or auto-archive will be saved here."
+						: "Try a different search or filter.",
+					secondaryInk: secondaryInk
+				)
 				.frame(maxWidth: .infinity, maxHeight: embedded ? .infinity : 220)
 				.frame(minHeight: 160)
 			} else {
@@ -309,16 +312,21 @@ struct SidebarRecentArchivesView: View {
 									.font(.system(size: 11.5, weight: .medium))
 									.foregroundColor(secondaryInk)
 							}
-							.padding(.horizontal, 8)
+							.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
 							.padding(.vertical, 8)
 						} else {
 							ForEach(Array(dateSections.enumerated()), id: \.element.id) { sectionIndex, section in
 								Text(section.title)
 									.font(.system(size: 11.5, weight: .semibold))
-									.foregroundColor(secondaryInk)
-									.padding(.horizontal, 6)
-									.padding(.top, sectionIndex == 0 ? 2 : 12)
-									.padding(.bottom, 4)
+									.foregroundColor(secondaryInk.opacity(0.9))
+									.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+									.padding(
+										.top,
+										sectionIndex == 0
+											? HistoryLayoutMetrics.sectionFirstTopSpacing
+											: HistoryLayoutMetrics.sectionTopSpacing
+									)
+									.padding(.bottom, HistoryLayoutMetrics.sectionBottomSpacing)
 
 								ForEach(section.archives) { record in
 									ArchiveRowView(
@@ -330,6 +338,9 @@ struct SidebarRecentArchivesView: View {
 										onRestore: {
 											model.restoreArchivedTab(record.id)
 											isPresented = false
+										},
+										onCopyURL: {
+											DefaultClipboard.make().writeString(record.url)
 										},
 										onDelete: {
 											model.deleteArchive(record.id)
@@ -362,14 +373,17 @@ struct SidebarRecentArchivesView: View {
 							)
 						}
 					}
-					.padding(.bottom, 8)
+					.padding(.leading, HistoryLayoutMetrics.horizontalInset)
+					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
+					.padding(.top, 2)
+					.padding(.bottom, 16)
 					.arcOverlayScrollbars()
 				}
+				.mask(LibraryScrollEdgeFadeMask())
 				.frame(maxWidth: .infinity, maxHeight: embedded ? .infinity : 220)
 				.frame(minHeight: 160)
 			}
 		}
-		.padding(12)
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil)
 		.onAppear {
@@ -457,16 +471,27 @@ struct SidebarRecentArchivesView: View {
 			}
 		}
 
-		if hasActiveFilters {
+		if hasActiveFilters || !model.snapshot.recentArchives.isEmpty {
 			HStack(spacing: 8) {
-				Button("Reset Filters") {
-					selectedCloseKinds.removeAll()
-					selectedSpaceIDs.removeAll()
+				if hasActiveFilters {
+					Button("Reset Filters") {
+						selectedCloseKinds.removeAll()
+						selectedSpaceIDs.removeAll()
+					}
+					.buttonStyle(ArcPressableButtonStyle())
+					.font(.system(size: 11.5, weight: .medium))
+					.foregroundColor(secondaryInk)
 				}
-				.buttonStyle(.plain)
-				.font(.system(size: 11.5, weight: .medium))
-				.foregroundColor(secondaryInk)
 				Spacer()
+				if !model.snapshot.recentArchives.isEmpty {
+					Button("Clear Archive…") {
+						isFiltering = false
+						model.clearArchives()
+					}
+					.buttonStyle(ArcPressableButtonStyle())
+					.font(.system(size: 11.5, weight: .medium))
+					.foregroundColor(Color.red.opacity(colors.isDark ? 0.88 : 0.82))
+				}
 			}
 		}
 	}
@@ -641,6 +666,7 @@ private struct ArchiveRowView: View {
 	let embedded: Bool
 	let colors: BrowserColors
 	let onRestore: () -> Void
+	let onCopyURL: () -> Void
 	let onDelete: () -> Void
 
 	@State private var hovered = false
@@ -654,23 +680,13 @@ private struct ArchiveRowView: View {
 	}
 
 	var body: some View {
-		HStack(spacing: 10) {
-			Group {
-				if let favicon {
-					Image(nsImage: favicon)
-						.renderingMode(.original)
-						.resizable()
-						.interpolation(.high)
-						.scaledToFit()
-						.frame(width: 17, height: 17)
-						.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-				} else {
-					RoundedRectangle(cornerRadius: 6, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.08))
-						.frame(width: 22, height: 22)
-				}
-			}
-			.frame(width: 24, height: 24)
+		HStack(spacing: HistoryLayoutMetrics.rowIconTextSpacing) {
+			HistoryFaviconView(
+				favicon: favicon,
+				secondaryInk: secondaryInk,
+				size: HistoryLayoutMetrics.faviconSize
+			)
+			.frame(width: HistoryLayoutMetrics.faviconSlotSize, height: HistoryLayoutMetrics.faviconSlotSize)
 			.accessibilityHidden(true)
 
 			VStack(alignment: .leading, spacing: 2) {
@@ -700,7 +716,7 @@ private struct ArchiveRowView: View {
 							.foregroundColor(secondaryInk)
 							.frame(width: 22, height: 22)
 					}
-					.buttonStyle(.plain)
+					.buttonStyle(ArcPressableButtonStyle())
 					.focusable(false)
 					.help("Delete Archive")
 					.accessibilityLabel(Text("Delete \(record.title.isEmpty ? record.url : record.title)"))
@@ -711,20 +727,26 @@ private struct ArchiveRowView: View {
 							.foregroundColor(primaryInk)
 							.frame(width: 22, height: 22)
 					}
-					.buttonStyle(.plain)
+					.buttonStyle(ArcPressableButtonStyle())
 					.focusable(false)
 					.help("Restore Tab")
 					.accessibilityLabel(Text("Restore \(record.title.isEmpty ? record.url : record.title)"))
 				}
 			}
 		}
-		.padding(.horizontal, 8)
-		.padding(.vertical, 6)
+		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 		.background(
-			RoundedRectangle(cornerRadius: 10, style: .continuous)
+			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
 		)
-		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+		.contentShape(RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous))
+		.contextMenu {
+			Button("Restore") { onRestore() }
+			Button("Copy URL") { onCopyURL() }
+			Divider()
+			Button("Delete") { onDelete() }
+		}
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
 	}

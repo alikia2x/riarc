@@ -370,9 +370,30 @@ extension BrowserSessionCoordinator {
 	}
 
 	func commandBarSubmit(_ text: String, newTab: Bool) {
+		commandBarSubmit(text, newTab: newTab, disposition: .defaultAction)
+	}
+
+	func commandBarSubmit(_ text: String, newTab: Bool, disposition: CommandBarSubmitDisposition) {
 		guard let activeSpace = state.activeSpace else { return }
-		let selected = activeOmnibarSelectedSuggestion
+		let effectiveNewTab = (disposition == .newTab) ? true : newTab
+		let openInSplit = (disposition == .splitView) && canPerform(.newSplit)
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+		if let siteSearch = activeOmnibarModel.activeSiteSearch {
+			guard !trimmed.isEmpty, let searchURL = siteSearch.searchURL(for: trimmed) else { return }
+			if openInSplit, let created = createNewSplitPane() {
+				if let handle = state.tabRuntime.handle(forItemID: created.id) {
+					_ = searchURL.withCString { api.pointee.tab_navigate?(handle, $0) ?? RI_FAILED }
+					state.tabRuntime.setProvisionalURL(searchURL, forHandle: handle)
+				}
+				commandBarDismiss()
+				return
+			}
+			navigateToConfiguredURL(searchURL, title: trimmed, newTab: effectiveNewTab, in: activeSpace)
+			return
+		}
+
+		let selected = activeOmnibarSelectedSuggestion
 		let hasOmnibarHandle = state.profileRuntime.omnibarHandle(forProfileID: activeSpace.profileID) != nil
 		if trimmed.isEmpty && !commandBarEntries.indices.contains(selected) {
 			return
@@ -389,7 +410,11 @@ extension BrowserSessionCoordinator {
 			switch commandBarEntries[selected] {
 			case .switchToTab(let itemID, _, _):
 				commandBarDismiss()
-				activateItem(itemID)
+				if openInSplit, let activeID = state.activeItem?.id, activeID != itemID {
+					addItemToSplit(itemID, with: activeID)
+				} else {
+					activateItem(itemID)
+				}
 				return
 			case .action(let command, _):
 				commandBarDismiss()
@@ -416,11 +441,20 @@ extension BrowserSessionCoordinator {
 					return true
 				}()
 
+				if openInSplit, !isExtensionOmnibox, !candidateURL.isEmpty,
+				   let created = createNewSplitPane(),
+				   let handle = state.tabRuntime.handle(forItemID: created.id) {
+					_ = candidateURL.withCString { api.pointee.tab_navigate?(handle, $0) ?? RI_FAILED }
+					state.tabRuntime.setProvisionalURL(candidateURL, forHandle: handle)
+					commandBarDismiss()
+					return
+				}
+
 				if isRejectedURLCandidate {
 					if !Self.isDirectURLInput(trimmed),
 					   preferences.usesCustomSearchURLRouting,
 					   let configuredSearchURL = preferences.searchURL(for: trimmed) {
-						navigateToConfiguredURL(configuredSearchURL, title: trimmed, newTab: newTab, in: activeSpace)
+						navigateToConfiguredURL(configuredSearchURL, title: trimmed, newTab: effectiveNewTab, in: activeSpace)
 						return
 					}
 					if !Self.isDirectURLInput(trimmed),
@@ -436,7 +470,7 @@ extension BrowserSessionCoordinator {
 					   }),
 					   case let .omnibar(searchCandidateID, searchURL, searchTitle, _, _) = commandBarEntries[searchIndex] {
 						var handle: ri_handle = 0
-						let createNewTab = newTab || state.activeAttachedHandle == nil
+						let createNewTab = effectiveNewTab || state.activeAttachedHandle == nil
 						let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
 						let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, searchCandidateID, target, &handle) ?? RI_UNSUPPORTED
 						report(status, operation: "accept omnibar search candidate")
@@ -467,7 +501,7 @@ extension BrowserSessionCoordinator {
 						? trimmed
 						: candidateTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 					if let configuredSearchURL = preferences.searchURL(for: queryText) {
-						navigateToConfiguredURL(configuredSearchURL, title: queryText, newTab: newTab, in: activeSpace)
+						navigateToConfiguredURL(configuredSearchURL, title: queryText, newTab: effectiveNewTab, in: activeSpace)
 						return
 					}
 				}
@@ -475,7 +509,7 @@ extension BrowserSessionCoordinator {
 				guard state.isActiveProfileReady,
 				      let omnibar = state.profileRuntime.omnibarHandle(forProfileID: activeSpace.profileID) else { break }
 				var handle: ri_handle = 0
-				let createNewTab = newTab || state.activeAttachedHandle == nil
+				let createNewTab = effectiveNewTab || state.activeAttachedHandle == nil
 				let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
 				let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, candidate, target, &handle) ?? RI_UNSUPPORTED
 				report(status, operation: "accept omnibar candidate")
@@ -501,12 +535,19 @@ extension BrowserSessionCoordinator {
 		}
 
 		if !shouldBypassOmnibarWait && hasOmnibarHandle && state.isActiveProfileReady {
-			pendingSubmit = newTab
+			pendingSubmit = effectiveNewTab
 			return
 		}
 
 		guard let fallbackURL = Self.fallbackNavigationURL(for: trimmed, preferences: preferences) else { return }
-		navigateToConfiguredURL(fallbackURL, title: trimmed, newTab: newTab, in: activeSpace)
+		if openInSplit, let created = createNewSplitPane(),
+		   let handle = state.tabRuntime.handle(forItemID: created.id) {
+			_ = fallbackURL.withCString { api.pointee.tab_navigate?(handle, $0) ?? RI_FAILED }
+			state.tabRuntime.setProvisionalURL(fallbackURL, forHandle: handle)
+			commandBarDismiss()
+			return
+		}
+		navigateToConfiguredURL(fallbackURL, title: trimmed, newTab: effectiveNewTab, in: activeSpace)
 	}
 
 	func commandBarDismiss() {
@@ -517,7 +558,9 @@ extension BrowserSessionCoordinator {
 		}
 		layout.commandBarTargetPaneItemID = nil
 		layout.stage.setEditingURLPane(nil)
-		layout.commandBar.isHidden = true
+		if !layout.commandBar.isDismissAnimating {
+			layout.commandBar.isHidden = true
+		}
 		layout.inlineURLBar.isHidden = true
 		if let attached = state.activeAttachedHandle {
 			_ = api.pointee.tab_focus?(attached)
@@ -893,14 +936,55 @@ extension BrowserSessionCoordinator {
 			let pinTitle = activeItem.section == .pinned ? "Unpin Tab" : "Pin Tab"
 			builtInActions.append((.togglePinActiveTab, pinTitle, "pin", ["pin", "unpin", "tab"]))
 		}
+		if canPerform(.newSplit) {
+			builtInActions.append((.newSplit, "Add Split View", "square.split.2x1", ["split", "view", "side", "pane", "add"]))
+		}
+		if canPerform(.toggleSplitOrientation) {
+			builtInActions.append((.toggleSplitOrientation, "Convert Split View", "square.split.1x2", ["convert", "split", "horizontal", "vertical", "orientation"]))
+		}
+		if canPerform(.duplicateTab) {
+			builtInActions.append((.duplicateTab, "Duplicate Tab", "plus.square.on.square", ["duplicate", "clone", "copy", "tab"]))
+		}
+		if canPerform(.renameCurrentItem) {
+			builtInActions.append((.renameCurrentItem, "Rename Current Item", "pencil", ["rename", "title", "edit", "tab"]))
+		}
+		if canPerform(.resetPinnedTab) {
+			builtInActions.append((.resetPinnedTab, "Reset Pinned Tab", "arrow.counterclockwise", ["reset", "pinned", "anchor", "url", "back"]))
+		}
+		if canPerform(.toggleMuteTab) {
+			let isMuted = state.activeItem?.isMuted == true
+			let muteTitle = isMuted ? "Unmute Tab" : "Mute Tab"
+			let muteSymbol = isMuted ? "speaker.wave.2" : "speaker.slash"
+			builtInActions.append((.toggleMuteTab, muteTitle, muteSymbol, ["mute", "unmute", "audio", "sound", "silence"]))
+		}
 		if canPerform(.clearTodayTabs) {
 			builtInActions.append((.clearTodayTabs, "Clear Today Tabs", "trash", ["clear", "today", "tabs", "archive"]))
+		}
+		if canPerform(.capturePortion) {
+			builtInActions.append((.capturePortion, "Capture Portion of Page", "camera.viewfinder", ["capture", "screenshot", "portion", "snap"]))
+		}
+		if canPerform(.captureFullPage) {
+			builtInActions.append((.captureFullPage, "Capture Full Page", "camera", ["capture", "screenshot", "full", "page"]))
 		}
 		if canPerform(.savePage) {
 			builtInActions.append((.savePage, "Save Page As…", "square.and.arrow.down", ["save", "page", "download", "html", "mhtml"]))
 		}
+		if canPerform(.expandAllFolders) {
+			builtInActions.append((.expandAllFolders, "Expand All Folders", "chevron.down.circle", ["expand", "all", "folders", "open"]))
+		}
+		if canPerform(.collapseAllFolders) {
+			builtInActions.append((.collapseAllFolders, "Collapse All Folders", "chevron.right.circle", ["collapse", "all", "folders", "close"]))
+		}
+		builtInActions.append((.openSettings, "Open Settings…", "gearshape", ["settings", "preferences", "options"]))
+		builtInActions.append((.openAirTrafficControl, "Air Traffic Control…", "arrow.triangle.branch", ["air", "traffic", "control", "links", "routes"]))
+		builtInActions.append((.openShortcutsSettings, "Keyboard Shortcuts…", "keyboard", ["shortcuts", "keyboard", "hotkeys", "keybindings"]))
+		if state.activeSpace != nil {
+			builtInActions.append((.editActiveSpaceTheme, "Edit Theme…", "paintpalette", ["theme", "color", "appearance", "space"]))
+		}
+		builtInActions.append((.manageExtensions, "Manage Extensions…", "puzzlepiece.extension", ["extensions", "addons", "manage", "plugins"]))
 		builtInActions.append((.openLibrary, "Open Library", "archivebox", ["open", "library", "media", "downloads", "archive"]))
 		builtInActions.append((.openImportWizard, "Import from Browser…", "arrow.down.circle", ["import", "browser", "bookmarks", "migrate"]))
+		builtInActions.append((.revealDataDirectory, "Reveal RiArc Data", "folder", ["reveal", "data", "finder", "profile", "storage"]))
 		builtInActions.append((.toggleSidebar, "Toggle Sidebar", "sidebar.left", ["toggle", "sidebar", "hide", "show"]))
 		return builtInActions
 	}

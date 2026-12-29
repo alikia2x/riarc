@@ -43,15 +43,14 @@ private final class TrafficLightRestingVeilView: NSView {
 
 		for (index, button) in buttons.enumerated() {
 			let dot = dotLayers[index]
-			let nativeCircleDiameter = min(12.0, min(button.frame.width, button.frame.height))
-			let coreDiameter = max(8.0, nativeCircleDiameter - 2.0)
+			let nativeCircleDiameter = min(14.0, max(12.0, min(button.frame.width, button.frame.height)))
 			dot.frame = NSRect(
-				x: button.frame.midX - coreDiameter / 2.0,
-				y: button.frame.midY - coreDiameter / 2.0,
-				width: coreDiameter,
-				height: coreDiameter
+				x: button.frame.midX - nativeCircleDiameter / 2.0,
+				y: button.frame.midY - nativeCircleDiameter / 2.0,
+				width: nativeCircleDiameter,
+				height: nativeCircleDiameter
 			)
-			dot.cornerRadius = coreDiameter / 2.0
+			dot.cornerRadius = nativeCircleDiameter / 2.0
 			dot.contentsScale = resolvedScale
 			dot.backgroundColor = fillColor
 			dot.borderColor = strokeColor
@@ -63,7 +62,12 @@ private final class TrafficLightRestingVeilView: NSView {
 }
 
 final class TrafficLightHostView: NSView {
-	static let buttonSpacing: CGFloat = 20
+	static var buttonSpacing: CGFloat {
+		if #available(macOS 26.0, *) {
+			return 23
+		}
+		return 20
+	}
 	static let revealTransitionDuration: TimeInterval = 0.14
 
 	private static let buttonTypes: [NSWindow.ButtonType] = [
@@ -280,6 +284,16 @@ final class TrafficLightHostView: NSView {
 	}
 
 	override var mouseDownCanMoveWindow: Bool { true }
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard !isHidden, isSidebarPresented else { return nil }
+		let localPoint = convert(point, from: superview)
+		guard bounds.contains(localPoint) else { return nil }
+		for button in buttons where !button.isHidden && button.frame.contains(localPoint) {
+			return button
+		}
+		return self
+	}
 
 	override func mouseDown(with event: NSEvent) {
 		guard let window else {

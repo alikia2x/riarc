@@ -394,6 +394,7 @@ struct SidebarSpaceMenuActions {
 	let onNewFolder: () -> Void
 	let onExportIntoSpace: (UUID) -> Void
 	let onManageSpaces: (() -> Void)?
+	let onToggleSpaceHeaderHidden: (() -> Void)?
 	let onDeleteSpace: () -> Void
 
 	init(
@@ -405,6 +406,7 @@ struct SidebarSpaceMenuActions {
 		onNewFolder: @escaping () -> Void,
 		onExportIntoSpace: @escaping (UUID) -> Void,
 		onManageSpaces: (() -> Void)? = nil,
+		onToggleSpaceHeaderHidden: (() -> Void)? = nil,
 		onDeleteSpace: @escaping () -> Void
 	) {
 		self.onChangeIcon = onChangeIcon
@@ -415,6 +417,7 @@ struct SidebarSpaceMenuActions {
 		self.onNewFolder = onNewFolder
 		self.onExportIntoSpace = onExportIntoSpace
 		self.onManageSpaces = onManageSpaces
+		self.onToggleSpaceHeaderHidden = onToggleSpaceHeaderHidden
 		self.onDeleteSpace = onDeleteSpace
 	}
 }
@@ -427,6 +430,7 @@ struct SidebarSpaceMenuContent: View {
 	let exportTargetSpaces: [SidebarSpaceItem]
 	let canDeleteSpace: Bool
 	var showsManageSpaces: Bool = true
+	var isSpaceHeaderHidden: Bool = false
 	let actions: SidebarSpaceMenuActions
 
 	var body: some View {
@@ -482,6 +486,11 @@ struct SidebarSpaceMenuContent: View {
 			Button("Export “\(spaceName)” into Folder") {}
 				.disabled(true)
 		}
+		if let onToggleSpaceHeaderHidden = actions.onToggleSpaceHeaderHidden {
+			Button(isSpaceHeaderHidden ? "Show Space Header" : "Hide Space Header") {
+				onToggleSpaceHeaderHidden()
+			}
+		}
 		if showsManageSpaces, let onManageSpaces = actions.onManageSpaces {
 			Divider()
 			Button("Manage Spaces…") {
@@ -512,6 +521,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 	let exportTargetSpaces: [SidebarSpaceItem]
 	let canDeleteSpace: Bool
 	var showsManageSpaces: Bool = true
+	var isSpaceHeaderHidden: Bool = false
 	let foreground: NSColor
 	let hoverFill: NSColor
 	let isMenuOpen: Binding<Bool>
@@ -593,6 +603,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		context.coordinator.currentProfileID = currentProfileID
 		context.coordinator.canDeleteSpace = canDeleteSpace
 		context.coordinator.showsManageSpaces = showsManageSpaces
+		context.coordinator.isSpaceHeaderHidden = isSpaceHeaderHidden
 		Self.applyButtonAppearance(nsView, foreground: foreground, hoverFill: hoverFill, animated: true)
 	}
 
@@ -610,6 +621,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		var currentProfileID: UUID = UUID()
 		var canDeleteSpace = false
 		var showsManageSpaces = true
+		var isSpaceHeaderHidden = false
 
 		init(isMenuOpen: Binding<Bool>, actions: SidebarSpaceMenuActions) {
 			self.isMenuOpen = isMenuOpen
@@ -682,6 +694,11 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 				menu.addItem(disabledExport)
 			}
 
+			if let onToggleHeader = actions.onToggleSpaceHeaderHidden {
+				add(isSpaceHeaderHidden ? "Show Space Header" : "Hide Space Header", selector: #selector(handleToggleSpaceHeaderHidden))
+				_ = onToggleHeader
+			}
+
 			if showsManageSpaces && actions.onManageSpaces != nil {
 				menu.addItem(NSMenuItem.separator())
 				add("Manage Spaces…", selector: #selector(handleManageSpaces))
@@ -725,6 +742,9 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		}
 		@objc private func handleManageSpaces() {
 			actions.onManageSpaces?()
+		}
+		@objc private func handleToggleSpaceHeaderHidden() {
+			actions.onToggleSpaceHeaderHidden?()
 		}
 		@objc private func handleDeleteSpace() { actions.onDeleteSpace() }
 	}

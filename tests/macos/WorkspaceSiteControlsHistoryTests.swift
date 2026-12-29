@@ -656,8 +656,8 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(coordinator.sidebarView.model.snapshot.copiedCleanURLToken == initialCopiedToken + 1)
 			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 			let layout = window.contentView as! ArcLayoutContainerView
-			precondition(layout.isToastVisible && layout.activeToastMessage == "Copied Current URL",
-			             "copyCleanURL must show floating Copied Current URL toast")
+			precondition(layout.isToastVisible && layout.activeToastMessage == "Copied a clean link without trackers",
+			             "copyCleanURL stripping trackers must show Arc tracker-cleaned toast")
 			layout.dismissToast()
 			precondition(!layout.isToastVisible)
 

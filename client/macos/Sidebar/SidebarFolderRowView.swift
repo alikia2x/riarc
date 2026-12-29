@@ -164,7 +164,7 @@ struct SidebarFolderRowView: View {
 		.opacity(isDraggedSource ? 0.30 : 1.0)
 		.animation(allowsRowAnimation ? .easeInOut(duration: 0.12) : nil, value: isDraggedSource)
 		.accessibilityLabel(Text("\(displayTitle), \(node.isCollapsed ? "collapsed" : "expanded")"))
-		.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
+		.padding(.leading, 10)
 		.padding(.trailing, 8)
 		.frame(height: SidebarAppearance.rowHeight)
 		.background(
@@ -241,6 +241,9 @@ struct SidebarFolderRowView: View {
 			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.contextMenu {
+			Button("New Tab") {
+				model.newTabInFolder(node.id)
+			}
 			if isPinnedFolder {
 				Button("New Nested Folder…") {
 					model.createNestedFolderAndRename(parentFolderID: node.id)
@@ -251,6 +254,10 @@ struct SidebarFolderRowView: View {
 			}
 			Button("Copy All Links") {
 				model.copyFolderLinks(node.id)
+			}
+			.disabled(!model.folderHasLinks(node.id))
+			Button("Copy All Links as Markdown") {
+				model.copyFolderLinksAsMarkdown(node.id)
 			}
 			.disabled(!model.folderHasLinks(node.id))
 			Divider()
@@ -339,6 +346,7 @@ struct SidebarFolderRowView: View {
 		.onValueChange(of: effectivePopoverDismissToken) { _ in
 			showingAppearance = false
 		}
+		.padding(.leading, CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())

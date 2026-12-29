@@ -1004,9 +1004,6 @@ private struct SidebarHistoryStreamContentView: View {
 				if let pending = filterState.pendingSiteDeletion {
 					siteDeletionConfirmationCard(pending)
 						.transition(.opacity.combined(with: .move(edge: .top)))
-				} else if filterState.confirmingClearAll {
-					clearAllConfirmationCard
-						.transition(.opacity.combined(with: .move(edge: .top)))
 				}
 
 				if !filterState.selection.isEmpty {
@@ -1151,7 +1148,8 @@ private struct SidebarHistoryStreamContentView: View {
 					onRequestClearAll: {
 						isFilterPopoverPresented = false
 						filterState.pendingSiteDeletion = nil
-						filterState.confirmingClearAll = true
+						filterState.confirmingClearAll = false
+						sidebarModel.requestClearHistory()
 					},
 					onDismiss: {
 						isFilterPopoverPresented = false
@@ -1291,52 +1289,6 @@ private struct SidebarHistoryStreamContentView: View {
 					HistoryBrowserEngine.deleteEntries(pending.entries, from: historyModel)
 					filterState.selection.selectedIDs.subtract(Set(pending.entries.map(\.id)))
 					filterState.pendingSiteDeletion = nil
-				}
-				.buttonStyle(.plain)
-				.focusable(false)
-				.font(.system(size: 11, weight: .semibold))
-				.foregroundColor(.white)
-				.padding(.horizontal, 10)
-				.padding(.vertical, 4.5)
-				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
-						.fill(Color.red.opacity(0.88))
-				)
-
-				Spacer(minLength: 0)
-			}
-		}
-		.padding(10)
-		.background(
-			RoundedRectangle(cornerRadius: 10, style: .continuous)
-				.fill(Color.red.opacity(colors.isDark ? 0.16 : 0.08))
-		)
-	}
-
-	private var clearAllConfirmationCard: some View {
-		VStack(alignment: .leading, spacing: 8) {
-			Text("Clear all history for this profile?")
-				.font(.system(size: 11.5, weight: .semibold))
-				.foregroundColor(primaryInk)
-			HStack(spacing: 6) {
-				Button("Cancel") {
-					filterState.confirmingClearAll = false
-				}
-				.buttonStyle(.plain)
-				.focusable(false)
-				.font(.system(size: 11, weight: .medium))
-				.foregroundColor(secondaryInk)
-				.padding(.horizontal, 10)
-				.padding(.vertical, 4.5)
-				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
-				)
-
-				Button("Clear History") {
-					historyModel.clearHistory()
-					filterState.selection.clear()
-					filterState.confirmingClearAll = false
 				}
 				.buttonStyle(.plain)
 				.focusable(false)

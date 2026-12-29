@@ -66,10 +66,7 @@ struct SidebarCreateSpaceView: View {
 		if draftTheme.style != .default, let first = draftTheme.colors.first {
 			return (first.red, first.green, first.blue)
 		}
-		if colors.isDark {
-			return (0.19, 0.24, 0.76)
-		}
-		return (0.34, 0.37, 0.89)
+		return (0x31 / 255.0, 0x39 / 255.0, 0xFB / 255.0)
 	}
 
 	private var createButtonFill: Color {
@@ -92,7 +89,7 @@ struct SidebarCreateSpaceView: View {
 
 	private var inputSurfaceBorder: Color {
 		if colors.isDark {
-			return Color.white.opacity(0.13)
+			return Color.clear
 		}
 		return Color.black.opacity(0.11)
 	}
@@ -305,7 +302,10 @@ struct SidebarCreateSpaceView: View {
 						)
 						.overlay(
 							RoundedRectangle(cornerRadius: 10, style: .continuous)
-								.strokeBorder(Color(nsColor: colors.border).opacity(0.65), lineWidth: 0.5)
+								.strokeBorder(
+									colors.isDark ? Color(nsColor: colors.border).opacity(0.45) : Color.clear,
+									lineWidth: colors.isDark ? 0.5 : 0
+								)
 						)
 						.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 				}

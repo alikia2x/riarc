@@ -392,15 +392,25 @@ final class BrowserPreferences: ObservableObject {
 		static let peekAllowPromoteToSplit = "riarc.pref.links.peekAllowPromoteToSplit"
 		static let dismissPeekOnSpaceSwitch = "riarc.pref.links.dismissPeekOnSpaceSwitch"
 		static let externalLinkDefaultDestination = "riarc.pref.links.externalLinkDefaultDestination"
+		static let littleArcAutoArchiveSchedule = "riarc.pref.links.littleArcAutoArchiveSchedule"
+		static let optionClickOpensLittleArc = "riarc.pref.links.optionClickOpensLittleArc"
 		static let airTrafficControlRules = "riarc.pref.links.airTrafficControlRules"
 
 		static let hapticFeedbackOnReorder = "riarc.pref.advanced.hapticFeedbackOnReorder"
 		static let showFullURLInToolbar = "riarc.pref.advanced.showFullURLInToolbar"
 		static let stripTrackingParametersOnCopy = "riarc.pref.advanced.stripTrackingParametersOnCopy"
+		static let restoreWindowsFromPreviousSession = "riarc.pref.advanced.restoreWindowsFromPreviousSession"
+		static let autoPiPOnLeaveVideoTab = "riarc.pref.advanced.autoPiPOnLeaveVideoTab"
 
+		static let includeFavoritesInNumberShortcuts = "riarc.pref.shortcuts.includeFavoritesInNumberShortcuts"
+		static let ninthShortcutSelectsNinthTab = "riarc.pref.shortcuts.ninthShortcutSelectsNinthTab"
 		static let customShortcuts = "riarc.pref.shortcuts.customBindings"
 		static let shortcutConflictPriorities = "riarc.pref.shortcuts.conflictPriorities"
 		static let selectedLibraryTab = "riarc.pref.library.selectedTab"
+
+		static let profileSearchEnginePresets = "riarc.pref.profiles.searchEnginePresets"
+		static let profileAutoArchiveSchedules = "riarc.pref.profiles.autoArchiveSchedules"
+		static let profileDownloadDirectories = "riarc.pref.profiles.downloadDirectories"
 
 		static let sidebarWidth = "riarc.pref.window.sidebarWidth"
 		static let sidebarPinned = "riarc.pref.window.sidebarPinned"
@@ -455,6 +465,12 @@ final class BrowserPreferences: ObservableObject {
 	@Published var externalLinkDefaultDestination: ExternalLinkDefaultDestination {
 		didSet { persistString(externalLinkDefaultDestination.rawValue, forKey: Key.externalLinkDefaultDestination) }
 	}
+	@Published var littleArcAutoArchiveSchedule: AutoArchiveSchedule {
+		didSet { persistString(littleArcAutoArchiveSchedule.rawValue, forKey: Key.littleArcAutoArchiveSchedule) }
+	}
+	@Published var optionClickOpensLittleArc: Bool {
+		didSet { persistBool(optionClickOpensLittleArc, forKey: Key.optionClickOpensLittleArc) }
+	}
 	@Published var airTrafficControlRules: [AirTrafficControlRule] {
 		didSet { persistAirTrafficControlRules() }
 	}
@@ -469,10 +485,27 @@ final class BrowserPreferences: ObservableObject {
 	@Published var stripTrackingParametersOnCopy: Bool {
 		didSet { persistBool(stripTrackingParametersOnCopy, forKey: Key.stripTrackingParametersOnCopy) }
 	}
+	@Published var restoreWindowsFromPreviousSession: Bool {
+		didSet { persistBool(restoreWindowsFromPreviousSession, forKey: Key.restoreWindowsFromPreviousSession) }
+	}
+	@Published var autoPiPOnLeaveVideoTab: Bool {
+		didSet { persistBool(autoPiPOnLeaveVideoTab, forKey: Key.autoPiPOnLeaveVideoTab) }
+	}
 
 	// MARK: Shortcuts
+	@Published var includeFavoritesInNumberShortcuts: Bool {
+		didSet { persistBool(includeFavoritesInNumberShortcuts, forKey: Key.includeFavoritesInNumberShortcuts) }
+	}
+	@Published var ninthShortcutSelectsNinthTab: Bool {
+		didSet { persistBool(ninthShortcutSelectsNinthTab, forKey: Key.ninthShortcutSelectsNinthTab) }
+	}
 	@Published private(set) var customShortcuts: [String: ShortcutBinding]
 	@Published private(set) var shortcutConflictPriorities: [String: ShortcutConflictPriority]
+
+	// MARK: Per-Profile Overrides (falls back to General defaults when unset)
+	@Published private(set) var profileSearchEnginePresets: [String: String]
+	@Published private(set) var profileAutoArchiveSchedules: [String: String]
+	@Published private(set) var profileDownloadDirectories: [String: String]
 
 	// MARK: Library
 	@Published var selectedLibraryTabRawValue: String {
@@ -691,18 +724,80 @@ final class BrowserPreferences: ObservableObject {
 			command: .reopenClosedTab
 		),
 		ShortcutCommandDescriptor(
+			id: "copyURLAsQuote",
+			title: "Copy URL as Quote",
+			actionDescription: "Copies the current tab's URL formatted as a quote.",
+			defaultBinding: ShortcutBinding(keyEquivalent: "c", modifiers: [.command, .control, .shift]),
+			command: .copyURLAsQuote
+		),
+		ShortcutCommandDescriptor(
+			id: "duplicateTab",
+			title: "Duplicate Tab",
+			actionDescription: "Creates a duplicate of the currently active tab.",
+			defaultBinding: .unassigned,
+			command: .duplicateTab
+		),
+		ShortcutCommandDescriptor(
+			id: "openPeekOrLittleArc",
+			title: "Open Little Arc or Peek in…",
+			actionDescription: "Promotes the active Peek or Little Arc window into a tab.",
+			defaultBinding: ShortcutBinding(keyEquivalent: "o", modifiers: .command),
+			command: .openPeekOrLittleArc
+		),
+		ShortcutCommandDescriptor(
+			id: "renameCurrentItem",
+			title: "Rename Current Item",
+			actionDescription: "Starts renaming the currently active tab or folder.",
+			defaultBinding: .unassigned,
+			command: .renameCurrentItem
+		),
+		ShortcutCommandDescriptor(
+			id: "resetPinnedTab",
+			title: "Reset Pinned Tab",
+			actionDescription: "Navigates the active Pinned tab back to its pinned URL.",
+			defaultBinding: .unassigned,
+			command: .resetPinnedTab
+		),
+		ShortcutCommandDescriptor(
+			id: "savePage",
+			title: "Save Page As",
+			actionDescription: "Saves the current page to disk.",
+			defaultBinding: ShortcutBinding(keyEquivalent: "s", modifiers: [.command, .shift]),
+			command: .savePage
+		),
+		ShortcutCommandDescriptor(
 			id: "selectNextTab",
 			title: "Select Next Tab",
-			actionDescription: "Cycles forward through recently visited tabs.",
-			defaultBinding: ShortcutBinding(keyEquivalent: "\t", modifiers: .control),
+			actionDescription: "Switches to the next tab in the sidebar.",
+			defaultBinding: ShortcutBinding(
+				keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+				modifiers: [.command, .option]
+			),
 			command: .selectNextTab
 		),
 		ShortcutCommandDescriptor(
 			id: "selectPreviousTab",
 			title: "Select Previous Tab",
+			actionDescription: "Switches to the previous tab in the sidebar.",
+			defaultBinding: ShortcutBinding(
+				keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!),
+				modifiers: [.command, .option]
+			),
+			command: .selectPreviousTab
+		),
+		ShortcutCommandDescriptor(
+			id: "tabSwitcherForward",
+			title: "Tab Switcher (Forward)",
+			actionDescription: "Cycles forward through recently visited tabs.",
+			defaultBinding: ShortcutBinding(keyEquivalent: "\t", modifiers: .control),
+			command: .tabSwitcherForward
+		),
+		ShortcutCommandDescriptor(
+			id: "tabSwitcherBackward",
+			title: "Tab Switcher (Backward)",
 			actionDescription: "Cycles backward through recently visited tabs.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "\t", modifiers: [.control, .shift]),
-			command: .selectPreviousTab
+			command: .tabSwitcherBackward
 		),
 		ShortcutCommandDescriptor(
 			id: "sleepTab",
@@ -816,6 +911,13 @@ final class BrowserPreferences: ObservableObject {
 		} else {
 			self.externalLinkDefaultDestination = .activeSpace
 		}
+		if let rawLittleArcArchive = userDefaults.string(forKey: Key.littleArcAutoArchiveSchedule),
+		   let schedule = AutoArchiveSchedule(rawValue: rawLittleArcArchive) {
+			self.littleArcAutoArchiveSchedule = schedule
+		} else {
+			self.littleArcAutoArchiveSchedule = .twelveHours
+		}
+		self.optionClickOpensLittleArc = Self.readBool(userDefaults, key: Key.optionClickOpensLittleArc, defaultValue: false)
 		if let data = userDefaults.data(forKey: Key.airTrafficControlRules),
 		   let decoded = try? JSONDecoder().decode([AirTrafficControlRule].self, from: data) {
 			self.airTrafficControlRules = decoded
@@ -826,7 +928,11 @@ final class BrowserPreferences: ObservableObject {
 		self.hapticFeedbackOnReorder = Self.readBool(userDefaults, key: Key.hapticFeedbackOnReorder, defaultValue: true)
 		self.showFullURLInToolbar = Self.readBool(userDefaults, key: Key.showFullURLInToolbar, defaultValue: false)
 		self.stripTrackingParametersOnCopy = Self.readBool(userDefaults, key: Key.stripTrackingParametersOnCopy, defaultValue: true)
+		self.restoreWindowsFromPreviousSession = Self.readBool(userDefaults, key: Key.restoreWindowsFromPreviousSession, defaultValue: true)
+		self.autoPiPOnLeaveVideoTab = Self.readBool(userDefaults, key: Key.autoPiPOnLeaveVideoTab, defaultValue: true)
 
+		self.includeFavoritesInNumberShortcuts = Self.readBool(userDefaults, key: Key.includeFavoritesInNumberShortcuts, defaultValue: false)
+		self.ninthShortcutSelectsNinthTab = Self.readBool(userDefaults, key: Key.ninthShortcutSelectsNinthTab, defaultValue: false)
 		if let data = userDefaults.data(forKey: Key.customShortcuts),
 		   let decoded = try? JSONDecoder().decode([String: ShortcutBinding].self, from: data) {
 			self.customShortcuts = decoded
@@ -839,6 +945,9 @@ final class BrowserPreferences: ObservableObject {
 		} else {
 			self.shortcutConflictPriorities = [:]
 		}
+		self.profileSearchEnginePresets = (userDefaults.dictionary(forKey: Key.profileSearchEnginePresets) as? [String: String]) ?? [:]
+		self.profileAutoArchiveSchedules = (userDefaults.dictionary(forKey: Key.profileAutoArchiveSchedules) as? [String: String]) ?? [:]
+		self.profileDownloadDirectories = (userDefaults.dictionary(forKey: Key.profileDownloadDirectories) as? [String: String]) ?? [:]
 		self.selectedLibraryTabRawValue = userDefaults.string(forKey: Key.selectedLibraryTab) ?? "downloads"
 
 		if let storedWidth = userDefaults.object(forKey: Key.sidebarWidth) as? NSNumber {
@@ -1375,6 +1484,66 @@ final class BrowserPreferences: ObservableObject {
 		return false
 	}
 
+	// MARK: - Per-Profile Settings
+
+	func searchEnginePreset(forProfileID profileID: UUID) -> SearchEnginePreset {
+		if let raw = profileSearchEnginePresets[profileID.uuidString],
+		   let preset = SearchEnginePreset(rawValue: raw) {
+			return preset
+		}
+		return searchEnginePreset
+	}
+
+	func setSearchEnginePreset(_ preset: SearchEnginePreset, forProfileID profileID: UUID) {
+		profileSearchEnginePresets[profileID.uuidString] = preset.rawValue
+		if !isHydrating && !shouldSkipHeadlessStandardPersistence {
+			defaults.set(profileSearchEnginePresets, forKey: Key.profileSearchEnginePresets)
+		}
+		postDidChange()
+	}
+
+	func autoArchiveSchedule(forProfileID profileID: UUID, fallback: AutoArchiveSchedule) -> AutoArchiveSchedule {
+		if let raw = profileAutoArchiveSchedules[profileID.uuidString],
+		   let schedule = AutoArchiveSchedule(rawValue: raw) {
+			return schedule
+		}
+		return fallback
+	}
+
+	func setAutoArchiveSchedule(_ schedule: AutoArchiveSchedule, forProfileID profileID: UUID) {
+		profileAutoArchiveSchedules[profileID.uuidString] = schedule.rawValue
+		if !isHydrating && !shouldSkipHeadlessStandardPersistence {
+			defaults.set(profileAutoArchiveSchedules, forKey: Key.profileAutoArchiveSchedules)
+		}
+		postDidChange()
+	}
+
+	func downloadDirectoryPath(forProfileID profileID: UUID) -> String {
+		if let path = profileDownloadDirectories[profileID.uuidString] {
+			return path
+		}
+		return downloadDirectoryPath
+	}
+
+	func displayDownloadDirectoryName(forProfileID profileID: UUID) -> String {
+		let trimmed = downloadDirectoryPath(forProfileID: profileID).trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return "Downloads" }
+		return (trimmed as NSString).lastPathComponent
+	}
+
+	func setDownloadDirectoryPath(_ path: String, forProfileID profileID: UUID) {
+		let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+		if trimmed.isEmpty {
+			profileDownloadDirectories.removeValue(forKey: profileID.uuidString)
+		} else {
+			profileDownloadDirectories[profileID.uuidString] = trimmed
+		}
+		if !isHydrating && !shouldSkipHeadlessStandardPersistence {
+			defaults.set(profileDownloadDirectories, forKey: Key.profileDownloadDirectories)
+		}
+		postDidChange()
+	}
+
 	// MARK: - Reset All
 
 	func resetAllPreferences() {
@@ -1391,14 +1560,23 @@ final class BrowserPreferences: ObservableObject {
 		peekAllowPromoteToSplit = true
 		dismissPeekOnSpaceSwitch = true
 		externalLinkDefaultDestination = .activeSpace
+		littleArcAutoArchiveSchedule = .twelveHours
+		optionClickOpensLittleArc = false
 		airTrafficControlRules = []
 
 		hapticFeedbackOnReorder = true
 		showFullURLInToolbar = false
 		stripTrackingParametersOnCopy = true
+		restoreWindowsFromPreviousSession = true
+		autoPiPOnLeaveVideoTab = true
 
+		includeFavoritesInNumberShortcuts = false
+		ninthShortcutSelectsNinthTab = false
 		customShortcuts.removeAll()
 		shortcutConflictPriorities.removeAll()
+		profileSearchEnginePresets.removeAll()
+		profileAutoArchiveSchedules.removeAll()
+		profileDownloadDirectories.removeAll()
 		selectedLibraryTabRawValue = "downloads"
 		isHydrating = false
 
@@ -1415,12 +1593,21 @@ final class BrowserPreferences: ObservableObject {
 				Key.peekAllowPromoteToSplit,
 				Key.dismissPeekOnSpaceSwitch,
 				Key.externalLinkDefaultDestination,
+				Key.littleArcAutoArchiveSchedule,
+				Key.optionClickOpensLittleArc,
 				Key.airTrafficControlRules,
 				Key.hapticFeedbackOnReorder,
 				Key.showFullURLInToolbar,
 				Key.stripTrackingParametersOnCopy,
+				Key.restoreWindowsFromPreviousSession,
+				Key.autoPiPOnLeaveVideoTab,
+				Key.includeFavoritesInNumberShortcuts,
+				Key.ninthShortcutSelectsNinthTab,
 				Key.customShortcuts,
 				Key.shortcutConflictPriorities,
+				Key.profileSearchEnginePresets,
+				Key.profileAutoArchiveSchedules,
+				Key.profileDownloadDirectories,
 				Key.selectedLibraryTab
 			] {
 				defaults.removeObject(forKey: key)

@@ -1402,10 +1402,10 @@ enum WorkspaceArchiveTests {
 		)
 		precondition(sections[0].archives.map(\.id) == [a1.id])
 
-		// Library left icon rail exposes Media, Downloads, Spaces, Archived Tabs (History stays accessible via Cmd+Y).
-		precondition(SidebarLibraryTab.railTabs == [.media, .downloads, .spaces, .archives],
-		             "Library icon rail must expose Media, Downloads, Spaces, and Archived Tabs")
-		precondition(SidebarLibraryTab.railTabs.map(\.title) == ["Media", "Downloads", "Spaces", "Archived Tabs"])
+		// Library left icon rail exposes Media, Downloads, Spaces, Archived Tabs, and History.
+		precondition(SidebarLibraryTab.railTabs == [.media, .downloads, .spaces, .archives, .history],
+		             "Library icon rail must expose Media, Downloads, Spaces, Archived Tabs, and History")
+		precondition(SidebarLibraryTab.railTabs.map(\.title) == ["Media", "Downloads", "Spaces", "Archived Tabs", "History"])
 		precondition(SidebarLibraryTab.allCases.contains(.history), "History tab must remain accessible via Cmd+Y/menu")
 
 		// Archived Tabs clean display URL and inline filter logic (Auto-Closed / Manually Closed + Space chips).

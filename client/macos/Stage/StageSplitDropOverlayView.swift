@@ -56,6 +56,8 @@ struct StageSplitDropResolution: Equatable {
 enum StageSplitDropGeometry {
 	static let edgeInset: CGFloat = 10
 	static let centerGap: CGFloat = 8
+	static let verticalZoneHeightFraction: CGFloat = 0.22
+	static let verticalZoneHorizontalMarginFraction: CGFloat = 0.16
 
 	static func resolve(
 		point: CGPoint,
@@ -69,13 +71,39 @@ enum StageSplitDropGeometry {
 			return nil
 		}
 
-		// Single-pane mode: Left half (slot 0) or Right half (slot 1)
+		// Single-pane mode: Top/Bottom vertical split edge bands, or Left/Right horizontal halves.
 		if context.activePaneIDs.count == 1 {
 			let anchorID = context.activePaneIDs[0]
 			guard anchorID != context.draggedItemID else { return nil }
 			let xFraction = (point.x - stageBounds.minX) / stageBounds.width
-			let slotIndex = xFraction < 0.5 ? 0 : 1
+			let yFraction = (point.y - stageBounds.minY) / stageBounds.height
 			let inset = min(edgeInset, min(stageBounds.width, stageBounds.height) * 0.08)
+
+			let inMiddleBand = xFraction > verticalZoneHorizontalMarginFraction
+				&& xFraction < (1.0 - verticalZoneHorizontalMarginFraction)
+			if inMiddleBand && (yFraction >= (1.0 - verticalZoneHeightFraction) || yFraction <= verticalZoneHeightFraction) {
+				// AppKit bottom-left: slot 0 is top half, slot 1 is bottom half.
+				let slotIndex = yFraction >= (1.0 - verticalZoneHeightFraction) ? 0 : 1
+				let usableHeight = max(1, stageBounds.height - inset * 2 - centerGap)
+				let halfHeight = usableHeight / 2
+				let y = slotIndex == 0
+					? stageBounds.minY + inset + halfHeight + centerGap
+					: stageBounds.minY + inset
+				let rect = CGRect(
+					x: (stageBounds.minX + inset).rounded(),
+					y: y.rounded(),
+					width: max(1, stageBounds.width - inset * 2).rounded(),
+					height: halfHeight.rounded()
+				)
+				return StageSplitDropResolution(
+					target: .createSplit(anchorItemID: anchorID, slotIndex: slotIndex),
+					highlightRect: rect,
+					orientation: .vertical,
+					isReorder: false
+				)
+			}
+
+			let slotIndex = xFraction < 0.5 ? 0 : 1
 			let usableWidth = max(1, stageBounds.width - inset * 2 - centerGap)
 			let halfWidth = usableWidth / 2
 			let x = slotIndex == 0
@@ -323,6 +351,7 @@ final class StageSplitDropOverlayView: NSView {
 	private var activeContext: StageSplitDropContext?
 	private var activeTheme: SpaceTheme = .default
 	private(set) var currentResolution: StageSplitDropResolution?
+	private(set) var lastCommittedOrientation: SplitOrientation?
 	private var isHighlightVisible = false
 
 	var isActive: Bool { activeContext != nil }
@@ -354,33 +383,15 @@ final class StageSplitDropOverlayView: NSView {
 		scrimLayer.opacity = 0
 		layer?.addSublayer(scrimLayer)
 
-		highlightLayer.cornerRadius = max(8, ContentStageView.cornerRadius - 2)
+		highlightLayer.cornerRadius = 6
 		highlightLayer.cornerCurve = .continuous
-		highlightLayer.borderWidth = 1.0
+		highlightLayer.borderWidth = 2.0
 		highlightLayer.opacity = 0
-		highlightLayer.shadowColor = NSColor.black.cgColor
-		highlightLayer.shadowRadius = 14
-		highlightLayer.shadowOffset = CGSize(width: 0, height: -2)
-		highlightLayer.shadowOpacity = 0.12
 		layer?.addSublayer(highlightLayer)
 
-		badgeContainer.wantsLayer = true
-		if #available(macOS 14.0, *) {
-			badgeContainer.clipsToBounds = false
-		}
-		badgeContainer.layer?.masksToBounds = false
-		badgeContainer.layer?.cornerRadius = 12
-		badgeContainer.layer?.cornerCurve = .continuous
-		badgeContainer.layer?.borderWidth = 0.75
-		badgeContainer.layer?.shadowColor = NSColor.black.cgColor
-		badgeContainer.layer?.shadowRadius = 10
-		badgeContainer.layer?.shadowOffset = CGSize(width: 0, height: -2)
-		badgeContainer.layer?.shadowOpacity = 0.16
-		badgeContainer.alphaValue = 0
+		// Arc Split View placeholder is a clean 2pt outline without a heavy centered icon card.
 		badgeContainer.isHidden = true
-
-		badgeIconView.imageScaling = .scaleProportionallyDown
-		badgeContainer.addSubview(badgeIconView)
+		badgeContainer.alphaValue = 0
 		addSubview(badgeContainer)
 
 		registerForDraggedTypes([Self.pasteboardType])
@@ -477,6 +488,7 @@ final class StageSplitDropOverlayView: NSView {
 		) ?? currentResolution
 		guard let resolution else { return false }
 		currentResolution = resolution
+		lastCommittedOrientation = resolution.orientation
 		let committed = onCommitDrop?(context.draggedItemID, resolution.target) ?? false
 		if committed && hapticFeedbackEnabled {
 			performHapticFeedback()
@@ -535,30 +547,18 @@ final class StageSplitDropOverlayView: NSView {
 	private func showHighlight(for resolution: StageSplitDropResolution, animated: Bool) {
 		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 		let shouldAnimate = animated && !reduceMotion
-		let symbolName: String
-		if resolution.isReorder {
-			symbolName = resolution.orientation == .vertical ? "arrow.up.arrow.down" : "arrow.left.arrow.right"
-		} else {
-			symbolName = resolution.orientation == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1"
-		}
-		if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
-			badgeIconView.image = symbol
-			badgeIconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
-		}
 
-		badgeContainer.isHidden = false
 		if !isHighlightVisible {
 			// Position frame immediately on first entry so the highlight appears in-place rather than flying from origin.
 			CATransaction.begin()
 			CATransaction.setDisableActions(true)
 			highlightLayer.frame = resolution.highlightRect
-			layoutBadge(inside: resolution.highlightRect)
 			CATransaction.commit()
 		}
 
 		isHighlightVisible = true
 		CATransaction.begin()
-		CATransaction.setAnimationDuration(shouldAnimate ? 0.16 : 0.12)
+		CATransaction.setAnimationDuration(shouldAnimate ? 0.14 : 0.10)
 		CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0))
 		if reduceMotion {
 			CATransaction.setDisableActions(true)
@@ -567,18 +567,8 @@ final class StageSplitDropOverlayView: NSView {
 		highlightLayer.frame = resolution.highlightRect
 		highlightLayer.opacity = 1.0
 		CATransaction.commit()
-
-		if shouldAnimate {
-			NSAnimationContext.runAnimationGroup { context in
-				context.duration = 0.16
-				context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-				badgeContainer.animator().frame = badgeFrame(inside: resolution.highlightRect)
-				badgeContainer.animator().alphaValue = 1.0
-			}
-		} else {
-			layoutBadge(inside: resolution.highlightRect)
-			badgeContainer.alphaValue = 1.0
-		}
+		badgeContainer.alphaValue = 0
+		badgeContainer.isHidden = true
 	}
 
 	private func hideHighlight(animated: Bool) {
@@ -658,8 +648,8 @@ final class StageSplitDropOverlayView: NSView {
 		}
 
 		let highlightBorderColor = isDark
-			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.24)
-			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.16)
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.42)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.28)
 		let badgeFillColor = isDark
 			? NSColor(srgbRed: 0.16, green: 0.16, blue: 0.16, alpha: 0.88)
 			: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.92)
@@ -674,7 +664,7 @@ final class StageSplitDropOverlayView: NSView {
 			scrimColor: scrimColor,
 			highlightFillColor: highlightFillColor,
 			highlightBorderColor: highlightBorderColor,
-			highlightBorderWidth: 1.0,
+			highlightBorderWidth: 2.0,
 			badgeFillColor: badgeFillColor,
 			badgeBorderColor: badgeBorderColor,
 			badgeIconTintColor: badgeIconTintColor

@@ -7,7 +7,19 @@ struct SidebarHeaderView: View {
 	static let toolbarRowHeight: CGFloat = 28
 	static let toolbarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let trafficLightClearanceWidth: CGFloat = 70
+	static var resolvedTrafficLightClearanceWidth: CGFloat {
+		if #available(macOS 26.0, *) {
+			return 76
+		}
+		return trafficLightClearanceWidth
+	}
 	static let navControlsSpacing: CGFloat = 8
+	static var resolvedNavControlsSpacing: CGFloat {
+		if #available(macOS 26.0, *) {
+			return 6
+		}
+		return navControlsSpacing
+	}
 	static let toolbarButtonSize: CGFloat = 28
 	static let toolbarButtonCornerRadius: CGFloat = 7
 	static let toolbarButtonVisualOverflow: CGFloat = (toolbarButtonSize - toolbarRowHeight) / 2
@@ -93,11 +105,24 @@ struct SidebarHeaderView: View {
 		return SidebarPopoverAppearance.isDark(for: activeTheme, systemColorScheme: sys)
 	}
 
+	private var isInsecurePage: Bool {
+		guard !isEmptyLocation, let info = model.snapshot.activeSecurityInfo else {
+			return false
+		}
+		return info.state == .insecure || info.hasCertError
+	}
+
+	private var insecureIconColor: Color {
+		isPopoverDark
+			? Color(red: 0xF2 / 255.0, green: 0x5E / 255.0, blue: 0x6B / 255.0)
+			: Color(red: 0xF5 / 255.0, green: 0x37 / 255.0, blue: 0x14 / 255.0)
+	}
+
 	var body: some View {
 		VStack(spacing: Self.toolbarToURLBarSpacing) {
 			HStack(spacing: 0) {
 				Color.clear
-					.frame(width: Self.trafficLightClearanceWidth, height: Self.toolbarRowHeight)
+					.frame(width: Self.resolvedTrafficLightClearanceWidth, height: Self.toolbarRowHeight)
 					.overlay(WindowTitlebarDragArea())
 				control(
 					"sidebar.left",
@@ -110,9 +135,9 @@ struct SidebarHeaderView: View {
 				)
 				.padding(.horizontal, -Self.toolbarButtonVisualOverflow)
 				WindowTitlebarDragArea()
-					.frame(minWidth: 2, maxWidth: .infinity, maxHeight: .infinity)
+					.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
 				if !model.snapshot.isActiveTabInSplitView {
-					HStack(spacing: Self.navControlsSpacing) {
+					HStack(spacing: Self.resolvedNavControlsSpacing) {
 						SidebarNavigationHistoryButton(
 							direction: .back,
 							enabled: model.snapshot.canGoBack,
@@ -183,12 +208,34 @@ struct SidebarHeaderView: View {
 								Image(systemName: "magnifyingglass")
 									.font(.system(size: 12, weight: .regular))
 									.foregroundColor(Color(nsColor: colors.placeholder))
+							} else if isInsecurePage {
+								Image(systemName: "lock.open.fill")
+									.font(.system(size: 11.5, weight: .semibold))
+									.foregroundColor(insecureIconColor)
+									.accessibilityLabel(Text("Not Secure"))
 							}
 							Text(location)
 								.font(.system(size: Self.urlBarFontSize, weight: .regular))
 								.foregroundColor(Color(nsColor: isEmptyLocation ? colors.placeholder : colors.urlBarText))
 								.lineLimit(1)
-								.truncationMode(.tail)
+								.fixedSize(horizontal: true, vertical: false)
+								.frame(maxWidth: .infinity, alignment: .leading)
+								.clipped()
+								.mask(
+									GeometryReader { textProxy in
+										let fadeWidth: CGFloat = isEmptyLocation ? 0 : min(20, textProxy.size.width * 0.25)
+										let fadeStart = max(0, 1.0 - (fadeWidth / max(1, textProxy.size.width)))
+										LinearGradient(
+											stops: [
+												.init(color: .black, location: 0.0),
+												.init(color: .black, location: fadeStart),
+												.init(color: isEmptyLocation ? .black : .clear, location: 1.0)
+											],
+											startPoint: .leading,
+											endPoint: .trailing
+										)
+									}
+								)
 							Spacer(minLength: 0)
 						}
 						.frame(maxWidth: .infinity, maxHeight: .infinity)

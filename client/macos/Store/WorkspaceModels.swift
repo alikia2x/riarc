@@ -287,6 +287,14 @@ enum SplitOrientation: String, Codable, CaseIterable, Equatable, Sendable {
 struct SplitGroupRecord: Identifiable, Codable, Equatable, Sendable {
 	static let maxPaneCount = 4
 	static let minPaneRatio = 0.12
+	static let minPaneWidth: CGFloat = 220
+
+	static func minPaneRatio(forAvailableExtent extent: CGFloat, pairSum: Double = 1.0) -> Double {
+		let fallback = min(minPaneRatio, pairSum * 0.45)
+		guard extent.isFinite, extent > 0 else { return fallback }
+		let pixelFloorRatio = Double(minPaneWidth / extent)
+		return min(max(fallback, pixelFloorRatio), pairSum * 0.45)
+	}
 
 	var id: UUID
 	var profileID: UUID

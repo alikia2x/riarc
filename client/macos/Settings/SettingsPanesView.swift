@@ -693,7 +693,7 @@ private struct ProfilesSettingsPane: View {
 
 				Button {
 					renamingProfileID = nil
-					viewModel.deleteSelectedProfile()
+					viewModel.requestDeleteSelectedProfile()
 				} label: {
 					Image(systemName: "minus")
 						.font(.system(size: 12, weight: .medium))
@@ -701,13 +701,16 @@ private struct ProfilesSettingsPane: View {
 						.contentShape(Rectangle())
 				}
 				.buttonStyle(.plain)
-				.disabled(viewModel.profiles.count <= 1)
+				.disabled(viewModel.selectedProfile.map { !viewModel.canDeleteProfile($0.id) } ?? true)
 				.foregroundColor(
-					viewModel.profiles.count <= 1
-						? SettingsSurfacePalette.secondaryText(isDark: isDark).opacity(0.45)
-						: SettingsSurfacePalette.primaryText(isDark: isDark)
+					(viewModel.selectedProfile.map { viewModel.canDeleteProfile($0.id) } ?? false)
+						? SettingsSurfacePalette.primaryText(isDark: isDark)
+						: SettingsSurfacePalette.secondaryText(isDark: isDark).opacity(0.45)
 				)
-				.help("Delete selected Profile")
+				.help(
+					viewModel.selectedProfile.flatMap { viewModel.deleteProfileDisabledReason($0.id) }
+						?? "Delete selected Profile"
+				)
 
 				Button {
 					if let selected = viewModel.selectedProfile {
@@ -752,6 +755,103 @@ private struct ProfilesSettingsPane: View {
 		let canOpenSettings = viewModel.canOpenInternalURL(for: profile.id)
 		return ScrollView {
 			VStack(alignment: .leading, spacing: 12) {
+				Text("Search, Archive & Downloads")
+					.font(.system(size: 11.5, weight: .semibold))
+					.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+					.padding(.leading, 4)
+					.padding(.top, 2)
+
+				SettingsCard(isDark: isDark) {
+					HStack {
+						Text("Search engine")
+							.font(.system(size: 13))
+							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+						Spacer(minLength: 12)
+						Picker(
+							"",
+							selection: Binding(
+								get: { viewModel.preferences.searchEnginePreset(forProfileID: profile.id) },
+								set: { preset in
+									viewModel.preferences.setSearchEnginePreset(preset, forProfileID: profile.id)
+									if viewModel.isDefaultProfile(profile.id) {
+										viewModel.preferences.searchEnginePreset = preset
+									}
+								}
+							)
+						) {
+							ForEach(SearchEnginePreset.allCases) { preset in
+								Text(preset.displayName).tag(preset)
+							}
+						}
+						.labelsHidden()
+						.pickerStyle(.menu)
+						.fixedSize()
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 9)
+
+					SettingsRowDivider(isDark: isDark)
+
+					HStack {
+						Text("Archive tabs after")
+							.font(.system(size: 13))
+							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+						Spacer(minLength: 12)
+						Picker(
+							"",
+							selection: Binding(
+								get: {
+									viewModel.preferences.autoArchiveSchedule(
+										forProfileID: profile.id,
+										fallback: viewModel.autoArchiveSchedule
+									)
+								},
+								set: { schedule in
+									viewModel.preferences.setAutoArchiveSchedule(schedule, forProfileID: profile.id)
+									if viewModel.isDefaultProfile(profile.id) {
+										viewModel.setAutoArchiveSchedule(schedule)
+									}
+								}
+							)
+						) {
+							ForEach(AutoArchiveSchedule.allCases, id: \.self) { schedule in
+								Text(schedule.displayName).tag(schedule)
+							}
+						}
+						.labelsHidden()
+						.pickerStyle(.menu)
+						.fixedSize()
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 9)
+
+					SettingsRowDivider(isDark: isDark)
+
+					HStack(spacing: 12) {
+						VStack(alignment: .leading, spacing: 2) {
+							Text("Download location")
+								.font(.system(size: 13))
+								.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+							Text(viewModel.preferences.displayDownloadDirectoryName(forProfileID: profile.id))
+								.font(.system(size: 11.5))
+								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+								.lineLimit(1)
+								.truncationMode(.middle)
+						}
+						Spacer(minLength: 8)
+						if !viewModel.preferences.downloadDirectoryPath(forProfileID: profile.id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+							SettingsActionPillButton(title: "Reset", isDark: isDark) {
+								viewModel.resetDownloadDirectory(forProfileID: profile.id)
+							}
+						}
+						SettingsActionPillButton(title: "Choose…", isDark: isDark) {
+							viewModel.chooseDownloadDirectory(forProfileID: profile.id)
+						}
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 10)
+				}
+
 				Text("Your Data and Settings")
 					.font(.system(size: 11.5, weight: .semibold))
 					.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
@@ -849,6 +949,42 @@ private struct LinksSettingsPane: View {
 						}
 						.padding(.horizontal, 14)
 						.padding(.vertical, 11)
+
+						SettingsRowDivider(isDark: isDark)
+
+						HStack {
+							Text("Archive Little Arcs after")
+								.font(.system(size: 13))
+								.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+							Spacer(minLength: 12)
+							Picker(
+								"",
+								selection: Binding(
+									get: { viewModel.preferences.littleArcAutoArchiveSchedule },
+									set: { viewModel.preferences.littleArcAutoArchiveSchedule = $0 }
+								)
+							) {
+								ForEach(AutoArchiveSchedule.allCases, id: \.self) { schedule in
+									Text(schedule.displayName).tag(schedule)
+								}
+							}
+							.labelsHidden()
+							.pickerStyle(.menu)
+							.fixedSize()
+						}
+						.padding(.horizontal, 14)
+						.padding(.vertical, 9)
+
+						SettingsRowDivider(isDark: isDark)
+
+						SettingsToggleRow(
+							title: "Open Little Arc when clicking links with \u{2325} held",
+							isOn: Binding(
+								get: { viewModel.preferences.optionClickOpensLittleArc },
+								set: { viewModel.preferences.optionClickOpensLittleArc = $0 }
+							),
+							isDark: isDark
+						)
 					}
 				}
 
@@ -1498,6 +1634,30 @@ private struct ShortcutsSettingsPane: View {
 
 					Spacer()
 
+					SettingsCard(isDark: isDark) {
+						SettingsToggleRow(
+							title: "Include Favorites in \u{2318}1\u{2013}9",
+							isOn: Binding(
+								get: { viewModel.preferences.includeFavoritesInNumberShortcuts },
+								set: { viewModel.preferences.includeFavoritesInNumberShortcuts = $0 }
+							),
+							isDark: isDark
+						)
+						SettingsRowDivider(isDark: isDark)
+						SettingsToggleRow(
+							title: "\u{2318}9 selects 9th tab (not last)",
+							isOn: Binding(
+								get: { viewModel.preferences.ninthShortcutSelectsNinthTab },
+								set: { viewModel.preferences.ninthShortcutSelectsNinthTab = $0 }
+							),
+							isDark: isDark
+						)
+					}
+
+					SettingsActionPillButton(title: "Extension Shortcuts", isDark: isDark) {
+						viewModel.actionDelegate?.settingsOpenInternalURL("chrome://extensions/shortcuts", inProfileID: nil)
+					}
+
 					HStack(spacing: 8) {
 						SettingsActionPillButton(
 							title: "Reset All Shortcuts",
@@ -1834,6 +1994,32 @@ private struct AdvancedSettingsPane: View {
 						isOn: Binding(
 							get: { viewModel.preferences.stripTrackingParametersOnCopy },
 							set: { viewModel.preferences.stripTrackingParametersOnCopy = $0 }
+						),
+						isDark: isDark
+					)
+
+					SettingsRowDivider(isDark: isDark)
+
+					SettingsIconToggleRow(
+						title: "Restore windows from previous session",
+						symbolName: "arrow.counterclockwise",
+						badgeColor: Color(red: 0.16, green: 0.52, blue: 0.96),
+						isOn: Binding(
+							get: { viewModel.preferences.restoreWindowsFromPreviousSession },
+							set: { viewModel.preferences.restoreWindowsFromPreviousSession = $0 }
+						),
+						isDark: isDark
+					)
+
+					SettingsRowDivider(isDark: isDark)
+
+					SettingsIconToggleRow(
+						title: "Auto PiP when leaving video tab",
+						symbolName: "pip.enter",
+						badgeColor: Color(red: 0.56, green: 0.34, blue: 0.96),
+						isOn: Binding(
+							get: { viewModel.preferences.autoPiPOnLeaveVideoTab },
+							set: { viewModel.preferences.autoPiPOnLeaveVideoTab = $0 }
 						),
 						isDark: isDark
 					)

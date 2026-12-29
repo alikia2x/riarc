@@ -26,10 +26,34 @@ struct CommandBarContent: View {
 				}
 				.frame(width: 18, height: 18)
 				.accessibilityHidden(true)
+				if let engine = model.activeSiteSearch {
+					Button {
+						model.clearSiteSearch()
+					} label: {
+						HStack(spacing: 5) {
+							Text("Search \(engine.name)")
+								.font(.system(size: 13.5, weight: .semibold))
+								.foregroundColor(Color(nsColor: model.selectionTextColor))
+								.lineLimit(1)
+							Image(systemName: "xmark")
+								.font(.system(size: 9.5, weight: .bold))
+								.foregroundColor(Color(nsColor: model.selectionTextColor).opacity(0.78))
+						}
+						.padding(.horizontal, 9)
+						.padding(.vertical, 4)
+						.background(
+							RoundedRectangle(cornerRadius: 7, style: .continuous)
+								.fill(Color(nsColor: model.selectionFillColor))
+						)
+					}
+					.buttonStyle(.plain)
+					.fixedSize()
+					.accessibilityLabel("Exit \(engine.name) site search")
+				}
 				CommandBarInputField(
 					text: $model.text,
 					inlineCompletionSuffix: model.inlineCompletionSuffix,
-					placeholder: "Search or Enter URL...",
+					placeholder: model.effectivePlaceholder,
 					font: .systemFont(ofSize: 18, weight: .medium),
 					textColor: colors.commandText,
 					selectionFillColor: model.selectionFillColor,
@@ -40,12 +64,46 @@ struct CommandBarContent: View {
 					onTextChangedWithDeletion: { value, isDeleting in model.textChanged(value, isDeleting: isDeleting) },
 					onCommitInlineCompletion: { model.commitInlineCompletionIfPresent() },
 					onClearInlineCompletion: { model.clearInlineCompletion() },
+					onActivateSiteSearch: { model.activateSiteSearchIfAvailable() },
+					onClearSiteSearch: { model.clearSiteSearch() },
+					isSiteSearchActive: model.activeSiteSearch != nil,
 					onMoveSelection: { delta in model.moveSelection(by: delta) },
 					onSubmit: { model.submit() },
+					onSubmitWithDisposition: { disposition in model.submit(disposition: disposition) },
 					onCancel: { model.onDismiss?() },
 					onFieldReady: { field in model.onFieldReady?(field) }
 				)
 				.frame(minHeight: 24, maxHeight: 26)
+				if let candidate = model.candidateSiteSearchEngine {
+					Button {
+						_ = model.activateSiteSearchIfAvailable()
+					} label: {
+						HStack(spacing: 5) {
+							Text("Tab")
+								.font(.system(size: 10.5, weight: .semibold, design: .rounded))
+								.foregroundColor(Color(nsColor: colors.secondaryText))
+								.padding(.horizontal, 5)
+								.padding(.vertical, 2)
+								.background(
+									RoundedRectangle(cornerRadius: 4, style: .continuous)
+										.fill(colors.isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.07))
+								)
+							Text("Search \(candidate.name)")
+								.font(.system(size: 12, weight: .medium))
+								.foregroundColor(Color(nsColor: colors.secondaryText))
+								.lineLimit(1)
+						}
+						.padding(.horizontal, 7)
+						.padding(.vertical, 3)
+						.background(
+							RoundedRectangle(cornerRadius: 7, style: .continuous)
+								.fill(colors.isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035))
+						)
+					}
+					.buttonStyle(.plain)
+					.fixedSize()
+					.accessibilityLabel("Press Tab to search \(candidate.name)")
+				}
 			}
 			.padding(.horizontal, 24)
 			.frame(height: 64)
@@ -80,8 +138,8 @@ struct CommandBarContent: View {
 				.padding(.bottom, 8)
 			}
 		}
-		.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: colors.commandGlassTint)))
-		.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: colors.commandBorder), lineWidth: 1))
+		.background(RoundedRectangle(cornerRadius: CommandBarView.panelRadius, style: .continuous).fill(Color(nsColor: colors.commandGlassTint)))
+		.overlay(RoundedRectangle(cornerRadius: CommandBarView.panelRadius, style: .continuous).strokeBorder(Color(nsColor: colors.commandBorder), lineWidth: 1))
 		.padding(48)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.transaction { $0.animation = nil }

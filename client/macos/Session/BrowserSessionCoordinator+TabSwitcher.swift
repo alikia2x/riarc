@@ -20,6 +20,7 @@ extension BrowserSessionCoordinator {
 			guard let self, !self.isStopped else { return }
 			self.removeTabSwitcherFlagsMonitor()
 			if self.state.activeItem?.id != targetID {
+				self.captureActiveTabThumbnailIfNeeded(forceRefresh: false)
 				self.activateItem(targetID)
 			} else if let attached = self.state.activeAttachedHandle {
 				_ = self.api.pointee.tab_focus?(attached)
@@ -78,6 +79,20 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 			switch event.keyCode {
+			case 13: // Ctrl+W: close highlighted tab live inside Tab Switcher
+				if tabSwitcherController.items.indices.contains(tabSwitcherController.selectedIndex) {
+					let targetID = tabSwitcherController.items[tabSwitcherController.selectedIndex].id
+					closeItem(targetID)
+					if tabSwitcherController.isActive {
+						let updated = buildTabSwitcherItems()
+						if updated.count < 2 {
+							cancelTabSwitcher()
+						} else {
+							syncTabSwitcherHUD()
+						}
+					}
+				}
+				return true
 			case 48: // Tab
 				_ = tabSwitcherController.handleTabPress(backward: flags.contains(.shift), makeItems: { [] })
 				return true
@@ -105,11 +120,11 @@ extension BrowserSessionCoordinator {
 		}
 
 		let resolved = preferences.resolvedCommand(for: event)
-		guard resolved == .selectNextTab || resolved == .selectPreviousTab else {
+		guard resolved == .tabSwitcherForward || resolved == .tabSwitcherBackward else {
 			return false
 		}
 
-		let backward = (resolved == .selectPreviousTab)
+		let backward = (resolved == .tabSwitcherBackward)
 		return beginTabSwitcher(backward: backward)
 	}
 

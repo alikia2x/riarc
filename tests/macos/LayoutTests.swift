@@ -319,7 +319,11 @@ struct LayoutTests {
 			QuitConfirmationTests.runAll,
 			SpaceIconAndSwitcherTests.runAll,
 			SidebarPerformanceAndFolderTests.runAll,
-			SpaceInlineRenameTests.runAll
+			SpaceInlineRenameTests.runAll,
+			ArcChromeSidebarParityTests.runAll,
+			StagePeekLittleArcParityTests.runAll,
+			LibraryMiniPlayerParityTests.runAll,
+			CommandBarMenusSettingsParityTests.runAll
 		]
 		for runSuite in suites {
 			resetSharedSingletons()
@@ -826,8 +830,8 @@ struct LayoutTests {
 		commandBar.show(newTab: true, value: "")
 		precondition(!commandBar.isHidden)
 		commandBar.layout()
-		precondition(CommandBarView.compactWidth == 760, "command bar target width must match Arc (~760pt)")
-		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use 760pt Arc width in wide windows")
+		precondition(CommandBarView.compactWidth == 660, "command bar target width must match Arc (~660pt)")
+		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use 660pt Arc width in wide windows")
 
 		// Narrow windows must clamp Command Bar width with comfortable 32pt horizontal margins.
 		commandBar.frame = NSRect(x: 0, y: 0, width: 680, height: 700)
@@ -1337,22 +1341,24 @@ struct LayoutTests {
 			height: container.bounds.height
 		)
 		let expectedFloatingSidebarFrame = NSRect(
-			x: ArcLayoutContainerView.stageInset,
-			y: ArcLayoutContainerView.stageInset,
+			x: ArcLayoutContainerView.floatingSidebarInset,
+			y: ArcLayoutContainerView.floatingSidebarInset,
 			width: container.presentation.width,
-			height: container.bounds.height - 2 * ArcLayoutContainerView.stageInset
+			height: container.bounds.height - 2 * ArcLayoutContainerView.floatingSidebarInset
 		)
 		precondition(container.sidebar.frame == expectedDockedSidebarFrame,
 		             "docked sidebar frame must span [0, presentation.width] across full window height so internal spacing matches floating mode")
 
+		let expectedHostWidth = SidebarContainerView.trafficLightHostWidth
+		let expectedButtonSpacing = TrafficLightHostView.buttonSpacing
 		let expectedHostFrame = NSRect(
 			x: 14,
 			y: container.sidebar.bounds.height - 34.5,
-			width: 60,
+			width: expectedHostWidth,
 			height: 28
 		)
 		precondition(host.frame == expectedHostFrame,
-		             "TrafficLightHostView must sit at x=14, maxY=sidebarHeight-6.5, size=60x28")
+		             "TrafficLightHostView must sit at x=14, maxY=sidebarHeight-6.5, size=\(expectedHostWidth)x28")
 		precondition(host.frame.maxY == container.sidebar.bounds.maxY - SidebarHeaderView.topPadding,
 		             "traffic lights and SwiftUI toolbar must share the exact 6.5pt top inset")
 
@@ -1366,8 +1372,8 @@ struct LayoutTests {
 			             "titlebar-owned controls must remain separate and hidden in windowed mode")
 			// Titlebar layout must have no ownership of sidebar button geometry.
 			original.setFrameOrigin(NSPoint(x: 200, y: -20))
-			precondition(button.frame.minX == CGFloat(index) * 20,
-			             "standard buttons must retain their exact 20pt horizontal spacing")
+			precondition(button.frame.minX == CGFloat(index) * expectedButtonSpacing,
+			             "standard buttons must retain their exact \(expectedButtonSpacing)pt horizontal spacing")
 			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
 			             "traffic lights must share the header controls' 24pt row vertical centerline")
 			precondition(button.frame.size == original.frame.size,
@@ -1376,10 +1382,11 @@ struct LayoutTests {
 		precondition(buttons[0].target === window && buttons[0].action == #selector(NSWindow.performClose(_:)))
 		precondition(buttons[1].target === window && buttons[1].action == #selector(NSWindow.performMiniaturize(_:)))
 
-		let sidebarToggleButtonMinX = SidebarHeaderView.toolbarHorizontalPadding + SidebarHeaderView.trafficLightClearanceWidth
+		let sidebarToggleButtonMinX = SidebarHeaderView.toolbarHorizontalPadding + SidebarHeaderView.resolvedTrafficLightClearanceWidth
 		let greenButtonMaxXInSidebar = host.frame.minX + buttons[2].frame.maxX
-		precondition(sidebarToggleButtonMinX == 78 && sidebarToggleButtonMinX >= greenButtonMaxXInSidebar + 10,
-		             "sidebar toggle control must start at x=78 and clear the green button by at least 10pt")
+		let expectedToggleMinX = SidebarHeaderView.toolbarHorizontalPadding + SidebarHeaderView.resolvedTrafficLightClearanceWidth
+		precondition(sidebarToggleButtonMinX == expectedToggleMinX && sidebarToggleButtonMinX >= greenButtonMaxXInSidebar + 10,
+		             "sidebar toggle control must clear the green button by at least 10pt")
 
 		host.setGroupHovered(true)
 		precondition(host.isGroupHovered && buttons.allSatisfy { host._mouseInGroup($0) },
@@ -1431,18 +1438,18 @@ struct LayoutTests {
 		precondition(floatingTranslationX == 0,
 		             "revealed floating sidebar must sit at translation x=0")
 		precondition(container.sidebar.frame == expectedFloatingSidebarFrame,
-		             "floating sidebar must retain the exact 8pt top/left/bottom card insets and full presentation width")
+		             "floating sidebar must retain the exact 5pt top/left/bottom card insets and full presentation width")
 		let expectedFloatingHostFrame = NSRect(
 			x: 14,
 			y: container.sidebar.bounds.height - 34.5,
-			width: 60,
+			width: expectedHostWidth,
 			height: 28
 		)
 		precondition(host.frame == expectedFloatingHostFrame,
-		             "floating sidebar traffic lights must match exact coordinates (x=14, maxY=sidebarHeight-6.5, 60x28)")
+		             "floating sidebar traffic lights must match exact coordinates (x=14, maxY=sidebarHeight-6.5, \(expectedHostWidth)x28)")
 		for (index, button) in buttons.enumerated() {
-			precondition(button.superview === host && !button.isHidden && button.frame.minX == CGFloat(index) * 20,
-			             "floating sidebar must preserve button ownership, visibility, and 20pt spacing")
+			precondition(button.superview === host && !button.isHidden && button.frame.minX == CGFloat(index) * expectedButtonSpacing,
+			             "floating sidebar must preserve button ownership, visibility, and \(expectedButtonSpacing)pt spacing")
 			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
 			             "floating sidebar traffic lights must stay centered in the 28pt toolbar row")
 		}
@@ -1465,9 +1472,9 @@ struct LayoutTests {
 			container.layoutSubtreeIfNeeded()
 			host.layoutSubtreeIfNeeded()
 			window.layoutIfNeeded()
-			let expectedMinX: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.stageInset
-			let expectedMinY: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.stageInset
-			let expectedTopInset: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.stageInset
+			let expectedMinX: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.floatingSidebarInset
+			let expectedMinY: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.floatingSidebarInset
+			let expectedTopInset: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.floatingSidebarInset
 			precondition(container.sidebar.frame.minX == expectedMinX &&
 			             container.sidebar.frame.minY == expectedMinY &&
 			             container.sidebar.frame.maxY == container.bounds.maxY - expectedTopInset,
@@ -1480,11 +1487,11 @@ struct LayoutTests {
 			precondition(SidebarSpaceSwitcherView.height == 40 &&
 			             SidebarSpaceSwitcherView.bottomPadding == ArcLayoutContainerView.stageInset,
 			             "bottom bar must own symmetric 8pt internal bottom padding identically across docked and floating modes")
-			precondition(host.frame == NSRect(x: 14, y: container.sidebar.bounds.height - 34.5, width: 60, height: 28),
+			precondition(host.frame == NSRect(x: 14, y: container.sidebar.bounds.height - 34.5, width: expectedHostWidth, height: 28),
 			             "resizing and toggling must preserve exact traffic light host coordinates")
 			for (index, button) in buttons.enumerated() {
-				precondition(button.superview === host && button.frame.minX == CGFloat(index) * 20,
-				             "sidebar toggles and resizing must preserve button ownership and 20pt spacing")
+				precondition(button.superview === host && button.frame.minX == CGFloat(index) * expectedButtonSpacing,
+				             "sidebar toggles and resizing must preserve button ownership and \(expectedButtonSpacing)pt spacing")
 				precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
 				             "resizing the window must retain traffic light centerline alignment")
 			}
@@ -1547,22 +1554,25 @@ struct LayoutTests {
 			             "muted resting veil must never intercept pointer hit-testing for native traffic light buttons")
 		}
 
-		// Colored Space theme must adapt resting core tint to blend with the Space surface.
+		// Colored Space theme must adapt resting monochrome core luminance to blend with the Space surface.
 		let darkNeutralCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
 		container.applyTheme(darkPurple, animated: false)
 		let darkPurpleCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
-		precondition(darkPurpleCore.blueComponent > darkPurpleCore.greenComponent + 0.02 &&
+		precondition(abs(darkPurpleCore.redComponent - darkPurpleCore.greenComponent) < 0.001 &&
+		             abs(darkPurpleCore.greenComponent - darkPurpleCore.blueComponent) < 0.001 &&
 		             darkPurpleCore != darkNeutralCore,
-		             "colored Space theme must subtly tint the resting traffic light core to blend with the sidebar")
+		             "colored Space theme must render pure monochrome resting traffic light core adapted to Space luminance")
 
-		// Light Space theme must switch to light resting style with softer native rim alpha.
+		// Light Space theme must switch to light resting style with zero native rim alpha.
 		window.appearance = lightAppearance
 		container.applyTheme(lightNeutral, animated: false)
-		precondition(!host.restingStyle.usesLightInk && host.restingStyle.nativeButtonAlpha < 0.35,
-		             "light Space theme must use light-surface resting style and softer rim alpha")
+		precondition(!host.restingStyle.usesLightInk && host.restingStyle.nativeButtonAlpha == 0.0,
+		             "light Space theme must use light-surface resting style with zero native halo alpha")
 		let lightCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
-		precondition(lightCore.redComponent > 0.78 && lightCore.greenComponent > 0.78 && lightCore.blueComponent > 0.78,
-		             "light Space resting core must render as soft light neutral gray")
+		precondition(abs(lightCore.redComponent - lightCore.greenComponent) < 0.001 &&
+		             abs(lightCore.greenComponent - lightCore.blueComponent) < 0.001 &&
+		             lightCore.redComponent >= 0.54 && lightCore.redComponent <= 0.76,
+		             "light Space resting core must render as soft monochrome neutral gray (0.54...0.76)")
 		precondition(host.isMutedAtRest && abs(host.restingVeilAlpha - 1.0) <= 0.001,
 		             "light Space traffic lights must remain muted at rest")
 
@@ -1922,8 +1932,8 @@ struct LayoutTests {
 		precondition(BrowserCommand(event: makeEvent("[", .command, 33)) == .back())
 		precondition(BrowserCommand(event: makeEvent("]", .command, 30)) == .forward())
 		precondition(BrowserCommand(event: makeEvent("s", .command, 1)) == .toggleSidebar)
-		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .selectNextTab)
-		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .selectPreviousTab)
+		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .tabSwitcherForward)
+		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .tabSwitcherBackward)
 		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 123)) == .selectPreviousSpace)
 		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 124)) == .selectNextSpace)
 		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 126)) == .selectPreviousTab)

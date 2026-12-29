@@ -477,7 +477,7 @@ final class StageOverlayHostView: NSView {
 }
 
 final class ContentStageView: NSView {
-	static let cornerRadius: CGFloat = 10
+	static let cornerRadius: CGFloat = 6
 
 	let webHostView: StageWebHostView
 	let splitContainerView = NSView()
@@ -1161,6 +1161,9 @@ final class ContentStageView: NSView {
 				guard let self else { return }
 				self.onCommitSplitRatios?(self.splitRatios)
 			}
+			divider.onDoubleClick = { [weak self] in
+				self?.equalizeSplitRatios()
+			}
 		}
 
 		if splitContainerView.superview !== self {
@@ -1194,6 +1197,13 @@ final class ContentStageView: NSView {
 		}
 	}
 
+	func equalizeSplitRatios() {
+		guard paneViews.count >= 2 else { return }
+		splitRatios = SplitGroupRecord.equalRatios(count: paneViews.count)
+		layoutSplitPanes()
+		onCommitSplitRatios?(splitRatios)
+	}
+
 	func applyDividerDragDelta(leftIndex: Int, deltaX: CGFloat) {
 		applyDividerDragDelta(paneIndex: leftIndex, delta: deltaX)
 	}
@@ -1208,7 +1218,9 @@ final class ContentStageView: NSView {
 		let availableAxis = max(1, totalAxis - totalDividerThickness)
 		let deltaRatio = Double(delta / availableAxis)
 		let pairSum = splitRatios[paneIndex] + splitRatios[paneIndex + 1]
-		let minRatio = min(SplitGroupRecord.minPaneRatio, pairSum * 0.45)
+		let minRatio = (splitOrientation == .horizontal)
+			? SplitGroupRecord.minPaneRatio(forAvailableExtent: availableAxis, pairSum: pairSum)
+			: min(SplitGroupRecord.minPaneRatio, pairSum * 0.45)
 		let newFirst = min(pairSum - minRatio, max(minRatio, splitRatios[paneIndex] + deltaRatio))
 		let newSecond = pairSum - newFirst
 		splitRatios[paneIndex] = newFirst
@@ -1258,6 +1270,9 @@ final class ContentStageView: NSView {
 				peekContainerView.syncVisibilityAndLayout()
 			}
 		} else if peekContainerView.superview === self {
+			if peekContainerView.isExpanding {
+				return
+			}
 			peekContainerView.dismissAnimated { [weak self] in
 				guard let self, !self.peekContainerView.model.isPresented else { return }
 				if self.peekContainerView.superview === self {

@@ -933,7 +933,7 @@ extension BrowserSessionCoordinator {
 			stripTrackingParameters: preferences.stripTrackingParametersOnCopy
 		)
 		clipboard.writeString(markdown)
-		layout.showToast("Copied Markdown Link")
+		layout.showToast("Copied URL as Markdown")
 	}
 
 	func copyFolderLinks(_ folderID: UUID) {
@@ -952,6 +952,46 @@ extension BrowserSessionCoordinator {
 		guard !links.isEmpty else { return }
 		clipboard.writeString(links.joined(separator: "\n"))
 		layout.showToast(links.count == 1 ? "Copied Link" : "Copied \(links.count) Links")
+	}
+
+	func copyFolderLinksAsMarkdown(_ folderID: UUID) {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+		let subtreeIDs = state.descendantIDs(of: folderID)
+		var links: [String] = []
+		for id in subtreeIDs where id != folderID {
+			guard let item = state.item(for: id),
+			      item.kind == .tab,
+			      let rawURL = item.effectiveURL else { continue }
+			let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { continue }
+			links.append(
+				MainMenuController.formatMarkdownLink(
+					title: item.displayTitle,
+					url: trimmed,
+					stripTrackingParameters: preferences.stripTrackingParametersOnCopy
+				)
+			)
+		}
+		guard !links.isEmpty else { return }
+		clipboard.writeString(links.joined(separator: "\n"))
+		layout.showToast(links.count == 1 ? "Copied URL as Markdown" : "Copied \(links.count) Links as Markdown")
+	}
+
+	func setAllFoldersCollapsed(_ collapsed: Bool) {
+		guard let spaceID = state.activeSpace?.id else { return }
+		let folders = state.snapshot.items.filter {
+			$0.spaceID == spaceID && $0.kind == .folder && $0.isCollapsed != collapsed
+		}
+		guard !folders.isEmpty else { return }
+		do {
+			for folder in folders {
+				try store.setFolderCollapsed(itemID: folder.id, isCollapsed: collapsed)
+				state.updateItemInMemory(folder.id) { $0.isCollapsed = collapsed }
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: collapsed ? "collapse all folders" : "expand all folders")
+		}
 	}
 
 	func updateItemIcon(_ itemID: UUID, iconName: String?) {
@@ -1547,6 +1587,68 @@ extension BrowserSessionCoordinator {
 			archivedAt: now(),
 			recordUndo: true,
 			actionName: "Archive Tabs Below"
+		)
+	}
+
+	@discardableResult
+	func archiveTabsAbove(_ itemID: UUID) -> [ArchiveRecord] {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .today,
+		      let spaceID = item.spaceID,
+		      let space = state.space(for: spaceID) else {
+			return []
+		}
+		let orderedTodayTabs = state.displayedTabItems(for: space).filter {
+			$0.section == .today && $0.kind == .tab
+		}
+		guard let clickedIndex = orderedTodayTabs.firstIndex(where: { $0.id == itemID }) else {
+			return []
+		}
+		let anchorIndex: Int
+		if let groupID = item.splitGroupID {
+			anchorIndex = orderedTodayTabs.firstIndex(where: { $0.splitGroupID == groupID }) ?? clickedIndex
+		} else {
+			anchorIndex = clickedIndex
+		}
+		guard anchorIndex > 0 else { return [] }
+		let aboveIDs = Array(orderedTodayTabs[..<anchorIndex]).map(\.id)
+		return archiveTodayBatch(
+			in: spaceID,
+			itemIDs: aboveIDs,
+			reason: .closed,
+			archivedAt: now(),
+			recordUndo: true,
+			actionName: "Archive Tabs Above"
+		)
+	}
+
+	@discardableResult
+	func archiveOtherTabs(_ itemID: UUID) -> [ArchiveRecord] {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .today,
+		      let spaceID = item.spaceID,
+		      let space = state.space(for: spaceID) else {
+			return []
+		}
+		let keepGroupID = item.splitGroupID
+		let otherIDs = state.displayedTabItems(for: space)
+			.filter {
+				$0.section == .today
+					&& $0.kind == .tab
+					&& $0.id != itemID
+					&& (keepGroupID == nil || $0.splitGroupID != keepGroupID)
+			}
+			.map(\.id)
+		guard !otherIDs.isEmpty else { return [] }
+		return archiveTodayBatch(
+			in: spaceID,
+			itemIDs: otherIDs,
+			reason: .closed,
+			archivedAt: now(),
+			recordUndo: true,
+			actionName: "Archive Other Tabs"
 		)
 	}
 

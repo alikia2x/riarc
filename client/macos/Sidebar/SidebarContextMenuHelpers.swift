@@ -178,7 +178,13 @@ struct SidebarFavoriteContextMenuContent: View {
 	}
 
 	var body: some View {
+		if item.isAwayFromAnchor {
+			Button("Back to Pinned URL") { model.resetToAnchor(item.id) }
+			Divider()
+		}
 		Button("Copy Link") { model.copyItemLink(item.id) }
+			.disabled(SidebarHeaderView.isBlankOrEmptyURL(item.urlString))
+		Button("Copy URL as Markdown") { model.copyItemLinkAsMarkdown(item.id) }
 			.disabled(SidebarHeaderView.isBlankOrEmptyURL(item.urlString))
 		SidebarShareMenu(urlString: item.urlString)
 		Divider()
@@ -731,9 +737,14 @@ struct SidebarSplitPaneSubmenuContent: View {
 		Button("Separate from Split View") {
 			model.removeFromSplit(pane.id)
 		}
+		if isPinned && pane.isAwayFromAnchor {
+			Button("Back to Pinned URL") { model.resetToAnchor(pane.id) }
+		}
 		Divider()
 
 		Button("Copy Link") { model.copyItemLink(pane.id) }
+			.disabled(SidebarHeaderView.isBlankOrEmptyURL(paneURLString))
+		Button("Copy URL as Markdown") { model.copyItemLinkAsMarkdown(pane.id) }
 			.disabled(SidebarHeaderView.isBlankOrEmptyURL(paneURLString))
 		SidebarShareMenu(urlString: paneURLString)
 		Divider()
@@ -877,6 +888,10 @@ struct SidebarSplitGroupContextMenuContent: View {
 			Button("Remove Pin") { model.removePinnedItem(clickedNode.id) }
 		} else {
 			Button("Archive Tab") { model.closeItem(id: clickedNode.id) }
+			Button("Archive Other Tabs") { model.archiveOtherTabs(clickedNode.id) }
+				.disabled(!model.hasOtherTodayTabs(clickedNode.id))
+			Button("Archive Tabs Above") { model.archiveTabsAbove(groupNodes.first?.id ?? clickedNode.id) }
+				.disabled(!model.hasTodayTabsAbove(groupNodes.first?.id ?? clickedNode.id))
 			Button("Archive Tabs Below") { model.archiveTabsBelow(trailingGroupNodeID) }
 				.disabled(!model.hasTodayTabsBelow(trailingGroupNodeID))
 		}
@@ -921,7 +936,14 @@ struct SidebarTabContextMenuContent: View {
 			Divider()
 		}
 
+		if isPinned && node.isAwayFromAnchor {
+			Button("Back to Pinned URL") { model.resetToAnchor(node.id) }
+			Divider()
+		}
+
 		Button("Copy Link") { model.copyItemLink(node.id) }
+			.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
+		Button("Copy URL as Markdown") { model.copyItemLinkAsMarkdown(node.id) }
 			.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
 		SidebarShareMenu(urlString: itemURLString)
 		Divider()
@@ -948,8 +970,10 @@ struct SidebarTabContextMenuContent: View {
 		Divider()
 
 		if splitGroupID == nil {
-			Button("Add Split View") { model.openInSplitView(node.id) }
-				.disabled(!model.canOpenInSplitView(node.id))
+			Button(model.snapshot.activeItemID == node.id ? "Add Split View" : "Open in Split View") {
+				model.openInSplitView(node.id)
+			}
+			.disabled(!model.canOpenInSplitView(node.id))
 		}
 		Button("Duplicate") { model.duplicateItem(node.id) }
 
@@ -968,6 +992,10 @@ struct SidebarTabContextMenuContent: View {
 			Button("Remove Pin") { model.removePinnedItem(node.id) }
 		} else {
 			Button("Archive Tab") { model.closeItem(id: node.id) }
+			Button("Archive Other Tabs") { model.archiveOtherTabs(node.id) }
+				.disabled(!model.hasOtherTodayTabs(node.id))
+			Button("Archive Tabs Above") { model.archiveTabsAbove(node.id) }
+				.disabled(!model.hasTodayTabsAbove(node.id))
 			Button("Archive Tabs Below") { model.archiveTabsBelow(node.id) }
 				.disabled(!model.hasTodayTabsBelow(node.id))
 		}

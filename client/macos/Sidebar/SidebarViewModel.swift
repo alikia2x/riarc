@@ -44,6 +44,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarRestoreArchivedTab(_ archiveID: UUID)
 	func sidebarDeleteArchive(_ archiveID: UUID)
 	func sidebarClearArchives()
+	func sidebarRequestClearHistory()
 	func sidebarCancelDownload(_ id: UUID)
 	func sidebarPauseDownload(_ id: UUID)
 	func sidebarResumeDownload(_ id: UUID)
@@ -85,6 +86,8 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarCopyItemLink(_ itemID: UUID)
 	func sidebarCopyItemLinkAsMarkdown(_ itemID: UUID)
 	func sidebarCopyFolderLinks(_ folderID: UUID)
+	func sidebarCopyFolderLinksAsMarkdown(_ folderID: UUID)
+	func sidebarNewTabInFolder(_ folderID: UUID)
 	func sidebarRefreshLibraryData()
 	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?)
 	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String)
@@ -102,6 +105,9 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarUnsplitGroup(_ groupID: UUID)
 	func sidebarToggleSplitOrientation(_ groupID: UUID)
 	func sidebarArchiveTabsBelow(_ itemID: UUID)
+	func sidebarArchiveTabsAbove(_ itemID: UUID)
+	func sidebarArchiveOtherTabs(_ itemID: UUID)
+	func sidebarToggleSpaceHeaderHidden(_ spaceID: UUID)
 	func sidebarRestoreWebFocus()
 }
 
@@ -149,6 +155,9 @@ extension SidebarActionDelegate {
 	func sidebarRestoreArchivedTab(_ archiveID: UUID) {}
 	func sidebarDeleteArchive(_ archiveID: UUID) {}
 	func sidebarClearArchives() {}
+	func sidebarRequestClearHistory() {
+		sidebarClearHistory()
+	}
 	func sidebarCancelDownload(_ id: UUID) {}
 	func sidebarPauseDownload(_ id: UUID) {}
 	func sidebarResumeDownload(_ id: UUID) {}
@@ -192,6 +201,10 @@ extension SidebarActionDelegate {
 	func sidebarCopyItemLink(_ itemID: UUID) {}
 	func sidebarCopyItemLinkAsMarkdown(_ itemID: UUID) {}
 	func sidebarCopyFolderLinks(_ folderID: UUID) {}
+	func sidebarCopyFolderLinksAsMarkdown(_ folderID: UUID) {
+		sidebarCopyFolderLinks(folderID)
+	}
+	func sidebarNewTabInFolder(_ folderID: UUID) {}
 	func sidebarRefreshLibraryData() {}
 	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?) {}
 	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String) {}
@@ -214,6 +227,9 @@ extension SidebarActionDelegate {
 	func sidebarUnsplitGroup(_ groupID: UUID) {}
 	func sidebarToggleSplitOrientation(_ groupID: UUID) {}
 	func sidebarArchiveTabsBelow(_ itemID: UUID) {}
+	func sidebarArchiveTabsAbove(_ itemID: UUID) {}
+	func sidebarArchiveOtherTabs(_ itemID: UUID) {}
+	func sidebarToggleSpaceHeaderHidden(_ spaceID: UUID) {}
 	func sidebarRestoreWebFocus() {}
 }
 
@@ -448,7 +464,7 @@ enum SidebarLibraryTab: String, CaseIterable, Identifiable, Equatable, Sendable 
 	case archives
 	case history
 
-	static let railTabs: [SidebarLibraryTab] = [.media, .downloads, .spaces, .archives]
+	static let railTabs: [SidebarLibraryTab] = [.media, .downloads, .spaces, .archives, .history]
 
 	var id: String { rawValue }
 
@@ -1606,6 +1622,11 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarClearHistory()
 	}
 
+	func requestClearHistory() {
+		finishDrag()
+		delegate?.sidebarRequestClearHistory()
+	}
+
 	func zoomIn() {
 		delegate?.sidebarZoomIn()
 	}
@@ -1755,6 +1776,57 @@ final class SidebarViewModel: ObservableObject {
 
 	func copyFolderLinks(_ folderID: UUID) {
 		delegate?.sidebarCopyFolderLinks(folderID)
+	}
+
+	func copyFolderLinksAsMarkdown(_ folderID: UUID) {
+		delegate?.sidebarCopyFolderLinksAsMarkdown(folderID)
+	}
+
+	func newTabInFolder(_ folderID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarNewTabInFolder(folderID)
+	}
+
+	@Published var hiddenSpaceHeaderIDs: Set<UUID> = []
+
+	func isSpaceHeaderHidden(_ spaceID: UUID) -> Bool {
+		hiddenSpaceHeaderIDs.contains(spaceID)
+	}
+
+	func toggleSpaceHeaderHidden(_ spaceID: UUID) {
+		if hiddenSpaceHeaderIDs.contains(spaceID) {
+			hiddenSpaceHeaderIDs.remove(spaceID)
+		} else {
+			hiddenSpaceHeaderIDs.insert(spaceID)
+		}
+		delegate?.sidebarToggleSpaceHeaderHidden(spaceID)
+	}
+
+	func hasOtherTodayTabs(_ itemID: UUID) -> Bool {
+		let todayTabs = snapshot.todayNodes.filter { $0.kind == .tab }
+		let keepGroupID = todayTabs.first(where: { $0.id == itemID })?.splitGroupID
+		return todayTabs.contains {
+			$0.id != itemID && (keepGroupID == nil || $0.splitGroupID != keepGroupID)
+		}
+	}
+
+	func hasTodayTabsAbove(_ itemID: UUID) -> Bool {
+		let todayTabs = snapshot.todayNodes.filter { $0.kind == .tab }
+		guard let clickedIndex = todayTabs.firstIndex(where: { $0.id == itemID }) else { return false }
+		let groupID = todayTabs[clickedIndex].splitGroupID
+		let anchorIndex = groupID.flatMap { gid in todayTabs.firstIndex(where: { $0.splitGroupID == gid }) } ?? clickedIndex
+		return anchorIndex > 0
+	}
+
+	func archiveTabsAbove(_ itemID: UUID) {
+		finishDrag()
+		delegate?.sidebarArchiveTabsAbove(itemID)
+	}
+
+	func archiveOtherTabs(_ itemID: UUID) {
+		finishDrag()
+		delegate?.sidebarArchiveOtherTabs(itemID)
 	}
 
 	func updateItemIcon(_ itemID: UUID, iconName: String?) {

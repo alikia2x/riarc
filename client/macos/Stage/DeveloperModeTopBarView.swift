@@ -920,31 +920,14 @@ struct DeveloperModeTopBarView: View {
 
 					DeveloperModeHairline(isDark: isDark)
 
-					DeveloperModeToolbarButton(
-						tooltip: ArcTooltipContent(title: "Split View Options"),
-						accessibilityLabel: "Split View Options",
+					DeveloperModeSplitOptionsMenuButton(
+						canCreateSplit: model.canCreateSplit,
 						isDark: isDark,
-						isActive: showingSplitOptions,
-						enabled: model.canCreateSplit,
-						tooltipEnabled: !showingSplitOptions
-					) {
-						showingSplitOptions.toggle()
-					} label: {
-						Image(systemName: "rectangle.split.2x1")
-							.font(.system(size: 13.5, weight: .medium))
-							.foregroundColor(primaryInk)
-					}
-					.popover(isPresented: $showingSplitOptions, arrowEdge: .bottom) {
-						DeveloperModeSplitOptionsPopoverView(
-							canCreateSplit: model.canCreateSplit,
-							isDark: isDark,
-							primaryInk: subtleInk
-						) { direction in
-							showingSplitOptions = false
+						onAddSplit: { direction in
 							model.onAddSplit?(direction)
 						}
-						.sidebarPopoverAppearance(isDark: isDark)
-					}
+					)
+					.frame(width: 28, height: 26)
 				}
 			}
 			.padding(.leading, 14)
@@ -959,60 +942,215 @@ struct DeveloperModeTopBarView: View {
 	}
 }
 
-private struct DeveloperModeSplitOptionsPopoverView: View {
-	let canCreateSplit: Bool
-	let isDark: Bool
-	let primaryInk: Color
-	let onSelect: (DeveloperModeSplitDirection) -> Void
+private final class DeveloperModeSplitMenuProxy: NSObject {
+	private let action: () -> Void
 
-	@State private var hoveredDirection: DeveloperModeSplitDirection?
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: 2) {
-			splitRow(.right)
-			splitRow(.left)
-			Divider()
-				.padding(.vertical, 3)
-				.padding(.horizontal, 6)
-			splitRow(.top)
-			splitRow(.bottom)
-		}
-		.padding(6)
-		.frame(width: 184)
+	init(action: @escaping () -> Void) {
+		self.action = action
 	}
 
-	private func splitRow(_ direction: DeveloperModeSplitDirection) -> some View {
-		let isHovered = hoveredDirection == direction
-		return Button {
-			onSelect(direction)
-		} label: {
-			HStack(spacing: 9) {
-				SplitDirectionMenuIconView(
-					direction: direction,
-					color: isHovered ? .primary : primaryInk
-				)
-				Text(direction.menuTitle)
-					.font(.system(size: 13, weight: .regular))
-					.foregroundColor(.primary)
-				Spacer(minLength: 0)
-			}
-			.padding(.horizontal, 8)
-			.padding(.vertical, 6)
-			.background(
-				RoundedRectangle(cornerRadius: 6, style: .continuous)
-					.fill(isHovered ? Color.primary.opacity(isDark ? 0.13 : 0.08) : .clear)
-			)
-			.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+	@objc func perform(_ sender: Any?) {
+		action()
+	}
+}
+
+private struct DeveloperModeSplitOptionsMenuButton: NSViewRepresentable {
+	let canCreateSplit: Bool
+	let isDark: Bool
+	let onAddSplit: (DeveloperModeSplitDirection) -> Void
+
+	func makeNSView(context: Context) -> DeveloperModeSplitOptionsNSView {
+		let view = DeveloperModeSplitOptionsNSView()
+		apply(to: view)
+		return view
+	}
+
+	func updateNSView(_ nsView: DeveloperModeSplitOptionsNSView, context: Context) {
+		apply(to: nsView)
+	}
+
+	static func dismantleNSView(_ nsView: DeveloperModeSplitOptionsNSView, coordinator: ()) {
+		nsView.cleanup()
+	}
+
+	private func apply(to view: DeveloperModeSplitOptionsNSView) {
+		view.canCreateSplit = canCreateSplit
+		view.isDark = isDark
+		view.onAddSplit = onAddSplit
+	}
+}
+
+private final class DeveloperModeSplitOptionsNSView: NSView {
+	private static var retainedProxiesKey: UInt8 = 0
+	private let ownerID = UUID()
+	private let iconView = NSImageView()
+	private var trackingArea: NSTrackingArea?
+
+	var canCreateSplit: Bool = false {
+		didSet { updateVisuals() }
+	}
+	var isDark: Bool = false {
+		didSet { updateVisuals() }
+	}
+	var onAddSplit: ((DeveloperModeSplitDirection) -> Void)?
+
+	private var isHovered = false {
+		didSet { updateVisuals() }
+	}
+	private var isMenuOpen = false {
+		didSet { updateVisuals() }
+	}
+
+	override init(frame frameRect: NSRect) {
+		super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 26))
+		wantsLayer = true
+		layer?.cornerRadius = 6
+		layer?.cornerCurve = .continuous
+
+		iconView.imageAlignment = .alignCenter
+		iconView.imageScaling = .scaleNone
+		if let symbol = NSImage(systemSymbolName: "square.split.2x1", accessibilityDescription: "Split View Options") {
+			let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+			let configured = symbol.withSymbolConfiguration(config) ?? symbol
+			configured.isTemplate = true
+			iconView.image = configured
 		}
-		.buttonStyle(.plain)
-		.focusable(false)
-		.disabled(!canCreateSplit)
-		.onHover { inside in
-			if inside {
-				hoveredDirection = direction
-			} else if hoveredDirection == direction {
-				hoveredDirection = nil
+		addSubview(iconView)
+
+		setAccessibilityElement(true)
+		setAccessibilityRole(.popUpButton)
+		setAccessibilityLabel("Split View Options")
+		updateVisuals()
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override var intrinsicContentSize: NSSize {
+		NSSize(width: 28, height: 26)
+	}
+
+	override func layout() {
+		super.layout()
+		iconView.frame = bounds
+	}
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let trackingArea {
+			removeTrackingArea(trackingArea)
+		}
+		let area = NSTrackingArea(
+			rect: bounds,
+			options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+			owner: self
+		)
+		addTrackingArea(area)
+		trackingArea = area
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			cleanup()
+		}
+	}
+
+	func cleanup() {
+		isHovered = false
+		isMenuOpen = false
+		ArcTooltipController.shared.cancelOrHide(ownerID: ownerID)
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		isHovered = true
+		guard canCreateSplit, !isMenuOpen else { return }
+		ArcTooltipController.shared.scheduleShow(
+			ownerID: ownerID,
+			content: ArcTooltipContent(title: "Split View Options"),
+			anchorView: self
+		)
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		isHovered = false
+		ArcTooltipController.shared.cancelOrHide(ownerID: ownerID)
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		guard canCreateSplit else { return }
+		ArcTooltipController.shared.hideImmediately()
+		presentNativeMenu()
+	}
+
+	override func accessibilityPerformPress() -> Bool {
+		guard canCreateSplit else { return false }
+		presentNativeMenu()
+		return true
+	}
+
+	func buildNativeSplitMenu() -> NSMenu {
+		let menu = NSMenu(title: "Split View Options")
+		menu.autoenablesItems = false
+		var proxies: [DeveloperModeSplitMenuProxy] = []
+
+		func addItem(_ direction: DeveloperModeSplitDirection, symbol: String) {
+			let proxy = DeveloperModeSplitMenuProxy { [weak self] in
+				self?.onAddSplit?(direction)
 			}
+			proxies.append(proxy)
+			let item = NSMenuItem(
+				title: direction.menuTitle,
+				action: #selector(DeveloperModeSplitMenuProxy.perform(_:)),
+				keyEquivalent: ""
+			)
+			item.target = proxy
+			item.isEnabled = canCreateSplit
+			if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: direction.menuTitle) {
+				let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+				let configured = image.withSymbolConfiguration(config) ?? image
+				configured.isTemplate = true
+				item.image = configured
+			}
+			menu.addItem(item)
+		}
+
+		addItem(.right, symbol: "square.split.2x1")
+		addItem(.left, symbol: "square.split.2x1")
+		menu.addItem(.separator())
+		addItem(.top, symbol: "square.split.1x2")
+		addItem(.bottom, symbol: "square.split.1x2")
+
+		objc_setAssociatedObject(menu, &Self.retainedProxiesKey, proxies, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+		return menu
+	}
+
+	private func presentNativeMenu() {
+		let menu = buildNativeSplitMenu()
+		isMenuOpen = true
+		menu.update()
+		let menuWidth = menu.size.width
+		let anchorX: CGFloat
+		if menuWidth > 0, window != nil {
+			let buttonMaxXInWindow = convert(NSPoint(x: bounds.maxX, y: 0), to: nil).x
+			anchorX = (buttonMaxXInWindow - menuWidth >= 8) ? (bounds.maxX - menuWidth) : bounds.minX
+		} else {
+			anchorX = bounds.minX
+		}
+		menu.popUp(positioning: nil, at: NSPoint(x: anchorX, y: -4), in: self)
+		isMenuOpen = false
+		isHovered = false
+	}
+
+	private func updateVisuals() {
+		let primary = isDark ? NSColor(white: 1.0, alpha: 0.90) : NSColor(white: 0.11, alpha: 1.0)
+		iconView.contentTintColor = primary
+		alphaValue = canCreateSplit ? 1.0 : 0.36
+		if isMenuOpen {
+			layer?.backgroundColor = (isDark ? NSColor(white: 1.0, alpha: 0.16) : NSColor(white: 0.0, alpha: 0.09)).cgColor
+		} else if isHovered && canCreateSplit {
+			layer?.backgroundColor = (isDark ? NSColor(white: 1.0, alpha: 0.10) : NSColor(white: 0.0, alpha: 0.065)).cgColor
+		} else {
+			layer?.backgroundColor = NSColor.clear.cgColor
 		}
 	}
 }

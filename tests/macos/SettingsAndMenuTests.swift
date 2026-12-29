@@ -270,7 +270,7 @@ enum SettingsAndMenuTests {
 		precondition(delegate.openedInternalURLs[1].0 == "chrome://password-manager/passwords")
 		precondition(delegate.openedInternalURLs[2].0 == "chrome://settings")
 
-		// Profile create, rename, and delete (preserving at least 1 profile).
+		// Profile create, rename, and delete (unused profile deletable; Default and Space-assigned profiles protected).
 		controller.viewModel.createProfile(name: "Reading")
 		precondition(delegate.profiles.count == 3)
 		let readingID = controller.viewModel.selectedProfile!.id
@@ -278,10 +278,16 @@ enum SettingsAndMenuTests {
 		precondition(delegate.profiles.first(where: { $0.id == readingID })?.name == "Library")
 		controller.viewModel.deleteSelectedProfile()
 		precondition(delegate.profiles.count == 2)
+		controller.viewModel.selectedProfileID = p2.id
+		precondition(!controller.viewModel.canDeleteProfile(p2.id),
+		             "Space-assigned profile must not be deletable")
 		controller.viewModel.deleteSelectedProfile()
-		precondition(delegate.profiles.count == 1)
+		precondition(delegate.profiles.count == 2, "Space-assigned profile must not be deleted")
+		controller.viewModel.selectedProfileID = p1.id
+		precondition(!controller.viewModel.canDeleteProfile(p1.id),
+		             "Default profile must not be deletable")
 		controller.viewModel.deleteSelectedProfile()
-		precondition(delegate.profiles.count == 1, "last remaining profile must not be deleted")
+		precondition(delegate.profiles.count == 2, "Default profile must not be deleted")
 
 		// Shortcut conflict rejection and valid assignment through SettingsViewModel.
 		controller.viewModel.beginRecordingShortcut(for: "toggleSidebar")
@@ -1271,17 +1277,18 @@ enum SettingsAndMenuTests {
 			precondition(!coordinator.sidebarView.model.isLibraryPresented)
 			fakeSearchEditor.removeFromSuperview()
 
-			// 3d. Alternate menu items (Ctrl++, Ctrl+Tab, Shift+Cmd+R) clear when rebound and restore on reset.
+			// 3d. Alternate menu items (Ctrl++, Cmd+Left) and separate selectNextTab/tabSwitcherForward shortcuts clear when rebound and restore on reset.
 			let menuController = coordinator.mainMenuController!
 			let viewMenu = menuController.viewMenu
 			let tabsMenu = menuController.tabsMenu
 			let splitAlternate = viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSplit && $0.isAlternate }!
 			let nextTabPrimary = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .selectNextTab && !$0.isAlternate }!
-			let nextTabAlternate = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .selectNextTab && $0.isAlternate }!
+			let nextTabAlternate = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .selectNextTab && $0.isAlternate }
 			precondition(splitAlternate.keyEquivalent == "+" && splitAlternate.keyEquivalentModifierMask == .control)
 			precondition(nextTabPrimary.keyEquivalent == String(UnicodeScalar(NSDownArrowFunctionKey)!) &&
 			             nextTabPrimary.keyEquivalentModifierMask == [.command, .option])
-			precondition(nextTabAlternate.keyEquivalent == "\t" && nextTabAlternate.keyEquivalentModifierMask == .control)
+			precondition(nextTabAlternate == nil,
+			             "selectNextTab must not own a Ctrl+Tab alternate now that tabSwitcherForward is separate")
 
 			prefs.setCustomShortcut(ShortcutBinding(keyEquivalent: "\\", modifiers: [.command, .shift]), for: "newSplit")
 			prefs.setCustomShortcut(.unassigned, for: "selectNextTab")
@@ -1289,8 +1296,8 @@ enum SettingsAndMenuTests {
 			             "rebinding newSplit must clear its Ctrl++ alternate menu item")
 			precondition(nextTabPrimary.keyEquivalent.isEmpty && nextTabPrimary.keyEquivalentModifierMask.isEmpty,
 			             "clearing selectNextTab must clear its primary menu shortcut")
-			precondition(nextTabAlternate.keyEquivalent.isEmpty && nextTabAlternate.keyEquivalentModifierMask.isEmpty,
-			             "clearing selectNextTab must clear its Ctrl+Tab alternate menu item")
+			precondition(prefs.effectiveBinding(forCommandID: "tabSwitcherForward") == ShortcutBinding(keyEquivalent: "\t", modifiers: .control),
+			             "clearing selectNextTab must not disturb separate tabSwitcherForward Ctrl+Tab shortcut")
 
 			prefs.resetAllShortcuts()
 			precondition(splitAlternate.keyEquivalent == "+" && splitAlternate.keyEquivalentModifierMask == .control,
@@ -1298,8 +1305,6 @@ enum SettingsAndMenuTests {
 			precondition(nextTabPrimary.keyEquivalent == String(UnicodeScalar(NSDownArrowFunctionKey)!) &&
 			             nextTabPrimary.keyEquivalentModifierMask == [.command, .option],
 			             "resetting shortcuts must restore Cmd+Opt+Down display default")
-			precondition(nextTabAlternate.keyEquivalent == "\t" && nextTabAlternate.keyEquivalentModifierMask == .control,
-			             "resetting shortcuts must restore Ctrl+Tab alternate menu item")
 
 			// 3e. copyItemLink, copyFolderLinks, and copyItemLinkAsMarkdown respect stripTrackingParametersOnCopy.
 			prefs.stripTrackingParametersOnCopy = true
@@ -2306,7 +2311,7 @@ enum SettingsAndMenuTests {
 
 			// Edit menu has Find submenu and Paste and Match Style (Shift+Cmd+V).
 			let findSubmenu = menu.editMenu.items.first { $0.title == "Find" }!.submenu!
-			precondition(findSubmenu.items.map(\.title) == ["Find…", "Find Next", "Find Previous"])
+			precondition(findSubmenu.items.map(\.title) == ["Find…", "Find Next", "Find Previous", "Use Selection for Find", "Jump to Selection"])
 			let pasteMatchItem = menu.editMenu.items.first { $0.title == "Paste and Match Style" }!
 			precondition(pasteMatchItem.keyEquivalentModifierMask == [.command, .shift])
 
@@ -2463,7 +2468,7 @@ enum SettingsAndMenuTests {
 
 			// Archive menu: Go Back, Go Forward, View History, View Archive…, Clear Archive, dynamic recent items.
 			menu.menuNeedsUpdate(menu.archiveMenu)
-			let archiveTopTitles = menu.archiveMenu.items.prefix(6).filter { !$0.isSeparatorItem }.map(\.title)
+			let archiveTopTitles = menu.archiveMenu.items.filter { !$0.isSeparatorItem && !$0.isAlternate }.prefix(5).map(\.title)
 			precondition(archiveTopTitles == ["Go Back", "Go Forward", "View History", "View Archive…", "Clear Archive"],
 			             "Archive menu top items mismatch: \(archiveTopTitles)")
 			let clearArchiveItem = menu.archiveMenu.items.first { $0.title == "Clear Archive" }!
@@ -2472,6 +2477,10 @@ enum SettingsAndMenuTests {
 			precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .archives)
 			coordinator.sidebarView.model.closeLibrary()
 			menu.clearArchive(clearArchiveItem)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .clearArchives,
+			             "Clear Archive must present confirmation modal before wiping archives")
+			precondition(ArcModalPresenter.confirmActiveModal(in: coordinator.window))
+			menu.menuNeedsUpdate(menu.archiveMenu)
 			precondition(!menu.validateMenuItem(clearArchiveItem))
 			precondition(menu.archiveMenu.items.contains { $0.title == "No Recently Archived Tabs" && !$0.isEnabled })
 

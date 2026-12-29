@@ -75,7 +75,8 @@ struct SidebarSpaceSwitcherView: View {
 		availableWidth: CGFloat,
 		spaceCount: Int,
 		activeIndex: Int?,
-		hoveredIndex: Int?
+		hoveredIndex: Int?,
+		hasCustomIcons: [Bool]? = nil
 	) -> BarLayout {
 		guard spaceCount > 0 else {
 			return BarLayout(spacing: spaceButtonSpacing, itemWidths: [], compactAsDot: [], dragStride: spaceButtonStride)
@@ -93,6 +94,32 @@ struct SidebarSpaceSwitcherView: View {
 				compactAsDot: Array(repeating: false, count: spaceCount),
 				dragStride: spaceButtonStride
 			)
+		}
+
+		// Tier 1.5: When custom-icon info is available, give iconless inactive Spaces narrow
+		// dot slots (12-14pt) so custom icons remain visible at 7-8 Spaces.
+		if let hasCustomIcons, hasCustomIcons.count == spaceCount {
+			let fullMask = (0..<spaceCount).map { idx in idx == activeIndex || hasCustomIcons[idx] }
+			let fullCount = fullMask.filter { $0 }.count
+			let dotCount = spaceCount - fullCount
+			if dotCount > 0 && fullCount > 0 {
+				let dotWidth: CGFloat = 13
+				let minCustomIconWidth: CGFloat = 22
+				let spacing: CGFloat = 1.5
+				let required = CGFloat(fullCount) * minCustomIconWidth + CGFloat(dotCount) * dotWidth + gapCount * spacing
+				if required <= safeWidth {
+					let remaining = safeWidth - CGFloat(dotCount) * dotWidth - gapCount * spacing
+					let iconWidth = min(spaceButtonSize, remaining / CGFloat(fullCount))
+					let widths = fullMask.map { $0 ? iconWidth : dotWidth }
+					let dots = fullMask.map { !$0 }
+					return BarLayout(
+						spacing: spacing,
+						itemWidths: widths,
+						compactAsDot: dots,
+						dragStride: max(14, safeWidth / count)
+					)
+				}
+			}
 		}
 
 		// Tier 2: Compress button width down to 20pt while keeping every icon full-featured and unclipped.
@@ -309,7 +336,8 @@ struct SidebarSpaceSwitcherView: View {
 					availableWidth: proxy.size.width,
 					spaceCount: spaces.count,
 					activeIndex: activeIdx,
-					hoveredIndex: hoveredIdx
+					hoveredIndex: hoveredIdx,
+					hasCustomIcons: spaces.map { !$0.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 				)
 				HStack(spacing: barLayout.spacing) {
 					ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
@@ -383,7 +411,7 @@ struct SidebarSpaceSwitcherView: View {
 						.frame(width: 28, height: 28)
 						.background(
 							RoundedRectangle(cornerRadius: 8, style: .continuous)
-								.fill(plusButtonHovered ? Color(nsColor: colors.hover) : .clear)
+								.fill(plusOpen ? Color(nsColor: colors.selected) : (plusButtonHovered ? Color(nsColor: colors.hover) : .clear))
 						)
 						.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 				}

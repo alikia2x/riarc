@@ -3,23 +3,36 @@ import SwiftUI
 
 protocol CommandBarDelegate: AnyObject {
 	func commandBarSubmit(_ text: String, newTab: Bool)
+	func commandBarSubmit(_ text: String, newTab: Bool, disposition: CommandBarSubmitDisposition)
 	func commandBarChanged(_ text: String, cursorUTF8: Int)
 	func commandBarDismiss()
+}
+
+extension CommandBarDelegate {
+	func commandBarSubmit(_ text: String, newTab: Bool, disposition: CommandBarSubmitDisposition) {
+		commandBarSubmit(text, newTab: newTab || disposition == .newTab)
+	}
 }
 
 final class CommandBarView: NSView {
 	weak var delegate: CommandBarDelegate?
 	static let topInsetRatio: CGFloat = 1.0 / 3.0
-	static let compactWidth: CGFloat = 760
-	static let panelRadius: CGFloat = 12
+	static let compactWidth: CGFloat = 660
+	static let panelRadius: CGFloat = 16
 	static let maxVisibleRows = 5
 	static let rowOuterHeight: CGFloat = 50
+	private static let enterDuration: TimeInterval = 0.16
+	private static let exitDuration: TimeInterval = 0.12
+	private static let hiddenScale: CGFloat = 0.97
 	let model: CommandBarViewModel
+	private let backdropView = NSView()
 	private let content: NSHostingView<CommandBarContent>
 	private let panel = NSView()
 	let glass = NSVisualEffectView()
 	private weak var inputField: NSTextField?
 	private var isPreparingShow = false
+	private var animationToken: UInt64 = 0
+	private(set) var isDismissAnimating = false
 	private(set) var targetHorizontalBounds: NSRect?
 	private(set) var panelFrame = NSRect.zero
 	var selectedSuggestion: Int { model.snapshot.selected }
@@ -37,6 +50,10 @@ final class CommandBarView: NSView {
 		}
 		layer?.masksToBounds = false
 		isHidden = true
+		backdropView.wantsLayer = true
+		backdropView.autoresizingMask = [.width, .height]
+		backdropView.frame = bounds
+		addSubview(backdropView)
 		panel.wantsLayer = true
 		if #available(macOS 14.0, *) {
 			panel.clipsToBounds = false
@@ -56,7 +73,11 @@ final class CommandBarView: NSView {
 		model.onChange = { [weak self] value in self?.textChanged(value) }
 		model.onSubmit = { [weak self] in
 			guard let self else { return }
-			delegate?.commandBarSubmit(self.model.effectiveSubmissionText, newTab: self.model.newTab)
+			delegate?.commandBarSubmit(self.model.effectiveSubmissionText, newTab: self.model.newTab, disposition: .defaultAction)
+		}
+		model.onSubmitWithDisposition = { [weak self] disposition in
+			guard let self else { return }
+			delegate?.commandBarSubmit(self.model.effectiveSubmissionText, newTab: self.model.newTab, disposition: disposition)
 		}
 		model.onDismiss = { [weak self] in self?.dismiss() }
 		model.onFieldReady = { [weak self] field in self?.inputField = field }
@@ -122,6 +143,7 @@ final class CommandBarView: NSView {
 		if content.appearance?.name != targetAppearance?.name {
 			content.appearance = targetAppearance
 		}
+		backdropView.layer?.backgroundColor = NSColor.black.withAlphaComponent(isDark ? 0.28 : 0.14).cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
 		panel.layer?.shadowRadius = 24
@@ -178,6 +200,7 @@ final class CommandBarView: NSView {
 			panelX = bounds.midX - width / 2
 		}
 		panelFrame = NSRect(x: panelX, y: bounds.maxY - top - height, width: width, height: height)
+		backdropView.frame = bounds
 		panel.frame = panelFrame
 		glass.frame = panel.bounds
 		panel.layer?.shadowPath = CGPath(roundedRect: panel.bounds,
@@ -199,6 +222,33 @@ final class CommandBarView: NSView {
 		if !panelFrame.contains(convert(event.locationInWindow, from: nil)) { dismiss() }
 	}
 
+	private var shouldAnimatePresentation: Bool {
+		!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+			&& NSApp?.activationPolicy() != .prohibited
+			&& window?.isVisible == true
+	}
+
+	private func centeredScaleTransform(for layer: CALayer, scale: CGFloat) -> CATransform3D {
+		let cx = layer.bounds.midX
+		let cy = layer.bounds.midY
+		var t = CATransform3DIdentity
+		t = CATransform3DTranslate(t, cx, cy, 0)
+		t = CATransform3DScale(t, scale, scale, 1)
+		t = CATransform3DTranslate(t, -cx, -cy, 0)
+		return t
+	}
+
+	private func resetLayerPresentation() {
+		backdropView.layer?.removeAllAnimations()
+		panel.layer?.removeAllAnimations()
+		content.layer?.removeAllAnimations()
+		backdropView.layer?.opacity = 1
+		panel.layer?.opacity = 1
+		content.layer?.opacity = 1
+		panel.layer?.transform = CATransform3DIdentity
+		content.layer?.transform = CATransform3DIdentity
+	}
+
 	func show(
 		newTab: Bool,
 		value: String,
@@ -206,11 +256,14 @@ final class CommandBarView: NSView {
 		theme: SpaceTheme = .default,
 		targetHorizontalBounds: NSRect? = nil
 	) {
+		animationToken &+= 1
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		isPreparingShow = true
 		self.targetHorizontalBounds = targetHorizontalBounds
 		isHidden = false
+		isDismissAnimating = false
+		resetLayerPresentation()
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
 		updateAppearance()
 		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
@@ -219,6 +272,34 @@ final class CommandBarView: NSView {
 		needsLayout = true
 		layoutSubtreeIfNeeded()
 		CATransaction.commit()
+		if shouldAnimatePresentation,
+		   let backdropLayer = backdropView.layer,
+		   let panelLayer = panel.layer,
+		   let contentLayer = content.layer {
+			let timing = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1.0)
+			let fadeIn = CABasicAnimation(keyPath: "opacity")
+			fadeIn.fromValue = 0
+			fadeIn.toValue = 1
+			fadeIn.duration = Self.enterDuration
+			fadeIn.timingFunction = timing
+			backdropLayer.add(fadeIn, forKey: "cb.fade")
+			panelLayer.add(fadeIn, forKey: "cb.fade")
+			contentLayer.add(fadeIn, forKey: "cb.fade")
+
+			let panelScale = CABasicAnimation(keyPath: "transform")
+			panelScale.fromValue = centeredScaleTransform(for: panelLayer, scale: Self.hiddenScale)
+			panelScale.toValue = CATransform3DIdentity
+			panelScale.duration = Self.enterDuration
+			panelScale.timingFunction = timing
+			panelLayer.add(panelScale, forKey: "cb.scale")
+
+			let contentScale = CABasicAnimation(keyPath: "transform")
+			contentScale.fromValue = centeredScaleTransform(for: contentLayer, scale: Self.hiddenScale)
+			contentScale.toValue = CATransform3DIdentity
+			contentScale.duration = Self.enterDuration
+			contentScale.timingFunction = timing
+			contentLayer.add(contentScale, forKey: "cb.scale")
+		}
 		focusInput(initialValue: value)
 	}
 
@@ -258,20 +339,49 @@ final class CommandBarView: NSView {
 	}
 
 	func dismiss() {
+		guard !isHidden else { return }
+		animationToken &+= 1
+		let expectedToken = animationToken
 		targetHorizontalBounds = nil
+		if shouldAnimatePresentation,
+		   let backdropLayer = backdropView.layer,
+		   let panelLayer = panel.layer,
+		   let contentLayer = content.layer {
+			isDismissAnimating = true
+			model.isPresented = false
+			delegate?.commandBarDismiss()
+			CATransaction.begin()
+			CATransaction.setAnimationDuration(Self.exitDuration)
+			CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+			CATransaction.setCompletionBlock { [weak self] in
+				guard let self, self.animationToken == expectedToken else { return }
+				self.isDismissAnimating = false
+				self.isHidden = true
+				self.resetLayerPresentation()
+			}
+			backdropLayer.opacity = 0
+			panelLayer.opacity = 0
+			contentLayer.opacity = 0
+			panelLayer.transform = centeredScaleTransform(for: panelLayer, scale: Self.hiddenScale)
+			contentLayer.transform = centeredScaleTransform(for: contentLayer, scale: Self.hiddenScale)
+			CATransaction.commit()
+			return
+		}
+		isDismissAnimating = false
+		resetLayerPresentation()
 		isHidden = true
 		delegate?.commandBarDismiss()
 	}
 
 	private static let panelMask: NSImage = {
-		let size = NSSize(width: 28, height: 28)
+		let size = NSSize(width: 36, height: 36)
 		let image = NSImage(size: size, flipped: false) { rect in
 			NSColor.black.setFill()
 			NSBezierPath(roundedRect: rect, xRadius: CommandBarView.panelRadius,
 			             yRadius: CommandBarView.panelRadius).fill()
 			return true
 		}
-		image.capInsets = NSEdgeInsets(top: 13, left: 13, bottom: 13, right: 13)
+		image.capInsets = NSEdgeInsets(top: 17, left: 17, bottom: 17, right: 17)
 		image.resizingMode = .stretch
 		return image
 	}()

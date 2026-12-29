@@ -605,14 +605,22 @@ enum AppMotionAndToastTests {
 		precondition(container.commandBar.isHidden)
 		assertNoAnimations(in: container.commandBar, context: "CommandBarView dismiss")
 
-		// 2. Inline URL Bar opens, updates candidates, and dismisses instantaneously.
+		// 2. Inline URL Bar animates enter/exit when visible and Reduce Motion is off,
+		//    and stays instantaneous when Reduce Motion is enabled.
 		container.inlineURLBar.show(value: "https://example.com")
 		precondition(!container.inlineURLBar.isHidden)
-		assertNoAnimations(in: container.inlineURLBar, context: "SidebarInlineURLBarView show")
+		container.inlineURLBar.dismiss()
+		ArcMotion.reduceMotionOverride = true
+		container.inlineURLBar.show(value: "https://example.com")
+		precondition(!container.inlineURLBar.isHidden)
+		assertNoAnimations(in: container.inlineURLBar, context: "SidebarInlineURLBarView show (Reduce Motion)")
 		container.inlineURLBar.dismiss()
 		precondition(container.inlineURLBar.isHidden)
+		assertNoAnimations(in: container.inlineURLBar, context: "SidebarInlineURLBarView dismiss (Reduce Motion)")
+		ArcMotion.reduceMotionOverride = false
 
-		// 3. Ctrl+Tab switcher HUD opens, cycles selection, and dismisses instantaneously.
+		// 3. Ctrl+Tab switcher HUD animates enter/exit when visible and Reduce Motion is off,
+		//    and stays instantaneous when Reduce Motion is enabled.
 		let makeItem: (String, String) -> TabSwitcherItem = { title, url in
 			TabSwitcherItem(
 				id: UUID(),
@@ -635,14 +643,25 @@ enum AppMotionAndToastTests {
 		]
 		container.tabSwitcherHUD.update(items: switcherItems, selectedIndex: 1, theme: .default, visible: true)
 		precondition(!container.tabSwitcherHUD.isHidden && container.tabSwitcherHUD.panelFrame != .zero)
-		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView show")
+		let enterKeys = container.tabSwitcherHUD.subviews.first?.layer?.animationKeys() ?? []
+		precondition(!enterKeys.isEmpty,
+		             "TabSwitcherHUDView must animate enter when visible and Reduce Motion is off")
 		container.tabSwitcherHUD.update(items: switcherItems, selectedIndex: 2, theme: .default, visible: true)
 		precondition(container.tabSwitcherHUD.model.selectedIndex == 2)
-		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView cycle")
+		container.tabSwitcherHUD.update(items: [], selectedIndex: 0, theme: .default, visible: false)
+		let exitKeys = container.tabSwitcherHUD.subviews.first?.layer?.animationKeys() ?? []
+		precondition(!exitKeys.isEmpty,
+		             "TabSwitcherHUDView must animate exit when visible and Reduce Motion is off")
+
+		ArcMotion.reduceMotionOverride = true
+		container.tabSwitcherHUD.update(items: switcherItems, selectedIndex: 1, theme: .default, visible: true)
+		precondition(!container.tabSwitcherHUD.isHidden && container.tabSwitcherHUD.panelFrame != .zero)
+		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView show (Reduce Motion)")
 		container.tabSwitcherHUD.update(items: [], selectedIndex: 0, theme: .default, visible: false)
 		precondition(container.tabSwitcherHUD.isHidden && container.tabSwitcherHUD.panelFrame == .zero,
-		             "Ctrl+Tab switcher must dismiss synchronously with zero lingering fade")
-		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView dismiss")
+		             "Ctrl+Tab switcher must dismiss synchronously when Reduce Motion is on")
+		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView dismiss (Reduce Motion)")
+		ArcMotion.reduceMotionOverride = false
 
 		// 4. Find Bar and Split Panes respond instantaneously without scale/fade overlays.
 		var findState = TabFindState()

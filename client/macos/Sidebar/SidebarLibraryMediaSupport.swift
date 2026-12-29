@@ -1,5 +1,6 @@
 import AppKit
 import QuickLookThumbnailing
+import QuickLookUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -758,18 +759,26 @@ enum LocalMediaScanner {
 		fileManager.urls(for: .desktopDirectory, in: .userDomainMask).first
 	}
 
+	static func defaultDocumentsDirectory(fileManager: FileManager = .default) -> URL? {
+		fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
+	}
+
 	static func defaultDownloadsDirectory(fileManager: FileManager = .default) -> URL? {
 		fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first
 	}
 
 	static func scanAsync(
 		includeDownloadsDirectory: Bool,
+		includeDocumentsDirectory: Bool = true,
 		limit: Int = 60,
 		completion: @escaping ([LocalMediaItem]) -> Void
 	) {
 		var directories: [URL] = []
 		if let desktop = defaultDesktopDirectory() {
 			directories.append(desktop)
+		}
+		if includeDocumentsDirectory, let documents = defaultDocumentsDirectory() {
+			directories.append(documents)
 		}
 		if includeDownloadsDirectory, let downloads = defaultDownloadsDirectory() {
 			directories.append(downloads)
@@ -780,6 +789,227 @@ enum LocalMediaScanner {
 				completion(items)
 			}
 		}
+	}
+}
+
+// MARK: - Shared Library Header (Popover Filter), Scroll Fade & Empty State
+
+struct LibraryPopoverFilterHeader<FilterContent: View>: View {
+	let searchPlaceholder: String
+	let filterTitle: String
+	let filterHelp: String
+	@Binding var searchQuery: String
+	@Binding var isFilterPresented: Bool
+	let hasActiveFilters: Bool
+	let embedded: Bool
+	let colors: BrowserColors
+	var onClearSearch: (() -> Void)? = nil
+	@ViewBuilder let filterContent: () -> FilterContent
+
+	@State private var filterHovered = false
+
+	private var primaryInk: Color {
+		embedded ? Color(nsColor: colors.text) : .primary
+	}
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
+
+	private var filterFill: Color {
+		if hasActiveFilters {
+			return embedded ? Color(nsColor: colors.selected) : Color.primary.opacity(0.12)
+		}
+		if filterHovered || isFilterPresented {
+			return embedded ? Color(nsColor: colors.selected).opacity(0.8) : Color.primary.opacity(0.10)
+		}
+		return embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)
+	}
+
+	var body: some View {
+		HStack(spacing: 6) {
+			HStack(spacing: 7) {
+				Image(systemName: "magnifyingglass")
+					.font(.system(size: 13.5, weight: .semibold))
+					.foregroundColor(secondaryInk)
+
+				TextField(searchPlaceholder, text: $searchQuery)
+					.textFieldStyle(.plain)
+					.font(.system(size: 13.5))
+					.foregroundColor(primaryInk)
+
+				if !searchQuery.isEmpty {
+					Button {
+						if let onClearSearch {
+							onClearSearch()
+						} else {
+							searchQuery = ""
+						}
+					} label: {
+						Image(systemName: "xmark.circle.fill")
+							.font(.system(size: 12))
+							.foregroundColor(secondaryInk)
+					}
+					.buttonStyle(ArcPressableButtonStyle())
+					.focusable(false)
+					.accessibilityLabel(Text("Clear Search"))
+				}
+			}
+			.padding(.horizontal, 10)
+			.frame(height: HistoryLayoutMetrics.headerControlHeight)
+			.background(
+				RoundedRectangle(cornerRadius: HistoryLayoutMetrics.headerCornerRadius, style: .continuous)
+					.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
+			)
+			.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
+
+			Button {
+				isFilterPresented.toggle()
+			} label: {
+				ZStack(alignment: .topTrailing) {
+					Image(systemName: "slider.horizontal.3")
+						.font(.system(size: 13, weight: .medium))
+						.foregroundColor(
+							(filterHovered || isFilterPresented || hasActiveFilters)
+								? primaryInk
+								: secondaryInk
+						)
+						.frame(width: HistoryLayoutMetrics.headerControlHeight, height: HistoryLayoutMetrics.headerControlHeight)
+
+					if hasActiveFilters {
+						Circle()
+							.fill(primaryInk.opacity(0.75))
+							.frame(width: 5, height: 5)
+							.offset(x: -7, y: 7)
+					}
+				}
+				.background(
+					RoundedRectangle(cornerRadius: HistoryLayoutMetrics.headerCornerRadius, style: .continuous)
+						.fill(filterFill)
+				)
+			}
+			.buttonStyle(ArcPressableButtonStyle())
+			.focusable(false)
+			.onHover { filterHovered = $0 }
+			.arcHoverTransition(value: filterHovered)
+			.help(filterHelp)
+			.accessibilityLabel(Text(filterHelp))
+			.popover(isPresented: $isFilterPresented, arrowEdge: .bottom) {
+				VStack(alignment: .leading, spacing: 12) {
+					Text(filterTitle)
+						.font(.system(size: 12.5, weight: .semibold))
+						.foregroundColor(primaryInk)
+
+					filterContent()
+				}
+				.padding(14)
+				.frame(width: 248, alignment: .leading)
+				.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
+			}
+		}
+	}
+}
+
+struct LibraryScrollEdgeFadeMask: View {
+	var topHeight: CGFloat = HistoryLayoutMetrics.scrollFadeHeight
+	var bottomHeight: CGFloat = 16
+
+	var body: some View {
+		VStack(spacing: 0) {
+			LinearGradient(
+				colors: [.clear, .black],
+				startPoint: .top,
+				endPoint: .bottom
+			)
+			.frame(height: topHeight)
+
+			Color.black
+
+			LinearGradient(
+				colors: [.black, .clear],
+				startPoint: .top,
+				endPoint: .bottom
+			)
+			.frame(height: bottomHeight)
+		}
+	}
+}
+
+struct LibraryEmptyStateView: View {
+	let systemImage: String
+	let title: String
+	let subtitle: String?
+	let secondaryInk: Color
+
+	var body: some View {
+		VStack(spacing: 6) {
+			Image(systemName: systemImage)
+				.font(.system(size: 24, weight: .regular))
+				.foregroundColor(secondaryInk.opacity(0.72))
+				.padding(.bottom, 2)
+
+			Text(title)
+				.font(.system(size: 13, weight: .semibold))
+				.foregroundColor(secondaryInk)
+
+			if let subtitle, !subtitle.isEmpty {
+				Text(subtitle)
+					.font(.system(size: 11.5))
+					.foregroundColor(secondaryInk.opacity(0.82))
+					.multilineTextAlignment(.center)
+					.lineSpacing(2)
+					.padding(.horizontal, 18)
+			}
+		}
+		.frame(maxWidth: .infinity, maxHeight: .infinity)
+	}
+}
+
+enum LibraryMediaClipboard {
+	static func copyFile(at url: URL) {
+		if url.pathExtension.lowercased() == "png",
+		   let data = try? Data(contentsOf: url),
+		   !data.isEmpty {
+			DefaultClipboard.make().writePNG(data)
+			return
+		}
+		if SystemClipboardClient.isDirectSystemPasteboardForbidden {
+			DefaultClipboard.make().writeString(url.path)
+			return
+		}
+		let pasteboard = NSPasteboard.general
+		pasteboard.clearContents()
+		pasteboard.writeObjects([url as NSURL])
+	}
+}
+
+final class LibraryQuickLookPresenter: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+	static let shared = LibraryQuickLookPresenter()
+
+	private var previewURLs: [URL] = []
+
+	func preview(url: URL) {
+		preview(urls: [url], initialIndex: 0)
+	}
+
+	func preview(urls: [URL], initialIndex: Int = 0) {
+		guard !urls.isEmpty else { return }
+		previewURLs = urls
+		guard let panel = QLPreviewPanel.shared() else { return }
+		panel.dataSource = self
+		panel.delegate = self
+		panel.currentPreviewItemIndex = min(max(0, initialIndex), urls.count - 1)
+		panel.reloadData()
+		panel.makeKeyAndOrderFront(nil)
+	}
+
+	func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+		previewURLs.count
+	}
+
+	func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+		guard previewURLs.indices.contains(index) else { return nil }
+		return previewURLs[index] as NSURL
 	}
 }
 
@@ -901,13 +1131,13 @@ struct SidebarMediaView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
-			LibrarySearchFilterHeader(
+		VStack(alignment: .leading, spacing: 0) {
+			LibraryPopoverFilterHeader(
 				searchPlaceholder: "Search Media…",
 				filterTitle: "Filter Media",
 				filterHelp: "Filter Media",
 				searchQuery: $searchQuery,
-				isFiltering: $isFiltering,
+				isFilterPresented: $isFiltering,
 				hasActiveFilters: !selectedKinds.isEmpty,
 				embedded: true,
 				colors: colors
@@ -944,33 +1174,40 @@ struct SidebarMediaView: View {
 						Button("Reset Filters") {
 							selectedKinds.removeAll()
 						}
-						.buttonStyle(.plain)
+						.buttonStyle(ArcPressableButtonStyle())
 						.font(.system(size: 11.5, weight: .medium))
 						.foregroundColor(secondaryInk)
 						Spacer()
 					}
 				}
 			}
+			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
+			.padding(.top, HistoryLayoutMetrics.horizontalInset)
+			.padding(.bottom, 6)
 
 			if dateSections.isEmpty {
-				VStack(spacing: 8) {
-					Image(systemName: "photo.on.rectangle.angled")
-						.font(.system(size: 24))
-						.foregroundColor(secondaryInk.opacity(0.75))
-					Text(model.libraryMediaItems.isEmpty ? "No Recent Media" : "No Matching Media")
-						.font(.system(size: 12.5, weight: .medium))
-						.foregroundColor(secondaryInk)
-				}
-				.frame(maxWidth: .infinity, maxHeight: .infinity)
+				LibraryEmptyStateView(
+					systemImage: "photo.on.rectangle.angled",
+					title: model.libraryMediaItems.isEmpty ? "Nothing here yet!" : "No matching media",
+					subtitle: model.libraryMediaItems.isEmpty
+						? "Screenshots and media from Desktop, Documents, and Downloads appear here."
+						: "Try a different search or filter.",
+					secondaryInk: secondaryInk
+				)
 			} else {
 				ScrollView(.vertical) {
 					LazyVStack(alignment: .leading, spacing: 8) {
 						ForEach(Array(dateSections.enumerated()), id: \.element.id) { index, section in
 							Text(section.title)
 								.font(.system(size: 11.5, weight: .semibold))
-								.foregroundColor(secondaryInk)
+								.foregroundColor(secondaryInk.opacity(0.9))
 								.padding(.horizontal, 4)
-								.padding(.top, index == 0 ? 2 : 10)
+								.padding(
+									.top,
+									index == 0
+										? HistoryLayoutMetrics.sectionFirstTopSpacing
+										: HistoryLayoutMetrics.sectionTopSpacing
+								)
 
 							let columns = [
 								GridItem(.flexible(minimum: 80), spacing: 10),
@@ -981,25 +1218,39 @@ struct SidebarMediaView: View {
 									MediaGridTileView(
 										item: item,
 										colors: colors,
+										onPreview: {
+											let allURLs = filteredItems.map(\.fileURL)
+											let startIndex = filteredItems.firstIndex(where: { $0.id == item.id }) ?? 0
+											LibraryQuickLookPresenter.shared.preview(urls: allURLs, initialIndex: startIndex)
+										},
 										onOpen: {
 											NSWorkspace.shared.open(item.fileURL)
 											isPresented = false
 										},
+										onCopy: {
+											LibraryMediaClipboard.copyFile(at: item.fileURL)
+										},
 										onReveal: {
 											NSWorkspace.shared.activateFileViewerSelecting([item.fileURL])
+										},
+										onHide: {
+											model.dismissLocalMediaFromStack(filePath: item.filePath)
 										}
 									)
 								}
 							}
 						}
 					}
-					.padding(.bottom, 10)
+					.padding(.leading, HistoryLayoutMetrics.horizontalInset)
+					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
+					.padding(.top, 2)
+					.padding(.bottom, 16)
 					.arcOverlayScrollbars()
 				}
+				.mask(LibraryScrollEdgeFadeMask())
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 			}
 		}
-		.padding(12)
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
 		.onAppear {
 			model.refreshLocalMedia(includeDownloadsDirectory: true)
@@ -1018,8 +1269,11 @@ enum LibraryMediaTileMetrics {
 struct MediaGridTileView: View {
 	let item: LocalMediaItem
 	let colors: BrowserColors
+	var onPreview: (() -> Void)? = nil
 	let onOpen: () -> Void
+	var onCopy: (() -> Void)? = nil
 	let onReveal: () -> Void
+	var onHide: (() -> Void)? = nil
 
 	@State private var hovered = false
 	@State private var resolvedIcon: NSImage?
@@ -1058,20 +1312,22 @@ struct MediaGridTileView: View {
 				.clipShape(RoundedRectangle(cornerRadius: LibraryMediaTileMetrics.thumbnailCornerRadius, style: .continuous))
 
 				if hovered {
-					Button(action: onReveal) {
-						Image(systemName: "folder")
-							.font(.system(size: 10.5, weight: .medium))
-							.foregroundColor(.white)
-							.frame(width: 22, height: 22)
-							.background(
-								Circle()
-									.fill(Color.black.opacity(0.66))
+					HStack(spacing: 4) {
+						if let onCopy {
+							MediaTileHoverCircleButton(
+								symbol: "doc.on.doc",
+								help: "Copy",
+								action: onCopy
 							)
+						}
+
+						MediaTileHoverCircleButton(
+							symbol: "folder",
+							help: "Reveal in Finder",
+							action: onReveal
+						)
 					}
-					.buttonStyle(.plain)
-					.focusable(false)
 					.padding(6)
-					.help("Reveal in Finder")
 				}
 			}
 
@@ -1082,8 +1338,29 @@ struct MediaGridTileView: View {
 				.truncationMode(.tail)
 		}
 		.contentShape(Rectangle())
-		.onTapGesture {
+		.onTapGesture(count: 2) {
 			onOpen()
+		}
+		.onTapGesture(count: 1) {
+			if let onPreview {
+				onPreview()
+			} else {
+				onOpen()
+			}
+		}
+		.contextMenu {
+			Button("Open") { onOpen() }
+			if let onPreview {
+				Button("Quick Look") { onPreview() }
+			}
+			if let onCopy {
+				Button("Copy") { onCopy() }
+			}
+			Button("Reveal in Finder") { onReveal() }
+			if let onHide {
+				Divider()
+				Button("Hide") { onHide() }
+			}
 		}
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
@@ -1109,6 +1386,33 @@ struct MediaGridTileView: View {
 				resolvedIcon = metadata.icon
 			}
 		}
+	}
+}
+
+private struct MediaTileHoverCircleButton: View {
+	let symbol: String
+	let help: String
+	let action: () -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			Image(systemName: symbol)
+				.font(.system(size: 10.5, weight: .medium))
+				.foregroundColor(.white)
+				.frame(width: 22, height: 22)
+				.background(
+					Circle()
+						.fill(Color.black.opacity(hovered ? 0.82 : 0.66))
+				)
+		}
+		.buttonStyle(ArcPressableButtonStyle())
+		.focusable(false)
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+		.help(help)
+		.accessibilityLabel(Text(help))
 	}
 }
 

@@ -383,6 +383,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		)
 
 		add(.openImportWizard, to: appMenu, titleOverride: "Import From…")
+		let setDefaultBrowserItem = appMenu.addItem(
+			withTitle: "Set as Default Browser",
+			action: #selector(setAsDefaultBrowser(_:)),
+			keyEquivalent: ""
+		)
+		setDefaultBrowserItem.target = self
 
 		appMenu.addItem(NSMenuItem.separator())
 
@@ -461,7 +467,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		)
 		captureFullPageItem.target = self
 		add(.capturePortrait, to: file, titleOverride: "Capture in Portrait Mode")
-		add(.savePage, to: file, titleOverride: "Save Page As…")
+		add(.savePage, to: file, titleOverride: "Save Page As…", shortcutID: "savePage")
 		add(.print, to: file, titleOverride: "Print", shortcutID: "print")
 		fileMenuItem.submenu = file
 		mainMenu.addItem(fileMenuItem)
@@ -494,6 +500,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 				defaultIsAlternate: false
 			)
 		)
+		add(.copyURLAsQuote, to: edit, titleOverride: "Copy URL as Quote", shortcutID: "copyURLAsQuote")
 
 		let pasteItem = edit.addItem(withTitle: "Paste", action: NSSelectorFromString("paste:"), keyEquivalent: "v")
 		pasteItem.keyEquivalentModifierMask = .command
@@ -517,6 +524,19 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		add(.find, to: findMenu, titleOverride: "Find…", shortcutID: "find")
 		add(.findNext, to: findMenu, titleOverride: "Find Next", shortcutID: "findNext")
 		add(.findPrevious, to: findMenu, titleOverride: "Find Previous", shortcutID: "findPrevious")
+		let useSelectionItem = findMenu.addItem(
+			withTitle: "Use Selection for Find",
+			action: NSSelectorFromString("performFindPanelAction:"),
+			keyEquivalent: "e"
+		)
+		useSelectionItem.keyEquivalentModifierMask = .command
+		useSelectionItem.tag = Int(NSFindPanelAction.setFindString.rawValue)
+		let jumpToSelectionItem = findMenu.addItem(
+			withTitle: "Jump to Selection",
+			action: NSSelectorFromString("centerSelectionInVisibleArea:"),
+			keyEquivalent: "j"
+		)
+		jumpToSelectionItem.keyEquivalentModifierMask = .command
 		findMenuItem.submenu = findMenu
 		edit.addItem(findMenuItem)
 		edit.addItem(NSMenuItem.separator())
@@ -672,8 +692,13 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		let tabs = tabsMenu
 		tabs.delegate = self
 		add(.newTab, to: tabs, titleOverride: "New Tab…", shortcutID: "newTab")
+		add(.openPeekOrLittleArc, to: tabs, titleOverride: "Open Little Arc or Peek in…", shortcutID: "openPeekOrLittleArc")
 		add(.togglePinActiveTab, to: tabs, titleOverride: "Pin Tab", shortcutID: "togglePinActiveTab")
+		add(.duplicateTab, to: tabs, titleOverride: "Duplicate", shortcutID: "duplicateTab")
+		add(.renameCurrentItem, to: tabs, titleOverride: "Rename Current Item", shortcutID: "renameCurrentItem")
 		add(.newFolder, to: tabs, titleOverride: "New Folder…", shortcutID: "newFolder")
+		add(.expandAllFolders, to: tabs, titleOverride: "Expand All Folders")
+		add(.collapseAllFolders, to: tabs, titleOverride: "Collapse All Folders")
 		tabs.addItem(NSMenuItem.separator())
 		add(
 			.selectNextTab,
@@ -683,14 +708,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			displayDefaultKeyEquivalent: UnicodeScalar(NSDownArrowFunctionKey).map(String.init),
 			displayDefaultModifierMask: [.command, .option]
 		)
-		addAlternate(
-			.selectNextTab,
-			titleOverride: "Next Tab",
-			keyEquivalent: "\t",
-			modifierMask: .control,
-			to: tabs,
-			shortcutID: "selectNextTab"
-		)
 		add(
 			.selectPreviousTab,
 			to: tabs,
@@ -698,14 +715,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			shortcutID: "selectPreviousTab",
 			displayDefaultKeyEquivalent: UnicodeScalar(NSUpArrowFunctionKey).map(String.init),
 			displayDefaultModifierMask: [.command, .option]
-		)
-		addAlternate(
-			.selectPreviousTab,
-			titleOverride: "Previous Tab",
-			keyEquivalent: "\t",
-			modifierMask: [.control, .shift],
-			to: tabs,
-			shortcutID: "selectPreviousTab"
 		)
 		add(.revealTabInSidebar, to: tabs, titleOverride: "Reveal Tab in Sidebar")
 		tabs.addItem(NSMenuItem.separator())
@@ -723,7 +732,23 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		let archive = archiveMenu
 		archive.delegate = self
 		add(.back(), to: archive, titleOverride: "Go Back", shortcutID: "back")
+		addAlternate(
+			.back(),
+			titleOverride: "Go Back",
+			keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+			modifierMask: .command,
+			to: archive,
+			shortcutID: "back"
+		)
 		add(.forward(), to: archive, titleOverride: "Go Forward", shortcutID: "forward")
+		addAlternate(
+			.forward(),
+			titleOverride: "Go Forward",
+			keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+			modifierMask: .command,
+			to: archive,
+			shortcutID: "forward"
+		)
 		archive.addItem(NSMenuItem.separator())
 		add(.showHistory, to: archive, titleOverride: "View History", shortcutID: "showHistory")
 		let viewArchiveItem = archive.addItem(
@@ -801,14 +826,14 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		add(
 			.openLibrary,
 			to: window,
-			titleOverride: "Open Library…",
+			titleOverride: "View Library",
 			keyEquivalentOverride: "L",
 			modifierMaskOverride: [.command, .shift],
 			shortcutID: "openLibrary"
 		)
-		add(.showDownloads, to: window, titleOverride: "View Downloads…", shortcutID: "showDownloads")
+		add(.showDownloads, to: window, titleOverride: "View Downloads", shortcutID: "showDownloads")
 		let viewMediaItem = window.addItem(
-			withTitle: "View Media…",
+			withTitle: "View Media",
 			action: #selector(openMediaView(_:)),
 			keyEquivalent: ""
 		)
@@ -837,6 +862,23 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		riArcHelpItem.target = self
+		help.addItem(NSMenuItem.separator())
+		let troubleshootingItem = NSMenuItem(title: "Troubleshooting", action: nil, keyEquivalent: "")
+		let troubleshootingMenu = NSMenu(title: "Troubleshooting")
+		let revealDataItem = troubleshootingMenu.addItem(
+			withTitle: "Reveal RiArc Data",
+			action: #selector(revealRiArcData(_:)),
+			keyEquivalent: ""
+		)
+		revealDataItem.target = self
+		let copyInfoItem = troubleshootingMenu.addItem(
+			withTitle: "Copy RiArc Info",
+			action: #selector(copyRiArcInfo(_:)),
+			keyEquivalent: ""
+		)
+		copyInfoItem.target = self
+		troubleshootingItem.submenu = troubleshootingMenu
+		help.addItem(troubleshootingItem)
 		helpMenuItem.submenu = help
 		mainMenu.addItem(helpMenuItem)
 	}
@@ -867,6 +909,11 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			action: NSSelectorFromString("toggleGrammarChecking:"),
 			keyEquivalent: ""
 		)
+		menu.addItem(
+			withTitle: "Correct Spelling Automatically",
+			action: NSSelectorFromString("toggleAutomaticSpellingCorrection:"),
+			keyEquivalent: ""
+		)
 		item.submenu = menu
 		return item
 	}
@@ -880,6 +927,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		menu.addItem(withTitle: "Smart Quotes", action: NSSelectorFromString("toggleAutomaticQuoteSubstitution:"), keyEquivalent: "")
 		menu.addItem(withTitle: "Smart Dashes", action: NSSelectorFromString("toggleAutomaticDashSubstitution:"), keyEquivalent: "")
 		menu.addItem(withTitle: "Smart Links", action: NSSelectorFromString("toggleAutomaticLinkDetection:"), keyEquivalent: "")
+		menu.addItem(withTitle: "Data Detectors", action: NSSelectorFromString("toggleAutomaticDataDetection:"), keyEquivalent: "")
 		menu.addItem(withTitle: "Text Replacement", action: NSSelectorFromString("toggleAutomaticTextReplacement:"), keyEquivalent: "")
 		item.submenu = menu
 		return item
@@ -1278,6 +1326,9 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		     #selector(openProfilesSettings(_:)),
 		     #selector(openShortcutsSettings(_:)),
 		     #selector(checkForUpdates(_:)),
+		     #selector(setAsDefaultBrowser(_:)),
+		     #selector(revealRiArcData(_:)),
+		     #selector(copyRiArcInfo(_:)),
 		     #selector(openHelp(_:)):
 			return true
 		default:
@@ -1288,6 +1339,26 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	@objc func toggleWarnBeforeQuitting(_ sender: Any?) {
 		preferences.warnBeforeQuitting.toggle()
 		warnBeforeQuittingMenuItem.state = preferences.warnBeforeQuitting ? .on : .off
+	}
+
+	@objc func setAsDefaultBrowser(_ sender: Any?) {
+		SettingsWindowController.shared.viewModel.requestSetAsDefaultBrowser()
+	}
+
+	@objc func revealRiArcData(_ sender: Any?) {
+		coordinator?.revealDataDirectoryInFinder()
+	}
+
+	@objc func copyRiArcInfo(_ sender: Any?) {
+		let info = coordinator.map { AppVersionInfo.resolve(api: $0.api).combinedVersionSummary }
+			?? Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+			?? "RiArc"
+		let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
+		let text = "\(info)\nmacOS \(osVersion)"
+		let pasteboard = NSPasteboard.general
+		pasteboard.clearContents()
+		pasteboard.setString(text, forType: .string)
+		coordinator?.layout.showToast("Copied RiArc Info")
 	}
 
 	@objc func openSettings(_ sender: Any?) {

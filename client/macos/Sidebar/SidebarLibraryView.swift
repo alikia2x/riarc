@@ -25,6 +25,7 @@ struct SidebarLibraryView: View {
 	var initialHistoryFilterState: HistoryBrowserFilterState? = nil
 	var initialHistoryFilterPopoverPresented: Bool = false
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -121,11 +122,14 @@ struct SidebarLibraryView: View {
 			switch model.selectedLibraryTab {
 			case .media:
 				SidebarMediaView(model: model, isPresented: $isPresented)
+					.transition(.opacity)
 			case .downloads:
 				SidebarFullDownloadsView(model: model, isPresented: $isPresented, embedded: true)
 					.id(model.snapshot.activeProfile?.id)
+					.transition(.opacity)
 			case .spaces:
 				SidebarSpacesCardSwitcherView(model: model, isPresented: $isPresented)
+					.transition(.opacity)
 			case .archives:
 				SidebarRecentArchivesView(
 					model: model,
@@ -134,6 +138,7 @@ struct SidebarLibraryView: View {
 					historyModelOverride: historyModelOverride
 				)
 					.id(model.snapshot.activeProfile?.id)
+					.transition(.opacity)
 			case .history:
 				SidebarHistoryView(
 					model: model,
@@ -144,9 +149,13 @@ struct SidebarLibraryView: View {
 					initialFilterPopoverPresented: initialHistoryFilterPopoverPresented
 				)
 					.id(model.snapshot.activeProfile?.id)
+					.transition(.opacity)
 			}
 		}
-		.id(model.selectedLibraryTab)
+		.animation(
+			(reduceMotion || ArcMotion.shouldReduceMotion) ? nil : .easeInOut(duration: 0.16),
+			value: model.selectedLibraryTab
+		)
 	}
 }
 
@@ -156,6 +165,7 @@ private struct LibraryRailItemButton: View {
 	let colors: BrowserColors
 	let action: () -> Void
 
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	var body: some View {
@@ -167,6 +177,11 @@ private struct LibraryRailItemButton: View {
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
 					.frame(width: 22, height: 20)
+					.scaleEffect(selected && !reduceMotion && !ArcMotion.shouldReduceMotion ? 1.06 : 1.0)
+					.animation(
+						(reduceMotion || ArcMotion.shouldReduceMotion) ? nil : .spring(response: 0.22, dampingFraction: 0.72),
+						value: selected
+					)
 
 				Text(tab.title)
 					.font(.system(size: SidebarLibraryView.railLabelFontSize, weight: selected ? .semibold : .medium))
@@ -191,7 +206,7 @@ private struct LibraryRailItemButton: View {
 			)
 			.contentShape(RoundedRectangle(cornerRadius: SidebarLibraryView.railItemCornerRadius, style: .continuous))
 		}
-		.buttonStyle(.plain)
+		.buttonStyle(ArcPressableButtonStyle())
 		.focusable(false)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
@@ -218,10 +233,11 @@ private struct LibraryBackButton: View {
 				)
 				.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		}
-		.buttonStyle(.plain)
+		.buttonStyle(ArcPressableButtonStyle())
 		.focusable(false)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
+		.arcPillTooltip(ArcTooltipContent(title: "Exit Library"), isHovered: hovered, placement: .above)
 		.accessibilityLabel(Text("Exit Library"))
 	}
 }

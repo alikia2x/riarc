@@ -4,6 +4,11 @@ import SwiftUI
 protocol LittleArcWindowDelegate: AnyObject {
 	func littleArcWindowDidRequestClose(_ controller: LittleArcWindowController)
 	func littleArcWindowDidRequestPromote(_ controller: LittleArcWindowController, toSpaceID spaceID: UUID?)
+	func littleArcWindowDidRequestPromote(
+		_ controller: LittleArcWindowController,
+		toSpaceID spaceID: UUID?,
+		destination: LittleArcPromoteDestination
+	)
 	func littleArcWindowDidRequestNavigate(_ controller: LittleArcWindowController, input: String)
 	func littleArcWindowDidRequestBack(_ controller: LittleArcWindowController)
 	func littleArcWindowDidRequestForward(_ controller: LittleArcWindowController)
@@ -16,6 +21,16 @@ protocol LittleArcWindowDelegate: AnyObject {
 		didRespondToPermission requestID: UInt64,
 		decision: ri_permission_decision
 	)
+}
+
+extension LittleArcWindowDelegate {
+	func littleArcWindowDidRequestPromote(
+		_ controller: LittleArcWindowController,
+		toSpaceID spaceID: UUID?,
+		destination: LittleArcPromoteDestination
+	) {
+		littleArcWindowDidRequestPromote(controller, toSpaceID: spaceID)
+	}
 }
 
 final class LittleArcWindow: NSWindow {
@@ -170,6 +185,7 @@ final class LittleArcContentView: NSView {
 	let model: LittleArcWindowModel
 	let topBarHostingView: NSHostingView<LittleArcTopBarView>
 	let blankStateHostingView: NSHostingView<LittleArcBlankStateView>
+	let downloadsTrayHostingView: NSHostingView<LittleArcDownloadsTrayView>
 	let webHostView = StageWebHostView()
 	let recoveryModel = StageRecoveryOverlayModel()
 	let recoveryHostingView: NSHostingView<StageRecoveryOverlayView>
@@ -179,6 +195,7 @@ final class LittleArcContentView: NSView {
 		self.model = model
 		self.topBarHostingView = NSHostingView(rootView: LittleArcTopBarView(model: model))
 		self.blankStateHostingView = NSHostingView(rootView: LittleArcBlankStateView(model: model))
+		self.downloadsTrayHostingView = NSHostingView(rootView: LittleArcDownloadsTrayView(model: model))
 		self.recoveryHostingView = NSHostingView(rootView: StageRecoveryOverlayView(model: recoveryModel))
 		super.init(frame: frame)
 
@@ -191,18 +208,22 @@ final class LittleArcContentView: NSView {
 		if #available(macOS 13.0, *) {
 			topBarHostingView.sizingOptions = []
 			blankStateHostingView.sizingOptions = []
+			downloadsTrayHostingView.sizingOptions = []
 			recoveryHostingView.sizingOptions = []
 		}
 		if #available(macOS 13.3, *) {
 			topBarHostingView.safeAreaRegions = []
 			blankStateHostingView.safeAreaRegions = []
+			downloadsTrayHostingView.safeAreaRegions = []
 			recoveryHostingView.safeAreaRegions = []
 		}
 
 		recoveryHostingView.isHidden = true
+		downloadsTrayHostingView.isHidden = model.downloads.isEmpty
 		addSubview(webHostView)
 		addSubview(blankStateHostingView)
 		addSubview(recoveryHostingView)
+		addSubview(downloadsTrayHostingView)
 		addSubview(topBarHostingView)
 		addSubview(trafficLightsView)
 		updateBlankStateVisibility()
@@ -210,6 +231,14 @@ final class LittleArcContentView: NSView {
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func updateDownloadsTrayVisibility() {
+		let shouldHide = model.downloads.isEmpty
+		if downloadsTrayHostingView.isHidden != shouldHide {
+			downloadsTrayHostingView.isHidden = shouldHide
+			needsLayout = true
+		}
+	}
 
 	func updateBlankStateVisibility() {
 		let shouldShowBlank = model.isBlankPage && !recoveryModel.isPresented
@@ -241,21 +270,28 @@ final class LittleArcContentView: NSView {
 		super.layout()
 		guard bounds.width > 0 && bounds.height > 0 else { return }
 		let barHeight = min(LittleArcTopBarView.height, bounds.height)
-		let contentHeight = max(0, bounds.height - barHeight)
+		let trayHeight = model.downloads.isEmpty ? 0 : min(LittleArcDownloadsTrayView.trayHeight, max(0, bounds.height - barHeight))
+		let contentHeight = max(0, bounds.height - barHeight - trayHeight)
 
 		topBarHostingView.frame = NSRect(
 			x: 0,
-			y: contentHeight,
+			y: bounds.height - barHeight,
 			width: bounds.width,
 			height: barHeight
 		)
 		trafficLightsView.frame = NSRect(
 			x: 14,
-			y: contentHeight + ((barHeight - 16) / 2.0).rounded(),
+			y: bounds.height - barHeight + ((barHeight - 16) / 2.0).rounded(),
 			width: 56,
 			height: 16
 		)
-		let stageRect = NSRect(x: 0, y: 0, width: bounds.width, height: contentHeight)
+		downloadsTrayHostingView.frame = NSRect(
+			x: 0,
+			y: 0,
+			width: bounds.width,
+			height: trayHeight
+		)
+		let stageRect = NSRect(x: 0, y: trayHeight, width: bounds.width, height: contentHeight)
 		webHostView.frame = stageRect
 		blankStateHostingView.frame = stageRect
 		recoveryHostingView.frame = stageRect
@@ -263,8 +299,23 @@ final class LittleArcContentView: NSView {
 }
 
 final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
-	static let defaultContentSize = NSSize(width: 740, height: 620)
-	static let minimumWindowSize = NSSize(width: 440, height: 360)
+	static let defaultContentSize = NSSize(width: 1185, height: 832)
+	static let blankContentSize = NSSize(width: 490, height: 329)
+	static let minimumWindowSize = NSSize(width: 600, height: 490)
+	static let cascadeStep = CGPoint(x: 30, y: -30)
+
+	static func clampedInitialSize(isBlank: Bool, visibleScreenFrame: NSRect) -> NSSize {
+		let desired = isBlank ? blankContentSize : defaultContentSize
+		guard visibleScreenFrame.width > 0 && visibleScreenFrame.height > 0 else {
+			return desired
+		}
+		let maxW = max(320, visibleScreenFrame.width - 24)
+		let maxH = max(240, visibleScreenFrame.height - 24)
+		return NSSize(
+			width: min(desired.width, maxW).rounded(),
+			height: min(desired.height, maxH).rounded()
+		)
+	}
 
 	let tabHandle: ri_handle
 	let profileID: UUID
@@ -310,7 +361,11 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 			model.beginEditingURL()
 		}
 
-		let initialRect = NSRect(origin: .zero, size: Self.defaultContentSize)
+		let isBlankLaunch = urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+			|| urlString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "about:blank"
+		let screenFrame = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let initialSize = Self.clampedInitialSize(isBlank: isBlankLaunch, visibleScreenFrame: screenFrame)
+		let initialRect = NSRect(origin: .zero, size: initialSize)
 		self.contentContainer = LittleArcContentView(model: model, frame: initialRect)
 
 		let littleWindow = LittleArcWindow(
@@ -322,7 +377,7 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		littleWindow.titleVisibility = .hidden
 		littleWindow.titlebarAppearsTransparent = true
 		littleWindow.isMovableByWindowBackground = true
-		littleWindow.minSize = Self.minimumWindowSize
+		littleWindow.minSize = isBlankLaunch ? Self.blankContentSize : Self.minimumWindowSize
 		littleWindow.isReleasedWhenClosed = false
 		littleWindow.title = Self.resolvedWindowTitle(title: title, urlString: urlString)
 		littleWindow.contentView = contentContainer
@@ -396,6 +451,15 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 			guard let self else { return }
 			self.delegate?.littleArcWindowDidRequestPromote(self, toSpaceID: spaceID)
 		}
+		model.onPromoteToSpaceWithDestination = { [weak self] spaceID, destination in
+			guard let self else { return }
+			self.delegate?.littleArcWindowDidRequestPromote(self, toSpaceID: spaceID, destination: destination)
+		}
+		model.onDismissDownload = { [weak self] id in
+			guard let self else { return }
+			self.model.downloads.removeAll { $0.id == id }
+			self.contentContainer.updateDownloadsTrayVisibility()
+		}
 		model.onCancelEmptyOrClose = { [weak self] in
 			self?.requestClose()
 		}
@@ -451,11 +515,33 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		model.loadProgress = clamped
 	}
 
+	func updateDownloads(_ items: [LittleArcDownloadItem]) {
+		model.downloads = items
+		contentContainer.updateDownloadsTrayVisibility()
+	}
+
+	func expandFromBlankIfNeeded() {
+		guard let window, !model.isBlankPage else { return }
+		if window.minSize != Self.minimumWindowSize {
+			window.minSize = Self.minimumWindowSize
+		}
+		let screenFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let current = window.frame
+		if current.width <= Self.blankContentSize.width + 40 && current.height <= Self.blankContentSize.height + 40 {
+			let targetSize = Self.clampedInitialSize(isBlank: false, visibleScreenFrame: screenFrame)
+			let nextOriginX = max(screenFrame.minX + 12, min(screenFrame.maxX - 12 - targetSize.width, current.midX - targetSize.width / 2))
+			let nextOriginY = max(screenFrame.minY + 12, min(screenFrame.maxY - 12 - targetSize.height, current.maxY - targetSize.height))
+			let nextFrame = NSRect(x: nextOriginX.rounded(), y: nextOriginY.rounded(), width: targetSize.width, height: targetSize.height)
+			window.setFrame(nextFrame, display: true, animate: ArcMotion.shouldAnimate(window: window))
+		}
+	}
+
 	func updateProvisionalURL(_ urlString: String?) {
 		provisionalURL = urlString
 		if let urlString, !urlString.isEmpty, urlString.lowercased() != "about:blank" {
 			model.urlString = urlString
 			contentContainer.updateBlankStateVisibility()
+			expandFromBlankIfNeeded()
 			window?.title = Self.resolvedWindowTitle(title: currentTitle, urlString: urlString)
 		}
 	}
@@ -471,6 +557,7 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		}
 		model.urlString = urlString
 		contentContainer.updateBlankStateVisibility()
+		expandFromBlankIfNeeded()
 		window?.title = Self.resolvedWindowTitle(title: currentTitle, urlString: urlString)
 	}
 
@@ -551,8 +638,12 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
 		let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-		// Escape closes when blank/empty or cancels URL editing.
+		// Escape closes open popovers, cancels URL editing on loaded pages, or dismisses Little Arc.
 		if event.keyCode == 53 && mods.isEmpty {
+			if model.hasAnyOpenPopover {
+				model.dismissAllPopovers()
+				return true
+			}
 			if model.isEditingURL {
 				if model.isBlankPage {
 					requestClose()
@@ -561,11 +652,8 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 				}
 				return true
 			}
-			if model.isBlankPage {
-				requestClose()
-				return true
-			}
-			return false
+			requestClose()
+			return true
 		}
 
 		// Cmd+W closes Little Arc cleanly.

@@ -11,6 +11,45 @@ final class PassThroughToastContainerView: NSView {
     weak var interactiveButton: NSView?
     var extraInteractiveButtons: [NSView] = []
     var isInteractive = true
+    var onHoverChanged: ((Bool) -> Void)?
+    private var hoverTrackingArea: NSTrackingArea?
+    private(set) var isPointerHovered = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !isHidden, !isPointerHovered else { return }
+        isPointerHovered = true
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard isPointerHovered else { return }
+        isPointerHovered = false
+        onHoverChanged?(false)
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden && isPointerHovered {
+                isPointerHovered = false
+                onHoverChanged?(false)
+            }
+        }
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, isInteractive else { return nil }
@@ -193,6 +232,7 @@ final class PassThroughChromeView: NSView {
 final class ArcLayoutContainerView: NSView {
     static let stageInset: CGFloat = 8
     static let topStageInset: CGFloat = 9
+    static let floatingSidebarInset: CGFloat = 5
     static let toastAnchorEdgeInset: CGFloat = 14
     static let toastEntranceScale: CGFloat = 0.55
     static let toastEntranceVerticalOffset: CGFloat = -34
@@ -313,6 +353,10 @@ final class ArcLayoutContainerView: NSView {
     let toastIcon = NSImageView()
     private(set) var activeToastIconSymbolName: String?
     private var toastTimer: Timer?
+    private var toastTimerFireDate: Date?
+    private var toastRemainingDuration: TimeInterval = 0
+    private(set) var isPointerHoveringToast = false
+    private var noiseTextureObserver: NSObjectProtocol?
     private var activeToastDuration: TimeInterval = 2.0
     private var activeSharePicker: NSSharingServicePicker?
     var onPresentToastSharePicker: ((URL, NSView) -> Bool)?
@@ -389,7 +433,21 @@ final class ArcLayoutContainerView: NSView {
         addSubview(bezelProgressView)
         addSubview(inlineURLBar)
         configureToastView()
+        toastContainer.onHoverChanged = { [weak self] hovered in
+            self?.handleToastHoverChanged(hovered)
+        }
         addSubview(toastContainer)
+        noiseTextureObserver = NotificationCenter.default.addObserver(
+            forName: BrowserAppearance.noiseTextureDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.themeNoiseLayer.backgroundColor = BrowserAppearance.noisePatternCGColor
+            CATransaction.commit()
+        }
         addSubview(commandBar)
         addSubview(tabSwitcherHUD)
         addSubview(windowBorderView)
@@ -479,6 +537,13 @@ final class ArcLayoutContainerView: NSView {
                 self.onSidebarWidthCommitted?(self.presentation.width)
             }
         }
+        sidebarResizeHandle.onDoubleClickReset = { [weak self] in
+            guard let self else { return }
+            var p = self.presentation
+            p.resize(to: SidebarPresentation.defaultWidth)
+            self.apply(p, animated: true)
+            self.onSidebarWidthCommitted?(p.width)
+        }
         libraryStageDismissOverlay.onClickDismiss = { [weak self] in
             self?.sidebar.model.closeLibrary()
         }
@@ -560,8 +625,15 @@ final class ArcLayoutContainerView: NSView {
 
     private func syncStageChromeVisibility() {
         let hideOuterChrome = stage.isSplitMode || isHTML5FullScreen
-        stageShadowView.isHidden = hideOuterChrome || stage.showsEmptyBackdrop
+        stageShadowView.isHidden = hideOuterChrome
         stageBorderView.isHidden = hideOuterChrome
+        let colors = BrowserAppearance.colors(for: effectiveAppearance)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stageShadowView.layer?.shadowOpacity = stage.showsEmptyBackdrop
+            ? colors.stageShadowOpacity * 0.55
+            : colors.stageShadowOpacity
+        CATransaction.commit()
         syncWindowCornerChrome()
     }
 
@@ -739,12 +811,12 @@ final class ArcLayoutContainerView: NSView {
             if !peekCard.isHiddenOrHasHiddenAncestor,
                peekCard.bounds.width > 0,
                peekCard.bounds.height > 0 {
-                let topBarHeight = min(StagePeekContainerView.topBarHeight, peekCard.bounds.height)
+                let anchorHeight = min(28, peekCard.bounds.height)
                 let peekRect = NSRect(
                     x: 16,
-                    y: max(0, peekCard.bounds.maxY - topBarHeight),
+                    y: max(0, peekCard.bounds.maxY - anchorHeight),
                     width: 24,
-                    height: max(1, topBarHeight)
+                    height: max(1, anchorHeight)
                 )
                 return (peekCard, peekRect)
             }
@@ -1104,10 +1176,33 @@ final class ArcLayoutContainerView: NSView {
     private func scheduleToastAutoDismiss(duration: TimeInterval) {
         toastTimer?.invalidate()
         toastTimer = nil
+        toastTimerFireDate = nil
+        toastRemainingDuration = duration
         guard duration > 0 else { return }
+        guard !isPointerHoveringToast else { return }
+        toastTimerFireDate = Date().addingTimeInterval(duration)
         toastTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
-            guard let self, !self.isSharingToastURL else { return }
+            guard let self, !self.isSharingToastURL, !self.isPointerHoveringToast else { return }
+            self.toastTimerFireDate = nil
+            self.toastRemainingDuration = 0
             self.dismissToast()
+        }
+    }
+
+    private func handleToastHoverChanged(_ hovered: Bool) {
+        guard isPointerHoveringToast != hovered else { return }
+        isPointerHoveringToast = hovered
+        guard isToastVisible, !isSharingToastURL else { return }
+        if hovered {
+            if let fireDate = toastTimerFireDate {
+                toastRemainingDuration = max(0.35, fireDate.timeIntervalSinceNow)
+            }
+            toastTimer?.invalidate()
+            toastTimer = nil
+            toastTimerFireDate = nil
+        } else if activeToastDuration > 0 {
+            let resumeDelay = toastRemainingDuration > 0 ? toastRemainingDuration : activeToastDuration
+            scheduleToastAutoDismiss(duration: resumeDelay)
         }
     }
 
@@ -1527,12 +1622,14 @@ final class ArcLayoutContainerView: NSView {
         }
         let targetDocking: CGFloat = resolvedPresentation.effectiveStageDocked ? 1 : 0
         let allowAnimation = animated && !ArcMotion.shouldReduceMotion
+        var drivingDockingSlideExternally = false
 
         if geometryChanged || (!animated && (dockingProgress != targetDocking || animatedSidebarWidth != targetWidth)) {
             if dockingProgress != targetDocking {
                 dockingAnimation?.stop()
                 dockingAnimation = nil
                 if allowAnimation {
+                    drivingDockingSlideExternally = true
                     let start = dockingProgress
                     let animation = SidebarDockingAnimation(hostView: self, update: { [weak self] progress in
                         guard let self else { return }
@@ -1543,6 +1640,7 @@ final class ArcLayoutContainerView: NSView {
                         self.dockingAnimation = nil
                         self.dockingProgress = self.presentation.effectiveStageDocked ? 1 : 0
                         self.applyAnimatedLayoutStep()
+                        self.sidebar.finalizeDockingSlide()
                         self.window?.invalidateCursorRects(for: self.sidebarResizeHandle)
                     })
                     dockingAnimation = animation
@@ -1589,7 +1687,11 @@ final class ArcLayoutContainerView: NSView {
         }
         stage.setSidebarCollapsed(!resolvedPresentation.pinned)
         syncLibraryStageDismissOverlay()
-        sidebar.apply(resolvedPresentation, animated: animated)
+        sidebar.apply(
+            resolvedPresentation,
+            animated: animated,
+            driveDockingSlideExternally: drivingDockingSlideExternally
+        )
         updateSidebarResizeHandleLayout()
         if stage.permissionModel.isPresented {
             syncPermissionPopover()
@@ -1734,9 +1836,10 @@ final class ArcLayoutContainerView: NSView {
             stageRect = NSRect(x: leading, y: inset, width: max(0, bounds.width - leading - inset),
                                height: max(0, bounds.height - inset - topInset))
         }
-        let sidebarOriginX: CGFloat = presentation.effectiveStageDocked ? 0 : inset
-        let sidebarOriginY: CGFloat = presentation.effectiveStageDocked ? 0 : inset
-        let sidebarTopInset: CGFloat = presentation.effectiveStageDocked ? 0 : inset
+        let sidebarInset = Self.floatingSidebarInset
+        let sidebarOriginX: CGFloat = presentation.effectiveStageDocked ? 0 : sidebarInset
+        let sidebarOriginY: CGFloat = presentation.effectiveStageDocked ? 0 : sidebarInset
+        let sidebarTopInset: CGFloat = presentation.effectiveStageDocked ? 0 : sidebarInset
         let sidebarRect = NSRect(
             x: sidebarOriginX,
             y: sidebarOriginY,
@@ -1765,6 +1868,11 @@ final class ArcLayoutContainerView: NSView {
         if libraryStageDismissOverlay.frame != stageRect { libraryStageDismissOverlay.frame = stageRect }
         if stageSplitDropOverlay.frame != stageRect { stageSplitDropOverlay.frame = stageRect }
         if sidebar.frame != sidebarRect { sidebar.frame = sidebarRect }
+        if dockingAnimation != nil && !isHTML5FullScreen {
+            let leading = (inset * (1 - dockingProgress) + activeSidebarWidth * dockingProgress).rounded()
+            let lockedTranslationX = leading - activeSidebarWidth - sidebarOriginX
+            sidebar.setDockingTranslationX(lockedTranslationX)
+        }
         CATransaction.commit()
     }
 
@@ -1829,6 +1937,9 @@ final class ArcLayoutContainerView: NSView {
     }
 
     deinit {
+        if let noiseTextureObserver {
+            NotificationCenter.default.removeObserver(noiseTextureObserver)
+        }
         permissionPopoverController.dismiss()
         toastTimer?.invalidate()
         dockingAnimation?.stop()
@@ -2023,6 +2134,7 @@ final class SidebarResizeHandle: NSView {
     var onBegin: (() -> Void)?
     var onResizeDelta: ((CGFloat) -> Void)?
     var onEnd: (() -> Void)?
+    var onDoubleClickReset: (() -> Void)?
     private var startWindowX: CGFloat?
     private var windowResignObserver: NSObjectProtocol?
     private var windowCloseObserver: NSObjectProtocol?
@@ -2052,6 +2164,11 @@ final class SidebarResizeHandle: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            cancelDragIfNeeded()
+            onDoubleClickReset?()
+            return
+        }
         if startWindowX != nil {
             cancelDragIfNeeded()
         }

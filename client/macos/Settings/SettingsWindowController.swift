@@ -40,6 +40,7 @@ final class SettingsViewModel: ObservableObject {
 	weak var actionDelegate: SettingsActionDelegate?
 	var onSelectTab: ((SettingsTab) -> Void)?
 	var onRequestCreateProfileModal: (() -> Void)?
+	var onRequestDeleteProfileModal: ((ProfileRecord, @escaping () -> Void) -> Void)?
 	var downloadDirectoryPicker: (() -> String?)? = {
 		guard NSApp?.activationPolicy() != .prohibited else { return nil }
 		let panel = NSOpenPanel()
@@ -52,14 +53,22 @@ final class SettingsViewModel: ObservableObject {
 		return panel.runModal() == .OK ? panel.url?.path : nil
 	}
 
-	func chooseDownloadDirectory() {
+	func chooseDownloadDirectory(forProfileID profileID: UUID? = nil) {
 		if let path = downloadDirectoryPicker?(), !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-			preferences.downloadDirectoryPath = path
+			if let profileID {
+				preferences.setDownloadDirectoryPath(path, forProfileID: profileID)
+			} else {
+				preferences.downloadDirectoryPath = path
+			}
 		}
 	}
 
-	func resetDownloadDirectory() {
-		preferences.downloadDirectoryPath = ""
+	func resetDownloadDirectory(forProfileID profileID: UUID? = nil) {
+		if let profileID {
+			preferences.setDownloadDirectoryPath("", forProfileID: profileID)
+		} else {
+			preferences.downloadDirectoryPath = ""
+		}
 	}
 
 	@Published var selectedTab: SettingsTab = .general
@@ -299,10 +308,52 @@ final class SettingsViewModel: ObservableObject {
 		spaceCount(for: profileID) > 0
 	}
 
+	func isDefaultProfile(_ profileID: UUID) -> Bool {
+		guard let profile = profiles.first(where: { $0.id == profileID }) else { return false }
+		if profile.engineKey == "default" {
+			return true
+		}
+		return profiles.first?.id == profileID
+	}
+
+	func canDeleteProfile(_ profileID: UUID) -> Bool {
+		guard profiles.count > 1, !isDefaultProfile(profileID) else { return false }
+		return spaceCount(for: profileID) == 0
+	}
+
+	func deleteProfileDisabledReason(_ profileID: UUID) -> String? {
+		if isDefaultProfile(profileID) {
+			return "The Default Profile cannot be deleted."
+		}
+		if spaceCount(for: profileID) > 0 {
+			return "Only Profiles not assigned to any Spaces can be deleted."
+		}
+		if profiles.count <= 1 {
+			return "At least one Profile must remain."
+		}
+		return nil
+	}
+
+	func requestDeleteSelectedProfile() {
+		guard let target = selectedProfile, canDeleteProfile(target.id) else { return }
+		if let onRequestDeleteProfileModal {
+			onRequestDeleteProfileModal(target) { [weak self] in
+				self?.deleteProfile(target.id)
+			}
+		} else {
+			deleteProfile(target.id)
+		}
+	}
+
 	func deleteSelectedProfile() {
-		guard profiles.count > 1, let target = selectedProfile else { return }
-		actionDelegate?.settingsDeleteProfile(target.id)
-		profiles.removeAll { $0.id == target.id }
+		guard let target = selectedProfile, canDeleteProfile(target.id) else { return }
+		deleteProfile(target.id)
+	}
+
+	private func deleteProfile(_ profileID: UUID) {
+		guard canDeleteProfile(profileID) else { return }
+		actionDelegate?.settingsDeleteProfile(profileID)
+		profiles.removeAll { $0.id == profileID }
 		if actionDelegate != nil {
 			reloadFromDelegate()
 		}
@@ -483,6 +534,9 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		viewModel.onRequestCreateProfileModal = { [weak self] in
 			self?.presentCreateProfileModal()
 		}
+		viewModel.onRequestDeleteProfileModal = { [weak self] profile, confirmDelete in
+			self?.presentDeleteProfileModal(profile: profile, onConfirm: confirmDelete)
+		}
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -530,6 +584,28 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 				self?.viewModel.createProfile(name: name)
 			}
 		)
+	}
+
+	func presentDeleteProfileModal(profile: ProfileRecord, onConfirm: @escaping () -> Void) {
+		guard let window else { return }
+		ArcModalPresenter.present(
+			in: window,
+			id: .deleteProfile(profile.id),
+			accessibilityIdentifier: "deleteProfileModalOverlay",
+			focusOverlayImmediately: true,
+			onConfirm: onConfirm
+		) { dismissOverlay in
+			DeleteProfileModalView(
+				profileName: profile.name,
+				onDelete: {
+					dismissOverlay()
+					onConfirm()
+				},
+				onCancel: {
+					dismissOverlay()
+				}
+			)
+		}
 	}
 
 	private func enforceFixedWindowSize(_ window: NSWindow) {

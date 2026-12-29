@@ -6,6 +6,9 @@ enum ArcModalID: Equatable {
 	case editPinnedURL(UUID)
 	case deleteSpace(UUID)
 	case deleteFolder(UUID)
+	case clearArchives
+	case clearHistory
+	case deleteProfile(UUID)
 	case quitConfirmation
 	case extensionPrompt(UInt64)
 	case importWizard
@@ -30,12 +33,12 @@ enum ArcModalPalette {
 	static let cardVerticalPadding: CGFloat = 24
 	static let cardCornerRadius: CGFloat = 16
 	static let defaultCardWidth: CGFloat = 420
-	static let presentDuration: TimeInterval = 0.22
-	static let dismissDuration: TimeInterval = 0.19
-	static let enterCardScale: CGFloat = 0.97
+	static let presentDuration: TimeInterval = 0.18
+	static let dismissDuration: TimeInterval = 0.15
+	static let enterCardScale: CGFloat = 0.96
 	static let exitCardScale: CGFloat = 0.98
-	static let enterCardOffsetY: CGFloat = -16
-	static let exitCardOffsetY: CGFloat = -14
+	static let enterCardOffsetY: CGFloat = -4
+	static let exitCardOffsetY: CGFloat = -2
 	static let hiddenCardScale: CGFloat = enterCardScale
 	static let hiddenCardOffsetY: CGFloat = enterCardOffsetY
 
@@ -176,6 +179,24 @@ struct ArcKeycapHintPill: View {
 	}
 }
 
+struct ArcPressableButtonStyle: ButtonStyle {
+	var pressedScale: CGFloat = 0.96
+	var pressedOpacity: Double = 0.88
+
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	func makeBody(configuration: Configuration) -> some View {
+		let shouldAnimate = !reduceMotion && !ArcMotion.shouldReduceMotion
+		configuration.label
+			.scaleEffect(configuration.isPressed && shouldAnimate ? pressedScale : 1.0)
+			.opacity(configuration.isPressed ? pressedOpacity : 1.0)
+			.animation(
+				shouldAnimate ? .easeOut(duration: 0.10) : nil,
+				value: configuration.isPressed
+			)
+	}
+}
+
 struct ArcModalButton: View {
 	let title: String
 	let role: ArcModalButtonRole
@@ -270,7 +291,7 @@ struct ArcModalButton: View {
 			)
 			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		}
-		.buttonStyle(.plain)
+		.buttonStyle(ArcPressableButtonStyle())
 		.disabled(!isEnabled)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
@@ -1554,6 +1575,174 @@ struct DeleteSpaceModalView: View {
 				)
 			}
 			.padding(.top, 12)
+		}
+	}
+}
+
+// MARK: - Clear Archive Confirmation Modal
+
+struct ClearArchivesModalView: View {
+	let onConfirm: () -> Void
+	let onCancel: () -> Void
+
+	@Environment(\.colorScheme) private var colorScheme
+
+	private var isDark: Bool {
+		colorScheme == .dark
+	}
+
+	var body: some View {
+		ArcModalCard(width: ArcModalPalette.defaultCardWidth, onBackdropCancel: onCancel) {
+			ArcModalAppIconBadge()
+				.padding(.bottom, 2)
+
+			VStack(alignment: .leading, spacing: 8) {
+				Text("Are you sure you'd like to Clear Archive?")
+					.font(.system(size: 16, weight: .bold))
+					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
+
+				Text("This action is permanent.")
+					.font(.system(size: 13, weight: .regular))
+					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+					.lineSpacing(2.5)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+
+			HStack(spacing: 8) {
+				Spacer(minLength: 0)
+
+				ArcModalButton(
+					title: "Cancel",
+					role: .secondary,
+					keycap: .escape,
+					accessibilityID: "clearArchivesModalCancelButton",
+					action: onCancel
+				)
+
+				ArcModalButton(
+					title: "Clear Archive",
+					role: .destructive,
+					keycap: .returnKey,
+					accessibilityID: "clearArchivesModalConfirmButton",
+					action: onConfirm
+				)
+			}
+			.padding(.top, 6)
+		}
+	}
+}
+
+// MARK: - Clear History Confirmation Modal
+
+struct ClearHistoryModalView: View {
+	var profileName: String? = nil
+	let onConfirm: () -> Void
+	let onCancel: () -> Void
+
+	@Environment(\.colorScheme) private var colorScheme
+
+	private var isDark: Bool {
+		colorScheme == .dark
+	}
+
+	private var detailText: String {
+		if let profileName = profileName?.trimmingCharacters(in: .whitespacesAndNewlines), !profileName.isEmpty {
+			return "This action is permanent for \u{201C}\(profileName)\u{201D}."
+		}
+		return "This action is permanent."
+	}
+
+	var body: some View {
+		ArcModalCard(width: ArcModalPalette.defaultCardWidth, onBackdropCancel: onCancel) {
+			ArcModalAppIconBadge()
+				.padding(.bottom, 2)
+
+			VStack(alignment: .leading, spacing: 8) {
+				Text("Are you sure you'd like to Clear History?")
+					.font(.system(size: 16, weight: .bold))
+					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
+
+				Text(detailText)
+					.font(.system(size: 13, weight: .regular))
+					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+					.lineSpacing(2.5)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+
+			HStack(spacing: 8) {
+				Spacer(minLength: 0)
+
+				ArcModalButton(
+					title: "Cancel",
+					role: .secondary,
+					keycap: .escape,
+					accessibilityID: "clearHistoryModalCancelButton",
+					action: onCancel
+				)
+
+				ArcModalButton(
+					title: "Clear History",
+					role: .destructive,
+					keycap: .returnKey,
+					accessibilityID: "clearHistoryModalConfirmButton",
+					action: onConfirm
+				)
+			}
+			.padding(.top, 6)
+		}
+	}
+}
+
+// MARK: - Delete Profile Confirmation Modal
+
+struct DeleteProfileModalView: View {
+	let profileName: String
+	let onDelete: () -> Void
+	let onCancel: () -> Void
+
+	@Environment(\.colorScheme) private var colorScheme
+
+	private var isDark: Bool {
+		colorScheme == .dark
+	}
+
+	var body: some View {
+		ArcModalCard(width: ArcModalPalette.defaultCardWidth, onBackdropCancel: onCancel) {
+			ArcModalAppIconBadge()
+				.padding(.bottom, 2)
+
+			VStack(alignment: .leading, spacing: 8) {
+				Text("Delete your \u{201C}\(profileName)\u{201D} Profile?")
+					.font(.system(size: 16, weight: .bold))
+					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
+
+				Text("This action is permanent.")
+					.font(.system(size: 13, weight: .regular))
+					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+					.lineSpacing(2.5)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+
+			HStack(spacing: 8) {
+				Spacer(minLength: 0)
+
+				ArcModalButton(
+					title: "Cancel",
+					role: .secondary,
+					keycap: .escape,
+					accessibilityID: "deleteProfileModalCancelButton",
+					action: onCancel
+				)
+
+				ArcModalButton(
+					title: "Delete",
+					role: .destructive,
+					keycap: .returnKey,
+					accessibilityID: "deleteProfileModalConfirmButton",
+					action: onDelete
+				)
+			}
+			.padding(.top, 6)
 		}
 	}
 }

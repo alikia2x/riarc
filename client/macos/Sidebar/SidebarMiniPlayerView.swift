@@ -351,6 +351,7 @@ final class SidebarMiniPlayerTracker {
 	private var lastControlledSeqByItemID: [UUID: UInt64] = [:]
 	private var lastKnownHandleByItemID: [UUID: ri_handle] = [:]
 	private var previouslyAudibleItemIDs: Set<UUID> = []
+	private var dismissedHandleByItemID: [UUID: ri_handle] = [:]
 	private var retained: RetainedMedia?
 	private(set) var currentItem: SidebarMiniPlayerItem?
 
@@ -362,8 +363,13 @@ final class SidebarMiniPlayerTracker {
 	func reconcile(
 		activeProfileID: UUID?,
 		activeItemID: UUID?,
+		activeSplitItemIDs: Set<UUID> = [],
 		candidates: [SidebarMiniPlayerCandidate]
 	) {
+		var excludedActiveIDs = activeSplitItemIDs
+		if let activeItemID {
+			excludedActiveIDs.insert(activeItemID)
+		}
 		let liveCandidatesByID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.itemID, $0) })
 		let liveIDs = Set(liveCandidatesByID.keys)
 
@@ -373,6 +379,7 @@ final class SidebarMiniPlayerTracker {
 				becameAudibleSeqByItemID.removeValue(forKey: itemID)
 				lastControlledSeqByItemID.removeValue(forKey: itemID)
 				previouslyAudibleItemIDs.remove(itemID)
+				dismissedHandleByItemID.removeValue(forKey: itemID)
 				if retained?.itemID == itemID {
 					retained = nil
 				}
@@ -381,6 +388,9 @@ final class SidebarMiniPlayerTracker {
 		becameAudibleSeqByItemID = becameAudibleSeqByItemID.filter { liveIDs.contains($0.key) }
 		lastControlledSeqByItemID = lastControlledSeqByItemID.filter { liveIDs.contains($0.key) }
 		previouslyAudibleItemIDs = previouslyAudibleItemIDs.intersection(liveIDs)
+		dismissedHandleByItemID = dismissedHandleByItemID.filter { itemID, handle in
+			liveCandidatesByID[itemID]?.handle == handle
+		}
 		lastKnownHandleByItemID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.itemID, $0.handle) })
 
 		// Track audible transitions across all live tabs.
@@ -391,14 +401,17 @@ final class SidebarMiniPlayerTracker {
 				if !wasAudible || becameAudibleSeqByItemID[candidate.itemID] == nil {
 					becameAudibleSeqByItemID[candidate.itemID] = nextSequence()
 				}
-				if !wasAudible,
-				   var currentRetained = retained,
-				   currentRetained.itemID == candidate.itemID,
-				   currentRetained.handle == candidate.handle {
-					currentRetained.isPausedByUser = false
-					currentRetained.isAwaitingPlayback = false
-					currentRetained.capturedURL = candidate.urlString
-					retained = currentRetained
+				if !wasAudible {
+					// A fresh playback start lifts a previous Mini Player dismissal.
+					dismissedHandleByItemID.removeValue(forKey: candidate.itemID)
+					if var currentRetained = retained,
+					   currentRetained.itemID == candidate.itemID,
+					   currentRetained.handle == candidate.handle {
+						currentRetained.isPausedByUser = false
+						currentRetained.isAwaitingPlayback = false
+						currentRetained.capturedURL = candidate.urlString
+						retained = currentRetained
+					}
 				}
 			} else {
 				previouslyAudibleItemIDs.remove(candidate.itemID)
@@ -412,7 +425,7 @@ final class SidebarMiniPlayerTracker {
 				retained = nil
 				reconcileResolvedItem(
 					activeProfileID: activeProfileID,
-					activeItemID: activeItemID,
+					excludedActiveIDs: excludedActiveIDs,
 					candidates: candidates,
 					liveCandidatesByID: liveCandidatesByID
 				)
@@ -435,7 +448,7 @@ final class SidebarMiniPlayerTracker {
 
 		reconcileResolvedItem(
 			activeProfileID: activeProfileID,
-			activeItemID: activeItemID,
+			excludedActiveIDs: excludedActiveIDs,
 			candidates: candidates,
 			liveCandidatesByID: liveCandidatesByID
 		)
@@ -443,7 +456,7 @@ final class SidebarMiniPlayerTracker {
 
 	private func reconcileResolvedItem(
 		activeProfileID: UUID?,
-		activeItemID: UUID?,
+		excludedActiveIDs: Set<UUID>,
 		candidates: [SidebarMiniPlayerCandidate],
 		liveCandidatesByID: [UUID: SidebarMiniPlayerCandidate]
 	) {
@@ -452,42 +465,46 @@ final class SidebarMiniPlayerTracker {
 			return
 		}
 
-		let audibleInProfile = candidates.filter {
+		let allAudibleInProfile = candidates.filter {
 			$0.profileID == activeProfileID && $0.isAudible && !$0.isPictureInPicture
 		}
 
-		if !audibleInProfile.isEmpty {
-			let selected: SidebarMiniPlayerCandidate
-			if let activeItemID,
-			   let activeAudible = audibleInProfile.first(where: { $0.itemID == activeItemID }) {
-				selected = activeAudible
-				// Bump recency while active so switching to a silent tab keeps this tab in the Mini Player.
-				let activeRank = max(
-					becameAudibleSeqByItemID[activeItemID] ?? 0,
-					lastControlledSeqByItemID[activeItemID] ?? 0
-				)
-				let highestOtherRank = audibleInProfile
-					.filter { $0.itemID != activeItemID }
-					.map { max(becameAudibleSeqByItemID[$0.itemID] ?? 0, lastControlledSeqByItemID[$0.itemID] ?? 0) }
-					.max() ?? 0
-				if activeRank <= highestOtherRank {
-					becameAudibleSeqByItemID[activeItemID] = nextSequence()
-				}
-			} else {
-				selected = audibleInProfile.max(by: { lhs, rhs in
-					let lhsRank = max(becameAudibleSeqByItemID[lhs.itemID] ?? 0, lastControlledSeqByItemID[lhs.itemID] ?? 0)
-					let rhsRank = max(becameAudibleSeqByItemID[rhs.itemID] ?? 0, lastControlledSeqByItemID[rhs.itemID] ?? 0)
-					if lhsRank != rhsRank {
-						return lhsRank < rhsRank
-					}
-					let lhsDate = lhs.lastActiveAt ?? .distantPast
-					let rhsDate = rhs.lastActiveAt ?? .distantPast
-					if lhsDate != rhsDate {
-						return lhsDate < rhsDate
-					}
-					return lhs.itemID.uuidString < rhs.itemID.uuidString
-				})!
+		// Keep recency fresh for currently active audible tabs so switching away reveals them immediately.
+		let highestOtherRank = allAudibleInProfile
+			.filter { !excludedActiveIDs.contains($0.itemID) }
+			.map { max(becameAudibleSeqByItemID[$0.itemID] ?? 0, lastControlledSeqByItemID[$0.itemID] ?? 0) }
+			.max() ?? 0
+		for activeAudible in allAudibleInProfile where excludedActiveIDs.contains(activeAudible.itemID) {
+			let activeRank = max(
+				becameAudibleSeqByItemID[activeAudible.itemID] ?? 0,
+				lastControlledSeqByItemID[activeAudible.itemID] ?? 0
+			)
+			if activeRank <= highestOtherRank {
+				becameAudibleSeqByItemID[activeAudible.itemID] = nextSequence()
 			}
+		}
+
+		// Arc never shows the Mini Player for the currently visible active tab (or its split peers),
+		// nor for a tab explicitly dismissed via "Close Mini Player" until playback restarts.
+		let visibleAudibleInProfile = allAudibleInProfile.filter { candidate in
+			!excludedActiveIDs.contains(candidate.itemID)
+				&& dismissedHandleByItemID[candidate.itemID] != candidate.handle
+		}
+
+		if !visibleAudibleInProfile.isEmpty {
+			let selected = visibleAudibleInProfile.max(by: { lhs, rhs in
+				let lhsRank = max(becameAudibleSeqByItemID[lhs.itemID] ?? 0, lastControlledSeqByItemID[lhs.itemID] ?? 0)
+				let rhsRank = max(becameAudibleSeqByItemID[rhs.itemID] ?? 0, lastControlledSeqByItemID[rhs.itemID] ?? 0)
+				if lhsRank != rhsRank {
+					return lhsRank < rhsRank
+				}
+				let lhsDate = lhs.lastActiveAt ?? .distantPast
+				let rhsDate = rhs.lastActiveAt ?? .distantPast
+				if lhsDate != rhsDate {
+					return lhsDate < rhsDate
+				}
+				return lhs.itemID.uuidString < rhs.itemID.uuidString
+			})!
 
 			if let currentRetained = retained, currentRetained.itemID != selected.itemID {
 				retained = nil
@@ -505,9 +522,11 @@ final class SidebarMiniPlayerTracker {
 			return
 		}
 
-		// No currently audible tab in this profile; fall back to recently controlled tab if valid.
+		// No visible background audible tab in this profile; fall back to recently controlled tab if valid and inactive.
 		if let currentRetained = retained,
 		   currentRetained.profileID == activeProfileID,
+		   !excludedActiveIDs.contains(currentRetained.itemID),
+		   dismissedHandleByItemID[currentRetained.itemID] != currentRetained.handle,
 		   let candidate = liveCandidatesByID[currentRetained.itemID],
 		   candidate.handle == currentRetained.handle,
 		   !candidate.isPictureInPicture {
@@ -541,6 +560,7 @@ final class SidebarMiniPlayerTracker {
 		urlString: String,
 		currentlyPlaying: Bool
 	) {
+		dismissedHandleByItemID.removeValue(forKey: itemID)
 		let seq = nextSequence()
 		lastControlledSeqByItemID[itemID] = seq
 		let wasRetainedForMute = (retained?.itemID == itemID && retained?.handle == handle)
@@ -575,6 +595,7 @@ final class SidebarMiniPlayerTracker {
 		profileID: UUID,
 		urlString: String
 	) {
+		dismissedHandleByItemID.removeValue(forKey: itemID)
 		let seq = nextSequence()
 		lastControlledSeqByItemID[itemID] = seq
 		if var currentRetained = retained,
@@ -605,6 +626,7 @@ final class SidebarMiniPlayerTracker {
 		nextMuted: Bool,
 		wasAudibleOrControlled: Bool
 	) {
+		dismissedHandleByItemID.removeValue(forKey: itemID)
 		let seq = nextSequence()
 		if nextMuted {
 			guard wasAudibleOrControlled else { return }
@@ -639,11 +661,24 @@ final class SidebarMiniPlayerTracker {
 		}
 	}
 
+	func recordDismissed(_ itemID: UUID, handle: ri_handle? = nil) {
+		if let resolvedHandle = handle ?? lastKnownHandleByItemID[itemID] {
+			dismissedHandleByItemID[itemID] = resolvedHandle
+		}
+		if retained?.itemID == itemID {
+			retained = nil
+		}
+		if currentItem?.itemID == itemID {
+			currentItem = nil
+		}
+	}
+
 	func recordTabClosed(_ itemID: UUID) {
 		becameAudibleSeqByItemID.removeValue(forKey: itemID)
 		lastControlledSeqByItemID.removeValue(forKey: itemID)
 		lastKnownHandleByItemID.removeValue(forKey: itemID)
 		previouslyAudibleItemIDs.remove(itemID)
+		dismissedHandleByItemID.removeValue(forKey: itemID)
 		if retained?.itemID == itemID {
 			retained = nil
 		}
@@ -665,7 +700,17 @@ extension SidebarViewModel {
 		let profileID = snapshot.activeProfile?.id ?? snapshot.activeSpace?.profileID ?? UUID()
 		let spaceID = snapshot.activeSpaceID
 		let spaceName = snapshot.activeSpace?.name
-		if let fav = snapshot.favorites.first(where: { $0.isAudible }) {
+		let activeItemID = snapshot.activeItemID
+		var excludedIDs: Set<UUID> = []
+		if let activeItemID {
+			excludedIDs.insert(activeItemID)
+			if let activeGroupID = snapshot.workspaceItems.first(where: { $0.id == activeItemID })?.splitGroupID {
+				for member in snapshot.workspaceItems where member.splitGroupID == activeGroupID {
+					excludedIDs.insert(member.id)
+				}
+			}
+		}
+		if let fav = snapshot.favorites.first(where: { $0.isAudible && !excludedIDs.contains($0.id) }) {
 			return SidebarMiniPlayerItem(
 				itemID: fav.id,
 				profileID: profileID,
@@ -681,7 +726,7 @@ extension SidebarViewModel {
 		}
 		func findAudibleNode(in nodes: [SidebarTreeNode]) -> SidebarTreeNode? {
 			for node in nodes {
-				if node.kind == .tab && node.isAudible {
+				if node.kind == .tab && node.isAudible && !excludedIDs.contains(node.id) {
 					return node
 				}
 				if !node.children.isEmpty, let nested = findAudibleNode(in: node.children) {
@@ -737,8 +782,8 @@ extension SidebarViewModel {
 }
 
 struct SidebarMiniPlayerView: View {
-	static let restingHeight: CGFloat = 36
-	static let headerHeight: CGFloat = 30
+	static let restingHeight: CGFloat = 33
+	static let headerHeight: CGFloat = 33
 	static let topSpacing: CGFloat = 6
 	static let bottomSpacing: CGFloat = 4
 	static let restingSlotHeight: CGFloat = restingHeight + topSpacing + bottomSpacing
@@ -766,6 +811,7 @@ struct SidebarMiniPlayerView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var isCardHovered = false
+	@State private var isTitleHovered = false
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -781,17 +827,15 @@ struct SidebarMiniPlayerView: View {
 
 	private var cardFill: Color {
 		if colors.isDark {
-			return Color(nsColor: NSColor(srgbRed: 0.145, green: 0.142, blue: 0.160, alpha: 0.94))
+			return isExpanded
+				? Color(nsColor: NSColor(srgbRed: 0.04, green: 0.03, blue: 0.05, alpha: 1.0))
+				: Color(nsColor: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 1.0))
 		}
-		return Color(nsColor: NSColor(srgbRed: 0.985, green: 0.980, blue: 0.975, alpha: 0.98))
-	}
-
-	private var cardBorder: Color {
-		colors.isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.055)
+		return Color(nsColor: NSColor(srgbRed: 252.0 / 255.0, green: 250.0 / 255.0, blue: 249.0 / 255.0, alpha: 1.0))
 	}
 
 	private var cardShadow: Color {
-		colors.isDark ? Color.black.opacity(0.38) : Color.black.opacity(0.11)
+		colors.isDark ? Color.black.opacity(0.45) : Color.black.opacity(0.11)
 	}
 
 	private var titleColor: Color {
@@ -835,14 +879,17 @@ struct SidebarMiniPlayerView: View {
 							.frame(maxWidth: .infinity, alignment: .leading)
 							.contentShape(Rectangle())
 					}
-					.buttonStyle(.plain)
+					.buttonStyle(ArcPressableButtonStyle())
 					.focusable(false)
+					.onHover { isTitleHovered = $0 }
+					.arcPillTooltip(ArcTooltipContent(title: "Back to Tab"), isHovered: isTitleHovered, placement: .above)
 					.accessibilityLabel(Text("Switch to \(item.displayTitle)"))
 
 					HStack(spacing: 2) {
 						MiniPlayerControlButton(
 							symbol: "pip",
-							label: "Picture in Picture",
+							label: item.isPictureInPicture ? "Exit Picture in Picture" : "Open Picture in Picture",
+							tooltip: item.isPictureInPicture ? "Exit Picture in Picture" : "Open Picture in Picture",
 							restingColor: iconRestingColor,
 							hoverColor: iconHoverColor,
 							hoverFill: controlHoverFill,
@@ -856,7 +903,8 @@ struct SidebarMiniPlayerView: View {
 
 						MiniPlayerControlButton(
 							symbol: "xmark",
-							label: "Close Media Tab",
+							label: "Close Mini Player",
+							tooltip: "Close Mini Player",
 							restingColor: iconRestingColor,
 							hoverColor: iconHoverColor,
 							hoverFill: controlHoverFill,
@@ -869,7 +917,6 @@ struct SidebarMiniPlayerView: View {
 						}
 					}
 				}
-				.padding(.top, 2)
 				.padding(.leading, 12)
 				.padding(.trailing, 6)
 				.frame(height: Self.headerHeight)
@@ -896,6 +943,7 @@ struct SidebarMiniPlayerView: View {
 					MiniPlayerControlButton(
 						symbol: "backward.end.fill",
 						label: "Previous Track",
+						tooltip: "Previous Track",
 						restingColor: iconRestingColor,
 						hoverColor: iconHoverColor,
 						hoverFill: controlHoverFill,
@@ -910,6 +958,7 @@ struct SidebarMiniPlayerView: View {
 					MiniPlayerControlButton(
 						symbol: item.isPlaying ? "pause.fill" : "play.fill",
 						label: item.isPlaying ? "Pause" : "Play",
+						tooltip: item.isPlaying ? "Pause" : "Play",
 						restingColor: iconRestingColor,
 						hoverColor: iconHoverColor,
 						hoverFill: controlHoverFill,
@@ -924,6 +973,7 @@ struct SidebarMiniPlayerView: View {
 					MiniPlayerControlButton(
 						symbol: "forward.end.fill",
 						label: "Next Track",
+						tooltip: "Next Track",
 						restingColor: iconRestingColor,
 						hoverColor: iconHoverColor,
 						hoverFill: controlHoverFill,
@@ -941,6 +991,7 @@ struct SidebarMiniPlayerView: View {
 				MiniPlayerControlButton(
 					symbol: item.isMuted ? "speaker.slash.fill" : "speaker.wave.3.fill",
 					label: item.isMuted ? "Unmute" : "Mute",
+					tooltip: item.isMuted ? "Unmute" : "Mute",
 					restingColor: iconRestingColor,
 					hoverColor: iconHoverColor,
 					hoverFill: controlHoverFill,
@@ -960,11 +1011,7 @@ struct SidebarMiniPlayerView: View {
 		.background(
 			cardShape
 				.fill(cardFill)
-				.shadow(color: cardShadow, radius: colors.isDark ? 6 : 5, x: 0, y: 1.5)
-		)
-		.overlay(
-			cardShape
-				.strokeBorder(cardBorder, lineWidth: 0.5)
+				.shadow(color: cardShadow, radius: colors.isDark ? 8 : 6, x: 0, y: 2)
 		)
 		.contentShape(cardShape)
 		.onTapGesture {
@@ -1000,7 +1047,7 @@ private struct MiniPlayerFaviconButton: View {
 				.frame(width: 28, height: 28)
 				.contentShape(pillShape)
 		}
-		.buttonStyle(.plain)
+		.buttonStyle(ArcPressableButtonStyle())
 		.focusable(false)
 		.background(
 			pillShape
@@ -1008,6 +1055,7 @@ private struct MiniPlayerFaviconButton: View {
 		)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
+		.arcPillTooltip(ArcTooltipContent(title: "Back to Tab"), isHovered: hovered, placement: .above)
 		.accessibilityLabel(Text("Switch to \(title)"))
 	}
 }
@@ -1015,6 +1063,7 @@ private struct MiniPlayerFaviconButton: View {
 private struct MiniPlayerControlButton: View {
 	let symbol: String
 	let label: String
+	var tooltip: String? = nil
 	let restingColor: NSColor
 	let hoverColor: NSColor
 	let hoverFill: NSColor
@@ -1035,7 +1084,7 @@ private struct MiniPlayerControlButton: View {
 				.frame(width: buttonSize, height: buttonSize)
 				.contentShape(pillShape)
 		}
-		.buttonStyle(.plain)
+		.buttonStyle(ArcPressableButtonStyle())
 		.focusable(false)
 		.background(
 			pillShape
@@ -1043,6 +1092,7 @@ private struct MiniPlayerControlButton: View {
 		)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
+		.arcPillTooltip(tooltip.map { ArcTooltipContent(title: $0) }, isHovered: hovered && tooltip != nil, placement: .above)
 		.accessibilityLabel(Text(label))
 	}
 }

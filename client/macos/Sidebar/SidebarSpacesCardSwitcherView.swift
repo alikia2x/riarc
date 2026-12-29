@@ -74,13 +74,33 @@ enum SpaceCardAppearance {
 			: NSColor(white: 0.0, alpha: 0.62)
 	}
 
+	static func addSpacePlusFill(isDark: Bool, hovered: Bool) -> Color {
+		if isDark {
+			return Color.black.opacity(hovered ? 0.96 : 0.88)
+		}
+		// Original Arc AddSpacePlus light token (#2702C2).
+		return Color(nsColor: NSColor(srgbRed: 0x27 / 255.0, green: 0x02 / 255.0, blue: 0xC2 / 255.0, alpha: hovered ? 0.94 : 1.0))
+	}
+
+	static func addSpacePlusForeground(isDark: Bool) -> Color {
+		Color.white
+	}
+
+	static func addSpacePlusBorder(isDark: Bool) -> Color {
+		isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08)
+	}
+
 	static func rowFillNSColor(
 		isHovered: Bool,
+		isActive: Bool = false,
 		isDropTarget: Bool,
 		colors: BrowserColors
 	) -> NSColor {
 		if isDropTarget {
 			return colors.selected
+		}
+		if isActive {
+			return colors.activeTabFill
 		}
 		return isHovered ? colors.hover : .clear
 	}
@@ -534,19 +554,24 @@ private struct SpaceBoardNewSpaceButton: View {
 	let reduceMotion: Bool
 	let action: () -> Void
 
+	@Environment(\.colorScheme) private var colorScheme
 	@State private var hovered = false
+
+	private var isDark: Bool {
+		colorScheme == .dark
+	}
 
 	var body: some View {
 		Button(action: action) {
 			ZStack {
 				Circle()
-					.fill(Color.white.opacity(hovered ? 1.0 : 0.94))
+					.fill(SpaceCardAppearance.addSpacePlusFill(isDark: isDark, hovered: hovered))
 					.overlay(
 						Circle()
-							.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75)
+							.strokeBorder(SpaceCardAppearance.addSpacePlusBorder(isDark: isDark), lineWidth: 0.75)
 					)
 					.shadow(
-						color: Color.black.opacity(hovered ? 0.22 : 0.14),
+						color: Color.black.opacity(hovered ? 0.28 : 0.18),
 						radius: hovered ? 6 : 3,
 						x: 0,
 						y: 1.5
@@ -554,14 +579,14 @@ private struct SpaceBoardNewSpaceButton: View {
 
 				Image(systemName: "plus")
 					.font(.system(size: 12.5, weight: .bold))
-					.foregroundColor(Color(nsColor: NSColor(srgbRed: 0.20, green: 0.20, blue: 0.23, alpha: 0.90)))
+					.foregroundColor(SpaceCardAppearance.addSpacePlusForeground(isDark: isDark))
 			}
 			.frame(width: diameter, height: diameter)
 			.scaleEffect(hovered && !reduceMotion ? 1.06 : 1.0)
 			.animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
 			.contentShape(Circle())
 		}
-		.buttonStyle(.plain)
+		.buttonStyle(ArcPressableButtonStyle())
 		.focusable(false)
 		.onHover { hovered = $0 }
 		.arcPillTooltip(
@@ -869,16 +894,19 @@ private struct SpaceCardColumnView: View {
 						? Color(nsColor: cardColors.text).opacity(0.65)
 						: (isDraggingCard
 							? Color(nsColor: cardColors.text).opacity(0.45)
-							: Color(nsColor: cardColors.border).opacity(hovered ? 0.85 : 0.45)),
-					lineWidth: isCardDropTarget ? 2.0 : (isDraggingCard ? 1.5 : 0.75)
+							: (space.isActive
+								? Color(nsColor: cardColors.text).opacity(hovered ? 0.62 : 0.42)
+								: Color(nsColor: cardColors.border).opacity(hovered ? 0.85 : 0.45))),
+					lineWidth: isCardDropTarget ? 2.0 : (isDraggingCard || space.isActive ? 1.5 : 0.75)
 				)
 		)
 		.shadow(
-			color: Color.black.opacity(isDraggingCard ? 0.42 : (cardColors.isDark ? 0.28 : 0.14)),
-			radius: isDraggingCard ? 16 : (hovered ? 8 : 5),
+			color: Color.black.opacity(isDraggingCard ? 0.42 : (space.isActive ? (cardColors.isDark ? 0.36 : 0.20) : (cardColors.isDark ? 0.28 : 0.14))),
+			radius: isDraggingCard ? 16 : (hovered || space.isActive ? 9 : 5),
 			x: 0,
 			y: isDraggingCard ? 6 : 2
 		)
+		.arcHoverTransition(value: hovered)
 		.contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
 		.onTapGesture {
 			guard !isRenaming && !isDraggingCard else { return }
@@ -962,7 +990,13 @@ private struct SpaceCardColumnView: View {
 							iconName: trimmedIcon,
 							size: 12.5,
 							weight: .semibold,
-							color: Color(nsColor: cardColors.text)
+							color: Color(
+								nsColor: SidebarSpaceHeaderView.resolvedIconNSColor(
+									colors: cardColors,
+									theme: displayedTheme,
+									isDropTarget: isCardDropTarget
+								)
+							)
 						)
 					} else {
 						Image(systemName: "sparkles")
@@ -1072,6 +1106,20 @@ private struct SpaceCardColumnView: View {
 		.contentShape(RoundedRectangle(cornerRadius: SpaceCardAppearance.headerCornerRadius, style: .continuous))
 		.onHover { headerHovered = $0 }
 		.arcHoverTransition(value: headerHovered)
+		.gesture(
+			DragGesture(minimumDistance: 5, coordinateSpace: .named("spaces-carousel"))
+				.updating($isDragGestureActive) { _, state, _ in
+					state = true
+				}
+				.onChanged { value in
+					guard !isRenaming else { return }
+					onDragChanged(value.translation.width)
+				}
+				.onEnded { _ in
+					guard !isRenaming else { return }
+					onDragEnded()
+				}
+		)
 		.padding(.horizontal, 6)
 		.padding(.top, 6)
 		.padding(.bottom, 2)
@@ -1276,9 +1324,10 @@ private struct SpaceCardProfilePillMenuButton: View {
 			presentProfileMenu()
 		} label: {
 			HStack(spacing: 3.5) {
-				Image(systemName: "face.smiling.inverse")
-					.font(.system(size: 10.5, weight: .medium))
-					.foregroundColor(Color(nsColor: style.icon))
+				ArcProfileSmileyGlyph(
+					size: 10.5,
+					color: Color(nsColor: style.icon)
+				)
 				Text(profileName)
 					.font(.system(size: SpaceCardAppearance.profilePillFontSize, weight: .medium))
 					.foregroundColor(Color(nsColor: style.text))
@@ -1433,10 +1482,12 @@ private struct SpaceCardNodeRow: View {
 							)
 							.frame(width: 15, height: 15)
 						} else {
-							Image(systemName: node.isCollapsed ? "folder" : "folder.fill")
-								.font(.system(size: 12.5, weight: .medium))
-								.foregroundColor(Color(nsColor: folderIconTint))
-								.frame(width: 15, height: 15)
+							ArcFolderIconView(
+								isOpen: !node.isCollapsed,
+								colors: colors,
+								tintColor: SidebarAppearance.color(fromHex: node.colorTintHex)
+							)
+							.frame(width: 15, height: 15)
 						}
 					} else if let customIcon = node.iconName, !customIcon.isEmpty {
 						SidebarSpaceIconView(
@@ -1456,7 +1507,7 @@ private struct SpaceCardNodeRow: View {
 					}
 
 					Text(node.title.isEmpty ? (node.urlString ?? "Tab") : node.title)
-						.font(.system(size: SpaceCardAppearance.rowTitleFontSize, weight: node.kind == .folder ? .semibold : .regular))
+						.font(.system(size: SpaceCardAppearance.rowTitleFontSize, weight: node.kind == .folder || isActive ? .semibold : .regular))
 						.foregroundColor(Color(nsColor: colors.text))
 						.lineLimit(1)
 						.truncationMode(.tail)
@@ -1491,11 +1542,18 @@ private struct SpaceCardNodeRow: View {
 					Color(
 						nsColor: SpaceCardAppearance.rowFillNSColor(
 							isHovered: hovered,
+							isActive: isActive,
 							isDropTarget: isDropTarget,
 							colors: colors
 						)
 					)
 				)
+		)
+		.shadow(
+			color: isActive ? Color.black.opacity(colors.isDark ? 0.0 : 0.14) : Color.clear,
+			radius: isActive ? 2 : 0,
+			x: 0,
+			y: isActive ? 1 : 0
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SpaceCardAppearance.rowCornerRadius, style: .continuous)
@@ -1527,6 +1585,7 @@ private struct SpaceCardSplitRow: View {
 		HStack(spacing: 2) {
 			ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
 				let isHovered = hoveredNodeID == node.id
+				let isNodeActive = node.id == activeItemID
 
 				if index > 0 {
 					Rectangle()
@@ -1547,7 +1606,7 @@ private struct SpaceCardSplitRow: View {
 							.scaleEffect(0.84)
 
 							Text(node.title.isEmpty ? (node.urlString ?? "Tab") : node.title)
-								.font(.system(size: 11.5, weight: .regular))
+								.font(.system(size: 11.5, weight: isNodeActive ? .semibold : .regular))
 								.foregroundColor(Color(nsColor: colors.text))
 								.lineLimit(1)
 								.truncationMode(.tail)
@@ -1583,6 +1642,7 @@ private struct SpaceCardSplitRow: View {
 							Color(
 								nsColor: SpaceCardAppearance.rowFillNSColor(
 									isHovered: isHovered,
+									isActive: isNodeActive,
 									isDropTarget: false,
 									colors: colors
 								)

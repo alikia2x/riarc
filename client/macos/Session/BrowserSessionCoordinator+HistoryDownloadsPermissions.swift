@@ -691,13 +691,16 @@ extension BrowserSessionCoordinator {
 
 	func copyCleanURLForActiveTab() {
 		guard let url = state.activeItem?.effectiveURL, !url.isEmpty else { return }
-		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(url) : url
+		let cleaned = URLCleaner.clean(url)
+		let output = preferences.stripTrackingParametersOnCopy ? cleaned : url
+		let strippedTrackers = preferences.stripTrackingParametersOnCopy && (cleaned != url)
 		clipboard.writeString(output)
 		state.copiedCleanURLToken &+= 1
 		layout.showToast(
-			"Copied Current URL",
+			strippedTrackers ? "Copied a clean link without trackers" : "Copied Current URL",
 			duration: 2.5,
-			shareURL: SidebarSplitShareHelper.shareableURL(for: output)
+			shareURL: SidebarSplitShareHelper.shareableURL(for: output),
+			iconSymbolName: strippedTrackers ? "checkmark.shield.fill" : nil
 		)
 		refresh()
 	}
@@ -714,7 +717,7 @@ extension BrowserSessionCoordinator {
 			stripTrackingParameters: stripTrackingParameters ?? preferences.stripTrackingParametersOnCopy
 		)
 		clipboard.writeString(markdown)
-		layout.showToast("Copied Markdown URL")
+		layout.showToast("Copied URL as Markdown")
 	}
 
 	func showHistoryView() {
@@ -1073,8 +1076,15 @@ extension BrowserSessionCoordinator {
 			api.pointee.profile_clear_site_cookies?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
 		}
 		report(status, operation: "clear Chromium site cookies")
-		if status == RI_OK && !sdkBridge.hasNavigationLifecycleAPI {
-			layout.showToast("Cleared Site Cookies")
+		if status == RI_OK {
+			if let activeItem = state.activeItem,
+			   let activeURL = activeItem.effectiveURL,
+			   URLCleaner.normalizedOrigin(for: activeURL) == normalizedOrigin {
+				reloadItem(activeItem.id, ignoreCache: true)
+			}
+			if !sdkBridge.hasNavigationLifecycleAPI {
+				layout.showToast("Cleared Site Cookies")
+			}
 		}
 	}
 
@@ -1527,7 +1537,16 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 	}
 
 	func sidebarMiniPlayerCloseTab(_ itemID: UUID) {
-		miniPlayerTracker.recordTabClosed(itemID)
-		closeItem(itemID)
+		let runtime = state.tabRuntime.runtime(forItemID: itemID)
+		if let handle = runtime?.handle {
+			let pauseScript = "document.querySelectorAll('video,audio').forEach(el => { try { el.pause(); } catch (_) {} });"
+			_ = evaluateJavaScript(tabHandle: handle, itemID: itemID, script: pauseScript) { _ in }
+			if !(runtime?.isMuted ?? false) {
+				_ = api.pointee.tab_set_muted?(handle, 1)
+				state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isMuted = true }
+			}
+		}
+		miniPlayerTracker.recordDismissed(itemID, handle: runtime?.handle)
+		refresh()
 	}
 }

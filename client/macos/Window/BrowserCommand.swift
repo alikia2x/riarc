@@ -40,6 +40,8 @@ enum BrowserCommand: Equatable {
     case togglePinnedTabsCollapsed
     case selectNextTab
     case selectPreviousTab
+    case tabSwitcherForward
+    case tabSwitcherBackward
     case selectTab(Int)
     case revealTabInSidebar
     case selectSpace(Int)
@@ -50,7 +52,13 @@ enum BrowserCommand: Equatable {
     case resetAllTabsInSpace
     case clearTodayTabs
     case newFolder
+    case expandAllFolders
+    case collapseAllFolders
+    case duplicateTab
+    case renameCurrentItem
+    case openPeekOrLittleArc
     case newSpace
+    case editActiveSpaceTheme
     case reopenClosedTab
     case undoWorkspace
     case redoWorkspace
@@ -73,14 +81,20 @@ enum BrowserCommand: Equatable {
     case inspectElement
     case toggleDeveloperMode
     case capturePortion
+    case captureFullPage
     case capturePortrait
     case copyCleanURL
     case copyURLAsMarkdown
+    case copyURLAsQuote
     case toggleSplitOrientation
     case showHistory
     case showDownloads
     case openLibrary
     case openSettings
+    case openAirTrafficControl
+    case openShortcutsSettings
+    case manageExtensions
+    case revealDataDirectory
     case quit
 
     var title: String {
@@ -104,6 +118,8 @@ enum BrowserCommand: Equatable {
         case .togglePinnedTabsCollapsed: return "Collapse Pinned Tabs"
         case .selectNextTab: return "Select Next Tab"
         case .selectPreviousTab: return "Select Previous Tab"
+        case .tabSwitcherForward: return "Tab Switcher (Forward)"
+        case .tabSwitcherBackward: return "Tab Switcher (Backward)"
         case .selectTab(let index): return "Select Tab \(index)"
         case .revealTabInSidebar: return "Reveal Tab in Sidebar"
         case .selectSpace(let index): return "Select Space \(index)"
@@ -114,7 +130,13 @@ enum BrowserCommand: Equatable {
         case .resetAllTabsInSpace: return "Reset all tabs in this Space"
         case .clearTodayTabs: return "Clear Today Tabs"
         case .newFolder: return "New Folder"
+        case .expandAllFolders: return "Expand All Folders"
+        case .collapseAllFolders: return "Collapse All Folders"
+        case .duplicateTab: return "Duplicate"
+        case .renameCurrentItem: return "Rename Current Item"
+        case .openPeekOrLittleArc: return "Open Little Arc or Peek in…"
         case .newSpace: return "New Space"
+        case .editActiveSpaceTheme: return "Edit Theme…"
         case .reopenClosedTab: return "Reopen Closed Tab"
         case .undoWorkspace: return "Undo"
         case .redoWorkspace: return "Redo"
@@ -137,14 +159,20 @@ enum BrowserCommand: Equatable {
         case .inspectElement: return "Inspect Element"
         case .toggleDeveloperMode: return "Turn on Developer Mode for this site"
         case .capturePortion: return "Capture Portion of Page"
+        case .captureFullPage: return "Capture Full Page"
         case .capturePortrait: return "Capture in Portrait Mode"
         case .copyCleanURL: return "Copy Clean URL"
         case .copyURLAsMarkdown: return "Copy URL as Markdown"
+        case .copyURLAsQuote: return "Copy URL as Quote"
         case .toggleSplitOrientation: return "Toggle Split Orientation"
         case .showHistory: return "Show History"
         case .showDownloads: return "Show Downloads"
         case .openLibrary: return "Open Library"
         case .openSettings: return "Settings…"
+        case .openAirTrafficControl: return "Air Traffic Control…"
+        case .openShortcutsSettings: return "Keyboard Shortcuts…"
+        case .manageExtensions: return "Manage Extensions…"
+        case .revealDataDirectory: return "Reveal RiArc Data"
         case .quit: return "Quit RiArc"
         }
     }
@@ -166,8 +194,10 @@ enum BrowserCommand: Equatable {
         case .forward: return "]"
         case .toggleSidebar: return "s"
         case .togglePinnedTabsCollapsed: return ""
-        case .selectNextTab: return "\t"
-        case .selectPreviousTab: return "\t"
+        case .selectNextTab: return String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        case .selectPreviousTab: return String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        case .tabSwitcherForward: return "\t"
+        case .tabSwitcherBackward: return "\t"
         case .selectTab(let index): return (1...9).contains(index) ? String(index) : ""
         case .revealTabInSidebar: return ""
         case .selectSpace(let index): return (1...9).contains(index) ? String(index) : ""
@@ -176,8 +206,9 @@ enum BrowserCommand: Equatable {
         case .togglePinActiveTab: return "d"
         case .resetPinnedTab, .resetAllTabsInSpace: return ""
         case .clearTodayTabs: return "K"
-        case .newFolder: return ""
-        case .newSpace: return ""
+        case .newFolder, .expandAllFolders, .collapseAllFolders, .duplicateTab, .renameCurrentItem: return ""
+        case .openPeekOrLittleArc: return "o"
+        case .newSpace, .editActiveSpaceTheme: return ""
         case .reopenClosedTab: return "T"
         case .undoWorkspace: return "z"
         case .redoWorkspace: return "Z"
@@ -190,7 +221,7 @@ enum BrowserCommand: Equatable {
         case .resetZoom: return "0"
         case .toggleMuteTab: return ""
         case .sleepTab: return ""
-        case .savePage: return ""
+        case .savePage: return "S"
         case .print: return "p"
         case .viewSource: return "u"
         case .toggleDevTools: return "i"
@@ -199,14 +230,16 @@ enum BrowserCommand: Equatable {
         case .inspectElement: return "c"
         case .toggleDeveloperMode: return "d"
         case .capturePortion: return "2"
-        case .capturePortrait: return ""
+        case .captureFullPage, .capturePortrait: return ""
         case .copyCleanURL: return "C"
         case .copyURLAsMarkdown: return "C"
+        case .copyURLAsQuote: return "C"
         case .toggleSplitOrientation: return ""
         case .showHistory: return "y"
         case .showDownloads: return "J"
         case .openLibrary: return "L"
         case .openSettings: return ","
+        case .openAirTrafficControl, .openShortcutsSettings, .manageExtensions, .revealDataDirectory: return ""
         case .quit: return "q"
         }
     }
@@ -214,58 +247,67 @@ enum BrowserCommand: Equatable {
     var keyEquivalentModifierMask: NSEvent.ModifierFlags {
         switch self {
         case .newTab, .editLocation, .closeTab, .reload, .stop, .back, .forward,
-             .toggleSidebar, .selectTab, .togglePinActiveTab, .undoWorkspace, .find, .findNext,
+             .toggleSidebar, .selectTab, .togglePinActiveTab, .openPeekOrLittleArc,
+             .undoWorkspace, .find, .findNext,
              .zoomIn, .zoomOut, .resetZoom, .print, .showHistory, .openSettings, .quit:
             return .command
         case .reloadIgnoringCache, .clearTodayTabs, .reopenClosedTab, .redoWorkspace,
-             .findPrevious, .capturePortion, .copyCleanURL, .showDownloads, .openLibrary:
+             .findPrevious, .capturePortion, .copyCleanURL, .savePage, .showDownloads, .openLibrary:
             return [.command, .shift]
         case .copyURLAsMarkdown:
             return [.command, .option, .shift]
-        case .newLittleArc, .selectPreviousSpace, .selectNextSpace, .viewSource, .toggleDevTools, .toggleConsole, .inspectElement:
+        case .copyURLAsQuote:
+            return [.command, .control, .shift]
+        case .newLittleArc, .selectPreviousSpace, .selectNextSpace, .selectPreviousTab, .selectNextTab,
+             .viewSource, .toggleDevTools, .toggleConsole, .inspectElement:
             return [.command, .option]
-        case .selectNextTab, .selectSpace, .toggleDeveloperMode:
+        case .tabSwitcherForward, .selectSpace, .toggleDeveloperMode:
             return .control
-        case .selectPreviousTab, .newSplit, .closeSplitPane:
+        case .tabSwitcherBackward, .newSplit, .closeSplitPane:
             return [.control, .shift]
         case .separateFromSplit, .expandCurrentSplit, .clearCookiesAndRefresh, .clearCacheAndRefresh,
              .togglePinnedTabsCollapsed, .revealTabInSidebar, .resetPinnedTab, .resetAllTabsInSpace,
-             .newFolder, .newSpace, .toggleMuteTab, .sleepTab, .savePage, .importWorkspace, .openImportWizard,
-             .showNetworkInspector, .capturePortrait, .toggleSplitOrientation:
+             .newFolder, .expandAllFolders, .collapseAllFolders, .duplicateTab, .renameCurrentItem,
+             .newSpace, .editActiveSpaceTheme, .toggleMuteTab, .sleepTab, .importWorkspace, .openImportWizard,
+             .showNetworkInspector, .captureFullPage, .capturePortrait, .toggleSplitOrientation,
+             .openAirTrafficControl, .openShortcutsSettings, .manageExtensions, .revealDataDirectory:
             return []
         }
     }
 
     var scope: BrowserCommandScope {
         switch self {
-        case .quit, .importWorkspace, .openImportWizard, .openSettings:
+        case .quit, .importWorkspace, .openImportWizard, .openSettings,
+             .openAirTrafficControl, .openShortcutsSettings, .manageExtensions, .revealDataDirectory:
             return .application
         case .newTab, .newLittleArc, .newSplit, .toggleSplitOrientation, .editLocation, .toggleSidebar,
-             .togglePinnedTabsCollapsed, .selectNextTab, .selectPreviousTab, .selectTab,
-             .revealTabInSidebar, .selectSpace, .selectPreviousSpace, .selectNextSpace,
-             .resetAllTabsInSpace, .clearTodayTabs, .newFolder, .newSpace, .reopenClosedTab,
+             .togglePinnedTabsCollapsed, .selectNextTab, .selectPreviousTab, .tabSwitcherForward, .tabSwitcherBackward,
+             .selectTab, .revealTabInSidebar, .selectSpace, .selectPreviousSpace, .selectNextSpace,
+             .resetAllTabsInSpace, .clearTodayTabs, .newFolder, .expandAllFolders, .collapseAllFolders,
+             .openPeekOrLittleArc, .newSpace, .editActiveSpaceTheme, .reopenClosedTab,
              .undoWorkspace, .redoWorkspace, .showHistory, .showDownloads, .openLibrary:
             return .window
         case .closeTab, .closeSplitPane, .separateFromSplit, .expandCurrentSplit,
+             .duplicateTab, .renameCurrentItem,
              .reload, .reloadIgnoringCache, .clearCookiesAndRefresh, .clearCacheAndRefresh,
              .stop, .back, .forward, .togglePinActiveTab, .resetPinnedTab,
              .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
              .toggleMuteTab, .sleepTab, .savePage, .print, .viewSource, .toggleDevTools,
              .toggleConsole, .showNetworkInspector, .inspectElement, .toggleDeveloperMode,
-             .capturePortion, .capturePortrait, .copyCleanURL, .copyURLAsMarkdown:
+             .capturePortion, .captureFullPage, .capturePortrait, .copyCleanURL, .copyURLAsMarkdown, .copyURLAsQuote:
             return .tab
         }
     }
 
     private static let shortcuts: [Self] = [
         .newTab, .newLittleArc, .newSplit, .closeSplitPane, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
-        .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
+        .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab, .openPeekOrLittleArc,
         .clearTodayTabs, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
         .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
-        .print, .viewSource, .toggleDevTools, .toggleConsole, .inspectElement, .toggleDeveloperMode,
-        .capturePortion, .copyCleanURL, .copyURLAsMarkdown,
+        .savePage, .print, .viewSource, .toggleDevTools, .toggleConsole, .inspectElement, .toggleDeveloperMode,
+        .capturePortion, .copyCleanURL, .copyURLAsMarkdown, .copyURLAsQuote,
         .showHistory, .showDownloads, .openLibrary, .openSettings,
-        .selectNextTab, .selectPreviousTab, .quit
+        .selectNextTab, .selectPreviousTab, .tabSwitcherForward, .tabSwitcherBackward, .quit
     ]
 
     private static func ansiKey(for keyCode: UInt16) -> String? {
@@ -384,6 +426,26 @@ enum BrowserCommand: Equatable {
             }
         }
         if flags == .command {
+            if event.keyCode == 123 {
+                self = .back()
+                return
+            }
+            if event.keyCode == 124 {
+                self = .forward()
+                return
+            }
+            if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first {
+                switch Int(scalar.value) {
+                case NSLeftArrowFunctionKey:
+                    self = .back()
+                    return
+                case NSRightArrowFunctionKey:
+                    self = .forward()
+                    return
+                default:
+                    break
+                }
+            }
             if let key, key.count == 1, let digit = Int(key), (1...9).contains(digit) {
                 self = .selectTab(digit)
                 return

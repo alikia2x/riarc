@@ -344,7 +344,7 @@ enum WorkspaceSplitViewTests {
 	// MARK: - 4. Stage Multi-Pane Layout, Hit Testing & Divider Drag
 
 	static func testStageMultiPaneLayoutDividerDragAndClose() {
-		let stage = ContentStageView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+		let stage = ContentStageView(frame: NSRect(x: 0, y: 0, width: 1200, height: 600))
 		stage.layoutSubtreeIfNeeded()
 		let idA = UUID()
 		let idB = UUID()
@@ -400,8 +400,8 @@ enum WorkspaceSplitViewTests {
 		let pane2Frame = stage.paneViews[2].frame
 		precondition(pane0Frame.width > pane1Frame.width && abs(pane1Frame.width - pane2Frame.width) < 2.0,
 		             "split pane frames must reflect [0.5, 0.25, 0.25] ratios")
-		precondition(stage.paneViews[0].wantsLayer && stage.paneViews[0].layer?.cornerRadius == 10.0,
-		             "split panes must use concentric 10pt corner rounding")
+		precondition(stage.paneViews[0].wantsLayer && stage.paneViews[0].layer?.cornerRadius == ContentStageView.cornerRadius,
+		             "split panes must use concentric ContentStageView corner rounding (6pt)")
 		for pane in stage.paneViews {
 			precondition(pane.isToolbarVisible, "split panes must display persistent docked mini URL toolbar")
 			precondition(abs(pane.headerHostingView.frame.height - StagePaneView.toolbarHeight) < 0.5,
@@ -1426,38 +1426,38 @@ enum WorkspaceSplitViewTests {
 		precondition(leftPane.headerModel.showsSidebarToggle && !rightPane.headerModel.showsSidebarToggle,
 		             "sidebar toggle must appear only on leftmost pane when sidebar is collapsed")
 
-		// 2. Resting Split View header hides Reload, Site Controls, and Split View Options;
-		//    hovering the header or opening Site Controls / Split Options smoothly reveals them.
+		// 2. Focused Split View pane shows Reload, Site Controls, and Split View Options;
+		//    unfocused panes hide them until hovered or Site Controls / Split Options is open.
 		precondition(StagePaneView.toolbarHeight == 36 &&
 		             StagePaneView.headerHorizontalPadding == 12 &&
 		             StagePaneView.toolbarButtonSpacing == 8 &&
 		             StagePaneView.toolbarButtonSize == 26,
 		             "Split View top bar must match Arc 36pt height, 12pt padding, 8pt button spacing, and 26pt square pills")
-		precondition(!leftPane.headerModel.showsReloadButton &&
-		             !leftPane.headerModel.showsSiteControlsButton &&
-		             !leftPane.headerModel.showsSplitOptionsButton,
-		             "resting Split View top bar must hide Reload, Site Controls, and Split View Options until hovered")
+		precondition(leftPane.headerModel.showsReloadButton &&
+		             leftPane.headerModel.showsSiteControlsButton &&
+		             leftPane.headerModel.showsSplitOptionsButton,
+		             "focused Split View top bar must show Reload, Site Controls, and Split View Options")
 		precondition(!rightPane.headerModel.showsReloadButton &&
 		             !rightPane.headerModel.showsSiteControlsButton &&
 		             !rightPane.headerModel.showsSplitOptionsButton,
 		             "unhovered secondary split pane must hide Reload, Site Controls, and Split View Options")
-		leftPane.headerModel.isHeaderHovered = true
-		precondition(leftPane.headerModel.showsReloadButton &&
-		             leftPane.headerModel.showsSiteControlsButton &&
-		             leftPane.headerModel.showsSplitOptionsButton,
-		             "hovering Split View top bar must reveal Reload, Site Controls, and Split View Options")
-		leftPane.headerModel.isHeaderHovered = false
-		leftPane.headerModel.isSiteControlsPresented = true
-		precondition(leftPane.headerModel.showsReloadButton &&
-		             leftPane.headerModel.showsSiteControlsButton &&
-		             leftPane.headerModel.showsSplitOptionsButton,
+		rightPane.headerModel.isHeaderHovered = true
+		precondition(rightPane.headerModel.showsReloadButton &&
+		             rightPane.headerModel.showsSiteControlsButton &&
+		             rightPane.headerModel.showsSplitOptionsButton,
+		             "hovering unfocused Split View top bar must reveal Reload, Site Controls, and Split View Options")
+		rightPane.headerModel.isHeaderHovered = false
+		rightPane.headerModel.isSiteControlsPresented = true
+		precondition(rightPane.headerModel.showsReloadButton &&
+		             rightPane.headerModel.showsSiteControlsButton &&
+		             rightPane.headerModel.showsSplitOptionsButton,
 		             "open Site Controls popover must keep Split View top bar controls visible")
-		leftPane.headerModel.isSiteControlsPresented = false
-		leftPane.headerModel.isSplitOptionsMenuOpen = true
-		precondition(leftPane.headerModel.showsSplitOptionsButton &&
-		             leftPane.headerModel.showsSiteControlsButton,
+		rightPane.headerModel.isSiteControlsPresented = false
+		rightPane.headerModel.isSplitOptionsMenuOpen = true
+		precondition(rightPane.headerModel.showsSplitOptionsButton &&
+		             rightPane.headerModel.showsSiteControlsButton,
 		             "open Split View Options menu must keep Split View top bar controls visible")
-		leftPane.headerModel.isSplitOptionsMenuOpen = false
+		rightPane.headerModel.isSplitOptionsMenuOpen = false
 
 		// 3. Bold host + dimmed path split preserves displayLabel.
 		let leftParts = leftPane.headerModel.displayURLParts

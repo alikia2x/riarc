@@ -15,8 +15,12 @@ struct CommandBarInputField: NSViewRepresentable {
 	var onTextChangedWithDeletion: ((String, Bool) -> Void)? = nil
 	var onCommitInlineCompletion: (() -> Bool)? = nil
 	var onClearInlineCompletion: (() -> Void)? = nil
+	var onActivateSiteSearch: (() -> Bool)? = nil
+	var onClearSiteSearch: (() -> Void)? = nil
+	var isSiteSearchActive: Bool = false
 	let onMoveSelection: (Int) -> Void
 	let onSubmit: () -> Void
+	var onSubmitWithDisposition: ((CommandBarSubmitDisposition) -> Void)? = nil
 	let onCancel: () -> Void
 	var onFieldReady: ((NSTextField) -> Void)? = nil
 
@@ -354,11 +358,35 @@ struct CommandBarInputField: NSViewRepresentable {
 				|| commandSelector == #selector(NSResponder.deleteForward(_:))
 				|| commandSelector == #selector(NSResponder.deleteWordBackward(_:))
 				|| commandSelector == #selector(NSResponder.deleteToBeginningOfLine(_:)) {
+				if commandSelector == #selector(NSResponder.deleteBackward(_:)),
+				   parent.isSiteSearchActive,
+				   textView.string.isEmpty {
+					parent.onClearSiteSearch?()
+					return true
+				}
 				pendingDeleteCommand = true
 				return false
 			}
-			if (commandSelector == #selector(NSResponder.insertTab(_:))
-				|| commandSelector == #selector(NSResponder.moveRight(_:))),
+			if commandSelector == #selector(NSResponder.insertTab(_:)) {
+				if parent.onActivateSiteSearch?() == true {
+					isApplyingProgrammaticUpdate = true
+					textView.string = ""
+					textView.selectedRange = NSRange(location: 0, length: 0)
+					lastInlineSuffix = ""
+					isApplyingProgrammaticUpdate = false
+					return true
+				}
+				if !parent.inlineCompletionSuffix.isEmpty,
+				   parent.onCommitInlineCompletion?() == true {
+					let endLoc = (textView.string as NSString).length
+					isApplyingProgrammaticUpdate = true
+					textView.selectedRange = NSRange(location: endLoc, length: 0)
+					isApplyingProgrammaticUpdate = false
+					return true
+				}
+				return false
+			}
+			if commandSelector == #selector(NSResponder.moveRight(_:)),
 			   !parent.inlineCompletionSuffix.isEmpty,
 			   parent.onCommitInlineCompletion?() == true {
 				let endLoc = (textView.string as NSString).length
@@ -376,7 +404,20 @@ struct CommandBarInputField: NSViewRepresentable {
 				return true
 			}
 			if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-				parent.onSubmit()
+				let flags = NSApp?.currentEvent?.modifierFlags.intersection([.command, .option]) ?? []
+				let disposition: CommandBarSubmitDisposition
+				if flags.contains(.option) {
+					disposition = .splitView
+				} else if flags.contains(.command) {
+					disposition = .newTab
+				} else {
+					disposition = .defaultAction
+				}
+				if let onSubmitWithDisposition = parent.onSubmitWithDisposition {
+					onSubmitWithDisposition(disposition)
+				} else {
+					parent.onSubmit()
+				}
 				return true
 			}
 			if commandSelector == #selector(NSResponder.cancelOperation(_:)) {

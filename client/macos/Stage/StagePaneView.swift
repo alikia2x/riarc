@@ -408,15 +408,15 @@ final class StagePaneHeaderModel: ObservableObject {
 	}
 
 	var showsReloadButton: Bool {
-		isHoverRevealActive
+		isFocused || isHoverRevealActive
 	}
 
 	var showsSiteControlsButton: Bool {
-		isHoverRevealActive || hasPendingPermissionPrompt
+		isFocused || isHoverRevealActive || hasPendingPermissionPrompt
 	}
 
 	var showsSplitOptionsButton: Bool {
-		isHoverRevealActive
+		isFocused || isHoverRevealActive
 	}
 
 	var splitOptionsConfiguration: StagePaneSplitOptionsConfiguration {
@@ -564,8 +564,8 @@ private final class StagePaneSplitOptionsNSView: NSView {
 		iconView.imageAlignment = .alignCenter
 		iconView.imageScaling = .scaleNone
 		iconView.setAccessibilityElement(false)
-		if let symbol = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: "Split View Options") {
-			let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+		if let symbol = NSImage(systemSymbolName: "square.split.2x1", accessibilityDescription: "Split View Options") {
+			let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
 			let configured = symbol.withSymbolConfiguration(config) ?? symbol
 			configured.isTemplate = true
 			iconView.image = configured
@@ -714,6 +714,7 @@ private struct StagePaneHeaderWidthPreferenceKey: PreferenceKey {
 struct StagePaneExtensionsClusterView: View {
 	@ObservedObject var extensionsState: ExtensionsViewState
 	let isHoverRevealActive: Bool
+	var isFocused: Bool = false
 	let tabHandle: ri_handle
 	let availableWidth: CGFloat
 	let headerTheme: StagePaneHeaderTheme
@@ -736,7 +737,7 @@ struct StagePaneExtensionsClusterView: View {
 	}
 
 	var showPaneExtensions: Bool {
-		isHoverRevealActive || isPopupActiveInPane
+		isFocused || isHoverRevealActive || isPopupActiveInPane
 	}
 
 	var body: some View {
@@ -955,6 +956,7 @@ struct StagePaneHeaderView: View {
 						StagePaneExtensionsClusterView(
 							extensionsState: extensionsState,
 							isHoverRevealActive: model.isHoverRevealActive,
+							isFocused: model.isFocused,
 							tabHandle: model.tabHandle,
 							availableWidth: paneHeaderWidth,
 							headerTheme: headerTheme
@@ -1205,8 +1207,8 @@ final class StagePaneView: NSView {
 	}
 
 	func update(descriptor: StagePaneDescriptor, theme: SpaceTheme) {
-		var borderNeedsUpdate = false
 		var backdropNeedsUpdate = false
+		var themeChanged = false
 		if headerModel.title != descriptor.title {
 			headerModel.title = descriptor.title
 		}
@@ -1215,7 +1217,6 @@ final class StagePaneView: NSView {
 		}
 		if headerModel.isFocused != descriptor.isFocused {
 			headerModel.isFocused = descriptor.isFocused
-			borderNeedsUpdate = true
 		}
 		if headerModel.canGoBack != descriptor.canGoBack {
 			headerModel.canGoBack = descriptor.canGoBack
@@ -1234,7 +1235,7 @@ final class StagePaneView: NSView {
 		}
 		if headerModel.theme != theme {
 			headerModel.theme = theme
-			borderNeedsUpdate = true
+			themeChanged = true
 			backdropNeedsUpdate = true
 		}
 		syncHeaderChromeAppearance()
@@ -1246,7 +1247,7 @@ final class StagePaneView: NSView {
 		if backdropNeedsUpdate {
 			updateBackdropAppearance()
 		}
-		if borderNeedsUpdate {
+		if themeChanged {
 			updateBorderAppearance()
 		}
 	}
@@ -1452,7 +1453,7 @@ final class StagePaneView: NSView {
 }
 
 final class StageSplitDividerView: NSView {
-	static let dividerWidth: CGFloat = 6
+	static let dividerWidth: CGFloat = 10
 
 	let leftPaneIndex: Int
 	private(set) var orientation: SplitOrientation
@@ -1465,13 +1466,14 @@ final class StageSplitDividerView: NSView {
 
 	var onDragDelta: ((CGFloat) -> Void)?
 	var onDragFinished: (() -> Void)?
+	var onDoubleClick: (() -> Void)?
 
 	init(leftPaneIndex: Int, orientation: SplitOrientation = .horizontal) {
 		self.leftPaneIndex = leftPaneIndex
 		self.orientation = orientation
 		super.init(frame: .zero)
 		wantsLayer = true
-		pillLayer.cornerRadius = 1.5
+		pillLayer.cornerRadius = 1.0
 		layer?.addSublayer(pillLayer)
 		updateAppearance()
 	}
@@ -1545,6 +1547,12 @@ final class StageSplitDividerView: NSView {
 	}
 
 	override func mouseDown(with event: NSEvent) {
+		if event.clickCount == 2 {
+			isDragging = false
+			updateAppearance()
+			onDoubleClick?()
+			return
+		}
 		isDragging = true
 		lastWindowAxis = (orientation == .vertical) ? event.locationInWindow.y : event.locationInWindow.x
 		updateAppearance()
@@ -1570,8 +1578,8 @@ final class StageSplitDividerView: NSView {
 	override func layout() {
 		super.layout()
 		if orientation == .vertical {
-			let pillWidth = min(32, max(16, bounds.width * 0.06))
-			let pillHeight: CGFloat = 3
+			let pillWidth: CGFloat = min(24, max(12, bounds.width * 0.06))
+			let pillHeight: CGFloat = 2
 			pillLayer.frame = CGRect(
 				x: ((bounds.width - pillWidth) / 2).rounded(),
 				y: ((bounds.height - pillHeight) / 2).rounded(),
@@ -1579,8 +1587,8 @@ final class StageSplitDividerView: NSView {
 				height: pillHeight
 			)
 		} else {
-			let pillWidth: CGFloat = 3
-			let pillHeight = min(32, max(16, bounds.height * 0.06))
+			let pillWidth: CGFloat = 2
+			let pillHeight: CGFloat = min(24, max(12, bounds.height * 0.06))
 			pillLayer.frame = CGRect(
 				x: ((bounds.width - pillWidth) / 2).rounded(),
 				y: ((bounds.height - pillHeight) / 2).rounded(),

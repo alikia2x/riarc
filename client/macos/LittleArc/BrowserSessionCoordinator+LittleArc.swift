@@ -132,7 +132,10 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 		}()
 
 		let existingCount = littleArcStore.windowsByHandle.count
-		let offset = CGPoint(x: CGFloat(existingCount) * 24.0, y: CGFloat(-existingCount) * 24.0)
+		let offset = CGPoint(
+			x: CGFloat(existingCount) * LittleArcWindowController.cascadeStep.x,
+			y: CGFloat(existingCount) * LittleArcWindowController.cascadeStep.y
+		)
 		let focusURLInputOnOpen = (normalizedURL == nil || normalizedURL?.lowercased() == "about:blank")
 
 		let controller = LittleArcWindowController(
@@ -669,6 +672,17 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 
 	func littleArcWindowDidRequestPromote(_ controller: LittleArcWindowController, toSpaceID spaceID: UUID?) {
 		_ = promoteLittleArcWindow(controller, toSpaceID: spaceID)
+	}
+
+	func littleArcWindowDidRequestPromote(
+		_ controller: LittleArcWindowController,
+		toSpaceID spaceID: UUID?,
+		destination: LittleArcPromoteDestination
+	) {
+		guard let promoted = promoteLittleArcWindow(controller, toSpaceID: spaceID) else { return }
+		if destination == .pinned {
+			pinItem(promoted.id)
+		}
 	}
 
 	func littleArcWindowDidRequestNavigate(_ controller: LittleArcWindowController, input: String) {

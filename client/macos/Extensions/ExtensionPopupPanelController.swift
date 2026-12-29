@@ -9,7 +9,7 @@ enum ExtensionPopupLayout {
 	static let minContentHeight: CGFloat = 25
 	static let maxContentHeight: CGFloat = 600
 	static let defaultContentSize = NSSize(width: 320, height: 240)
-	static let chromeBarHeight: CGFloat = 28
+	static let chromeBarHeight: CGFloat = 0
 	static let cornerRadius: CGFloat = 12
 	static let anchorVerticalGap: CGFloat = 6
 	static let screenEdgeMargin: CGFloat = 8
@@ -443,42 +443,16 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 				: NSColor.white
 		).cgColor
 
-		let chromeBar = ExtensionPopupChromeBarView(
-			frame: NSRect(
-				x: 0,
-				y: frame.height - ExtensionPopupLayout.chromeBarHeight,
-				width: frame.width,
-				height: ExtensionPopupLayout.chromeBarHeight
-			)
-		)
-		chromeBar.autoresizingMask = [.width, .minYMargin]
-		chromeBar.updateAppearance(isDark: isDarkAppearance)
-		chromeBar.onClose = { [weak self] in
-			self?.dismiss(initiatedBySDK: false)
-		}
-		chromeBar.onInspect = { [weak self] in
-			guard let self, self.activePopupHandle != 0 else { return }
-			self.markInspectedByDevTools()
-			self.delegate?.extensionPopupPanelDidRequestInspect(popupHandle: self.activePopupHandle)
-		}
-
-		let host = StageWebSubviewHost(
-			frame: NSRect(
-				x: 0,
-				y: 0,
-				width: frame.width,
-				height: max(1, frame.height - ExtensionPopupLayout.chromeBarHeight)
-			)
-		)
+		// Arc renders extension popups framelessly without a fake traffic-light bar.
+		let host = StageWebSubviewHost(frame: NSRect(origin: .zero, size: frame.size))
 		host.autoresizingMask = [.width, .height]
 
 		container.addSubview(host)
-		container.addSubview(chromeBar)
 		popupPanel.contentView = container
 
 		self.panel = popupPanel
 		self.containerView = container
-		self.chromeBarView = chromeBar
+		self.chromeBarView = nil
 		self.webHostView = host
 		self.activePopupHandle = event.popupHandle
 		self.activeProfileHandle = event.profileHandle
@@ -493,7 +467,39 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		host.fitContent()
 
 		if showWindow && NSApp.activationPolicy() != .prohibited {
-			popupPanel.makeKeyAndOrderFront(nil)
+			if ArcMotion.shouldReduceMotion {
+				popupPanel.alphaValue = 1.0
+				popupPanel.makeKeyAndOrderFront(nil)
+			} else if let layer = container.layer {
+				popupPanel.alphaValue = 0.0
+				let startTransform = ArcMotion.anchoredTransform(
+					bounds: container.bounds,
+					currentAnchor: layer.anchorPoint,
+					visualAnchor: .topCenter,
+					scale: 0.96,
+					visualOffset: CGSize(width: 0, height: -4),
+					isGeometryFlipped: layer.isGeometryFlipped
+				)
+				layer.transform = startTransform
+				popupPanel.makeKeyAndOrderFront(nil)
+				NSAnimationContext.runAnimationGroup { context in
+					context.duration = 0.15
+					context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+					popupPanel.animator().alphaValue = 1.0
+				}
+				layer.transform = CATransform3DIdentity
+				layer.add(
+					ArcMotion.springAnimation(
+						keyPath: "transform",
+						spec: ArcMotion.overlayPopIn,
+						fromValue: NSValue(caTransform3D: startTransform),
+						toValue: NSValue(caTransform3D: CATransform3DIdentity)
+					),
+					forKey: "popupPopIn"
+				)
+			} else {
+				popupPanel.makeKeyAndOrderFront(nil)
+			}
 			installEventMonitors()
 		}
 		_ = sdkBridge.focusExtensionPopup(event.popupHandle)
@@ -513,8 +519,8 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 			newContentSize: nextSize,
 			visibleScreenFrame: visibleFrame
 		)
-		let animate = showWindow && NSApp.activationPolicy() != .prohibited && !ArcMotion.shouldReduceMotion
-		panel.setFrame(nextFrame, display: true, animate: animate)
+		// Apply resize immediately to avoid AppKit's sluggish setFrame(..., animate: true) lag.
+		panel.setFrame(nextFrame, display: true, animate: false)
 		webHostView?.fitContent()
 	}
 
@@ -570,8 +576,19 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		if let popupPanel = panel {
 			popupPanel.onRequestDismiss = nil
 			popupPanel.delegate = nil
-			popupPanel.orderOut(nil)
-			popupPanel.close()
+			if showWindow && NSApp.activationPolicy() != .prohibited && !ArcMotion.shouldReduceMotion && !initiatedBySDK {
+				NSAnimationContext.runAnimationGroup({ context in
+					context.duration = 0.11
+					context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+					popupPanel.animator().alphaValue = 0.0
+				}, completionHandler: {
+					popupPanel.orderOut(nil)
+					popupPanel.close()
+				})
+			} else {
+				popupPanel.orderOut(nil)
+				popupPanel.close()
+			}
 		}
 		panel = nil
 		containerView = nil

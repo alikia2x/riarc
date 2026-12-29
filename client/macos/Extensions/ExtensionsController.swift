@@ -22,6 +22,7 @@ final class ExtensionsViewState: ObservableObject {
 
 	var onInvokeAction: ((String, ri_handle?, NSView?, NSRect?) -> Void)?
 	var onPresentContextMenu: ((String, ri_handle?, NSView, NSEvent?) -> Void)?
+	var onTogglePin: ((String, Bool) -> Void)?
 	var onOpenAddExtension: (() -> Void)?
 	var onOpenManageExtensions: (() -> Void)?
 
@@ -215,6 +216,10 @@ final class ExtensionsController {
 				anchorView: anchorView,
 				event: event
 			)
+		}
+		viewState.onTogglePin = { [weak self] extensionID, pinned in
+			guard let self else { return }
+			_ = self.setPinned(pinned, extensionID: extensionID)
 		}
 	}
 

@@ -182,7 +182,7 @@ struct SidebarThemePickerPopover: View {
 
 	private var appearanceModeBar: some View {
 		HStack(spacing: 8) {
-			appearanceButton(symbol: "sparkles", label: "Auto Appearance", mode: nil)
+			appearanceButton(symbol: "sparkles", label: "Automatic Appearance", mode: nil)
 			appearanceButton(symbol: "sun.max.fill", label: "Light Appearance", mode: "light")
 			appearanceButton(symbol: "moon.stars.fill", label: "Dark Appearance", mode: "dark")
 		}
@@ -285,6 +285,16 @@ struct SidebarThemePickerPopover: View {
 						.allowsHitTesting(!handleCoversBottomBar && !isDraggingPad)
 				}
 				.zIndex(1)
+
+				if !hasColor {
+					Text("Tap to pick a color for this space")
+						.font(.system(size: 12, weight: .medium))
+						.foregroundColor(foregroundInk.opacity(panelIsDark ? 0.48 : 0.42))
+						.multilineTextAlignment(.center)
+						.padding(.horizontal, 28)
+						.allowsHitTesting(false)
+						.zIndex(1)
+				}
 
 				if hasColor {
 					ForEach(Array(zip(rig.stops, stopIDs).enumerated()), id: \.element.1) { index, pair in
@@ -1806,7 +1816,7 @@ enum ThemePresetCatalog {
 	static let pages: [ThemePresetPage] = [
 		flatPage(
 			"Solid",
-			["F2E9E3", "EC8FBB", "A0689A", "E54C6E", "F37C5A", "F3D85E", "44FE96", "74BFD6", "666587"]
+			["F2EAE4", "F29BBB", "A6729D", "F25E6B", "FF3C19", "F2D66D", "73E59C", "7FB8D6", "666786"]
 		),
 		ThemePresetPage(
 			name: "Gradients",
@@ -2051,11 +2061,6 @@ struct WavyIntensitySlider: View {
 			let amplitude = Self.waveAmplitude(for: clampedValue)
 
 			ZStack(alignment: .leading) {
-				Capsule(style: .continuous)
-					.fill(ink.opacity(isDark ? 0.15 : 0.08))
-					.frame(width: usableWidth + 8, height: 8.5)
-					.position(x: width / 2, y: height / 2)
-
 				Canvas { context, size in
 					let midY = size.height / 2
 					var inactivePath = Path()
@@ -2157,6 +2162,7 @@ struct RotaryGrainDial: View {
 
 	@State private var isHovering = false
 	@State private var isDragging = false
+	@State private var activeTexture: BrowserAppearance.NoiseTexture = BrowserAppearance.activeNoiseTexture
 
 	static let maxNoise: Double = 0.15
 	static let dotCount: Int = 18
@@ -2242,7 +2248,7 @@ struct RotaryGrainDial: View {
 									: Color.black.opacity(0.06 + 0.16 * normalized)
 							)
 
-						Image(nsImage: BrowserAppearance.noiseTileImage)
+						Image(nsImage: BrowserAppearance.noiseTileImage(for: activeTexture))
 							.resizable(resizingMode: .tile)
 							.opacity(discOpacity)
 							.clipShape(Circle())
@@ -2255,7 +2261,12 @@ struct RotaryGrainDial: View {
 						)
 				}
 				.frame(width: discDiameter, height: discDiameter)
-				.allowsHitTesting(false)
+				.contentShape(Circle())
+				.onTapGesture {
+					activeTexture = BrowserAppearance.cycleNoiseTexture()
+				}
+				.help("Texture: \(activeTexture.title) (Click to cycle)")
+				.zIndex(2)
 
 				Capsule(style: .continuous)
 					.fill(Color.white)
@@ -2263,7 +2274,15 @@ struct RotaryGrainDial: View {
 					.rotationEffect(.radians(Double(angle + .pi / 2)))
 					.shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 1)
 					.position(x: knobX, y: knobY)
+					.zIndex(1)
 			}
+			.overlay(
+				RotaryDialScrollWheelOverlay { delta in
+					let step = Double(delta) * 0.003 * Self.maxNoise
+					value = min(Self.maxNoise, max(0.0, value + step))
+				}
+				.allowsHitTesting(false)
+			)
 			.contentShape(Circle())
 			.onHover { hovering in
 				isHovering = hovering
@@ -2272,13 +2291,17 @@ struct RotaryGrainDial: View {
 			.gesture(
 				DragGesture(minimumDistance: 0)
 					.onChanged { drag in
+						let dx = drag.location.x - center.x
+						let dy = drag.location.y - center.y
+						let dist = hypot(dx, dy)
+						if !isDragging && dist < discDiameter * 0.48 {
+							return
+						}
 						let wasDragging = isDragging
 						if !isDragging {
 							isDragging = true
 							syncCursor()
 						}
-						let dx = drag.location.x - center.x
-						let dy = drag.location.y - center.y
 						var theta = atan2(dy, dx) + .pi / 2
 						if theta < 0 { theta += 2 * .pi }
 						let angleFraction = min(1.0, max(0.0, Double(theta / (2 * .pi))))
@@ -2292,6 +2315,12 @@ struct RotaryGrainDial: View {
 						syncCursor()
 					}
 			)
+			.onAppear {
+				activeTexture = BrowserAppearance.activeNoiseTexture
+			}
+			.onReceive(NotificationCenter.default.publisher(for: BrowserAppearance.noiseTextureDidChangeNotification)) { _ in
+				activeTexture = BrowserAppearance.activeNoiseTexture
+			}
 			.onDisappear {
 				if isHovering || isDragging {
 					isHovering = false
@@ -2306,7 +2335,7 @@ struct RotaryGrainDial: View {
 			}
 		}
 		.accessibilityLabel(Text("Theme Grain"))
-		.accessibilityValue(Text("\(Int((min(1, max(0, value / Self.maxNoise)) * 100).rounded()))%"))
+		.accessibilityValue(Text("\(activeTexture.title), \(Int((min(1, max(0, value / Self.maxNoise)) * 100).rounded()))%"))
 	}
 
 	private func syncCursor() {
@@ -2316,6 +2345,55 @@ struct RotaryGrainDial: View {
 			NSCursor.openHand.set()
 		} else {
 			NSCursor.arrow.set()
+		}
+	}
+}
+
+private struct RotaryDialScrollWheelOverlay: NSViewRepresentable {
+	let onScroll: (CGFloat) -> Void
+
+	func makeNSView(context: Context) -> ScrollWheelMonitorView {
+		let view = ScrollWheelMonitorView()
+		view.onScroll = onScroll
+		return view
+	}
+
+	func updateNSView(_ nsView: ScrollWheelMonitorView, context: Context) {
+		nsView.onScroll = onScroll
+	}
+
+	final class ScrollWheelMonitorView: NSView {
+		var onScroll: ((CGFloat) -> Void)?
+		private var monitor: Any?
+
+		override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+		override func viewDidMoveToWindow() {
+			super.viewDidMoveToWindow()
+			if let monitor {
+				NSEvent.removeMonitor(monitor)
+				self.monitor = nil
+			}
+			guard let window else { return }
+			monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+				guard let self, event.window === window else { return event }
+				let local = self.convert(event.locationInWindow, from: nil)
+				guard self.bounds.contains(local) else { return event }
+				let delta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+					? event.scrollingDeltaY
+					: event.scrollingDeltaX
+				if abs(delta) > 0.01 {
+					self.onScroll?(delta)
+					return nil
+				}
+				return event
+			}
+		}
+
+		deinit {
+			if let monitor {
+				NSEvent.removeMonitor(monitor)
+			}
 		}
 	}
 }

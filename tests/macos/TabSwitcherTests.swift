@@ -980,11 +980,11 @@ enum TabSwitcherTests {
 			precondition(splitMatches.count == 1, "split siblings must not appear as duplicate switcher tiles")
 			coordinator.cancelTabSwitcher()
 
-			// 9. Respect custom shortcut unbinding of selectNextTab.
-			prefs.setCustomShortcut(.unassigned, for: "selectNextTab")
+			// 9. Respect custom shortcut unbinding of tabSwitcherForward.
+			prefs.setCustomShortcut(.unassigned, for: "tabSwitcherForward")
 			coordinator.window.sendEvent(ctrlTab)
 			precondition(!coordinator.tabSwitcherController.isActive,
-			             "unassigned selectNextTab preference must stop Ctrl+Tab from activating switcher")
+			             "unassigned tabSwitcherForward preference must stop Ctrl+Tab from activating switcher")
 		}
 	}
 

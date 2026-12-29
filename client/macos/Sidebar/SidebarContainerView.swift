@@ -12,7 +12,12 @@ protocol SidebarLayoutDelegate: AnyObject {
 final class SidebarContainerView: NSView, NSDraggingSource {
 	static let trafficLightHostOriginX: CGFloat = 14
 	static let trafficLightHostTopInset: CGFloat = SidebarHeaderView.topPadding
-	static let trafficLightHostWidth: CGFloat = 60
+	static var trafficLightHostWidth: CGFloat {
+		if #available(macOS 26.0, *) {
+			return 72
+		}
+		return 60
+	}
 	static let trafficLightHostHeight: CGFloat = SidebarHeaderView.toolbarRowHeight
 	static let dragStartThreshold: CGFloat = 4.0
 	static let floatingSurfaceCornerRadius: CGFloat = 10
@@ -83,6 +88,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var swipePreviewIncomingImage: CGImage?
 	private var swipeCacheRevision: UInt64 = 0
 	private var adjacentSwipeImageCache: [UUID: CachedSwipeBandImage] = [:]
+	private var swipeWarmupWorkItem: DispatchWorkItem?
+	private var noiseTextureObserver: NSObjectProtocol?
 	private var lastShadowPathBounds: NSRect = .zero
 	private var lastShadowPathDocked: Bool?
 	private var lastAppliedThemeForChrome: SpaceTheme?
@@ -228,6 +235,17 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 				animated: true
 			)
 		}
+		noiseTextureObserver = NotificationCenter.default.addObserver(
+			forName: BrowserAppearance.noiseTextureDidChangeNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			guard let self else { return }
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			self.noiseLayer.backgroundColor = BrowserAppearance.noisePatternCGColor
+			CATransaction.commit()
+		}
 
 		updateAppearance()
 	}
@@ -243,6 +261,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			applyTheme(snapshot.activeTheme, animated: snapshot.animated)
 		}
 		model.update(snapshot)
+		scheduleAdjacentSwipeWarmup()
 	}
 
 	func applyTheme(_ theme: SpaceTheme, animated: Bool) {
@@ -299,10 +318,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let usesDockedSurface = presentation.effectiveStageDocked
 		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 		let colors = BrowserColors(isDark: usesLightInk)
-		shade.layer?.borderColor = (usesLightInk
-			? NSColor(white: 1.0, alpha: 0.14)
-			: NSColor(white: 0.0, alpha: 0.08)).cgColor
-		shade.layer?.borderWidth = usesDockedSurface ? 0 : 0.5
+		shade.layer?.borderColor = NSColor(white: 1.0, alpha: 0.30).cgColor
+		shade.layer?.borderWidth = usesDockedSurface ? 0 : 1.0
 		layer?.borderWidth = 0
 		layer?.shadowOpacity = usesDockedSurface ? 0 : colors.floatingShadowOpacity
 		trafficLightHost.updateTheme(theme, effectiveAppearance: effectiveAppearance)
@@ -394,7 +411,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		trackingHost = host
 		let area = NSTrackingArea(
 			rect: .zero,
-			options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+			options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
 			owner: self
 		)
 		host.addTrackingArea(area)
@@ -1415,29 +1432,78 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 	}
 
-	private var swipeViewportBandRect: NSRect {
+	private func swipeViewportBandRect(includingFavorites: Bool = true) -> NSRect {
 		let miniPlayerReserve: CGFloat = (model.miniPlayerItem != nil) ? SidebarMiniPlayerView.restingSlotHeight : 0
 		let bottom = SidebarSpaceSwitcherView.height + miniPlayerReserve
-		let top = max(bottom, bounds.height - SidebarHeaderView.height)
+		let favoritesReserve: CGFloat
+		if !includingFavorites && !model.favorites.isEmpty {
+			let contentWidth = max(1, bounds.width - SidebarFavoritesGridView.horizontalPadding * 2)
+			favoritesReserve = SidebarFavoritesGridView.gridHeight(
+				for: model.favorites.count,
+				containerWidth: contentWidth
+			) + SidebarFavoritesGridView.bottomPadding
+		} else {
+			favoritesReserve = 0
+		}
+		let top = max(bottom, bounds.height - SidebarHeaderView.height - favoritesReserve)
 		return NSRect(x: 0, y: bottom, width: bounds.width, height: max(0, top - bottom))
 	}
 
-	private var allowsLiveSwipeLayerAnimation: Bool {
-		window?.isVisible == true
-			&& NSApp?.activationPolicy() != .prohibited
-			&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-			&& swipeViewportBandRect.width > 1
-			&& swipeViewportBandRect.height > 1
+	private func shouldIncludeFavoritesInSwipeBand(for targetSpace: SidebarSpaceItem?) -> Bool {
+		guard let targetSpace,
+		      let currentProfileID = model.snapshot.activeProfile?.id ?? model.snapshot.activeSpace?.profileID else {
+			return true
+		}
+		return targetSpace.profileID != currentProfileID
 	}
 
-	private func captureViewportBandImage() -> CGImage? {
-		let band = swipeViewportBandRect
-		guard band.width > 1, band.height > 1 else { return nil }
+	private func scheduleAdjacentSwipeWarmup() {
+		swipeWarmupWorkItem?.cancel()
+		guard window?.isVisible == true,
+		      NSApp?.activationPolicy() != .prohibited,
+		      !model.isLibraryPresented,
+		      !model.isCreatingSpace,
+		      model.snapshot.spaces.count > 1,
+		      bounds.width > 1,
+		      bounds.height > 1 else {
+			return
+		}
+		let revision = swipeCacheRevision
+		let item = DispatchWorkItem { [weak self] in
+			guard let self,
+			      self.swipeCacheRevision == revision,
+			      !self.isHorizontalSpaceSwipeActive,
+			      self.window?.isVisible == true,
+			      self.presented else {
+				return
+			}
+			for direction in [SpaceSwipeDirection.next, SpaceSwipeDirection.previous] {
+				if let space = self.adjacentSpace(for: direction) {
+					_ = self.captureAdjacentSpaceBandImage(for: space)
+				}
+			}
+		}
+		swipeWarmupWorkItem = item
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: item)
+	}
+
+	private var allowsLiveSwipeLayerAnimation: Bool {
+		let band = swipeViewportBandRect()
+		return window?.isVisible == true
+			&& NSApp?.activationPolicy() != .prohibited
+			&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+			&& band.width > 1
+			&& band.height > 1
+	}
+
+	private func captureViewportBandImage(band: NSRect? = nil) -> CGImage? {
+		let resolvedBand = band ?? swipeViewportBandRect()
+		guard resolvedBand.width > 1, resolvedBand.height > 1 else { return nil }
 		if content.needsLayout {
 			content.layoutSubtreeIfNeeded()
 		}
-		guard let rep = content.bitmapImageRepForCachingDisplay(in: band) else { return nil }
-		content.cacheDisplay(in: band, to: rep)
+		guard let rep = content.bitmapImageRepForCachingDisplay(in: resolvedBand) else { return nil }
+		content.cacheDisplay(in: resolvedBand, to: rep)
 		return rep.cgImage
 	}
 
@@ -1599,7 +1665,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func captureAdjacentSpaceBandImage(for targetSpace: SidebarSpaceItem) -> CGImage? {
-		let band = swipeViewportBandRect
+		let includeFavorites = shouldIncludeFavoritesInSwipeBand(for: targetSpace)
+		let band = swipeViewportBandRect(includingFavorites: includeFavorites)
 		guard band.width > 1, band.height > 1 else { return nil }
 		let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
 		let scaleHundredths = Int((scale * 100).rounded())
@@ -1618,7 +1685,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let previewModel = SidebarViewModel(frozenSnapshot: buildAdjacentSpaceSnapshot(for: targetSpace))
 		previewModel.delegate = actionDelegate
 		let previewView = VStack(spacing: 0) {
-			SidebarFavoritesGridView(model: previewModel, availableWidth: band.width)
+			if includeFavorites {
+				SidebarFavoritesGridView(model: previewModel, availableWidth: band.width)
+			}
 			SidebarSpaceHeaderView(model: previewModel)
 			SidebarTabListView(model: previewModel)
 				.padding(.top, 2)
@@ -1693,14 +1762,15 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 
 		guard allowsLiveSwipeLayerAnimation else { return }
-		let band = swipeViewportBandRect
+		let includeFavorites = shouldIncludeFavoritesInSwipeBand(for: targetSpace)
+		let band = swipeViewportBandRect(includingFavorites: includeFavorites)
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		if swipeClipLayer.isHidden {
+		if swipeClipLayer.isHidden || (directionChanged && swipeClipLayer.frame != band) {
 			swipeClipLayer.frame = band
 			swipeOutgoingLayer.frame = CGRect(origin: .zero, size: band.size)
 			swipeOutgoingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
-			swipeOutgoingLayer.contents = captureViewportBandImage()
+			swipeOutgoingLayer.contents = captureViewportBandImage(band: band)
 			applyContentViewportMask(hidingBand: band)
 			swipeClipLayer.isHidden = false
 		}
@@ -1733,7 +1803,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		isAnimatingSwipeTransition = true
 		liveSwipeTranslationX = 0
 
-		let bandWidth = max(1, swipeViewportBandRect.width)
+		let bandWidth = max(1, swipeClipLayer.frame.width > 1 ? swipeClipLayer.frame.width : swipeViewportBandRect().width)
 		let outgoingSpring = SidebarSpaceSlideViewport.snapSpringAnimation(
 			from: fromOffsetX,
 			to: 0,
@@ -1775,7 +1845,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		velocityX: CGFloat
 	) {
 		let shouldAnimate = allowsLiveSwipeLayerAnimation && !swipeClipLayer.isHidden
-		let band = swipeViewportBandRect
+		let band = swipeClipLayer.frame.width > 1 ? swipeClipLayer.frame : swipeViewportBandRect()
 		let width = max(1, band.width)
 		let cachedIncomingImage = (swipePreviewTargetSpaceID == targetSpaceID) ? swipePreviewIncomingImage : nil
 
@@ -1796,7 +1866,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		} else {
 			content.layer?.mask = nil
 			content.layoutSubtreeIfNeeded()
-			incomingImage = captureViewportBandImage()
+			incomingImage = captureViewportBandImage(band: band)
 			applyContentViewportMask(hidingBand: band)
 		}
 
@@ -1911,7 +1981,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 	}
 
-	func apply(_ state: SidebarPresentation, animated: Bool) {
+	func apply(_ state: SidebarPresentation, animated: Bool, driveDockingSlideExternally: Bool = false) {
 		let floatingTransition = !presentation.effectiveStageDocked && !state.effectiveStageDocked
 		let closedLibrary = presentation.libraryPresented && !state.libraryPresented
 		if presentation.pinned != state.pinned {
@@ -1925,7 +1995,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			|| lastAppliedAppearanceNameForChrome != effectiveAppearance.name
 		presentation = state
 		if closedLibrary, let lastPoint = lastPointerLocationInHost {
-			let targetMaxX = state.width + (state.effectiveStageDocked ? 0 : ArcLayoutContainerView.stageInset)
+			let targetMaxX = state.width + (state.effectiveStageDocked ? 0 : ArcLayoutContainerView.floatingSidebarInset)
 			pointerInsideSidebar = lastPoint.x <= targetMaxX + 16
 		}
 		if model.isSidebarPinned != state.pinned {
@@ -1957,7 +2027,11 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if presented != state.visible {
 			presented = state.visible
 			trafficLightHost.setSidebarPresented(presented)
-			slide(animated: animated, floating: floatingTransition)
+			if driveDockingSlideExternally {
+				layer?.removeAnimation(forKey: "sidebarSlide")
+			} else {
+				slide(animated: animated, floating: floatingTransition)
+			}
 			if presented {
 				syncSidebarHoverFromCurrentMouseLocation()
 			} else {
@@ -1970,6 +2044,25 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			hideTimer?.invalidate()
 			hideTimer = nil
 		}
+	}
+
+	func setDockingTranslationX(_ translationX: CGFloat) {
+		guard let layer else { return }
+		layer.removeAnimation(forKey: "sidebarSlide")
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		layer.setValue(translationX, forKeyPath: "transform.translation.x")
+		CATransaction.commit()
+	}
+
+	func finalizeDockingSlide() {
+		guard let layer else { return }
+		let target: CGFloat = presented ? 0 : -bounds.width - 16
+		layer.removeAnimation(forKey: "sidebarSlide")
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		layer.setValue(target, forKeyPath: "transform.translation.x")
+		CATransaction.commit()
 	}
 
 	var urlBarAnchorFrameInSuperview: NSRect {
@@ -1995,7 +2088,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	static func floatingSidebarSlideSpringAnimation(from: CGFloat, to: CGFloat) -> CASpringAnimation {
 		let spring = CASpringAnimation(keyPath: "transform.translation.x")
 		spring.mass = 1.0
-		spring.stiffness = 2400.0
+		spring.stiffness = 560.0
 		spring.damping = 2.0 * sqrt(spring.mass * spring.stiffness)
 		spring.fromValue = from
 		spring.toValue = to
@@ -2091,7 +2184,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if presentation.libraryPresented {
 			return frame.maxX
 		}
-		return presentation.width + (presentation.effectiveStageDocked ? 0 : ArcLayoutContainerView.stageInset)
+		return presentation.width + (presentation.effectiveStageDocked ? 0 : ArcLayoutContainerView.floatingSidebarInset)
 	}
 
 	func recordPointerLocation(inWindow locationInWindow: NSPoint) {
@@ -2102,7 +2195,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func shouldRetainHover(forTargetSidebarWidth targetWidth: CGFloat) -> Bool {
-		let targetMaxX = max(0, targetWidth) + (presentation.pinned ? 0 : ArcLayoutContainerView.stageInset)
+		let targetMaxX = max(0, targetWidth) + (presentation.pinned ? 0 : ArcLayoutContainerView.floatingSidebarInset)
 		if let window, window.isVisible, let host = trackingHost {
 			let pointInWindow = window.mouseLocationOutsideOfEventStream
 			if isPointInAuxiliaryOverlay?(pointInWindow) == true {
@@ -2148,7 +2241,12 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		lastPointerLocationInHost = point
 		let inside = point.x <= activeHoverMaxX + 16 || (isPointInAuxiliaryOverlay?(event.locationInWindow) == true)
 		pointerInsideSidebar = inside
-		let reveal = pointer.shouldReveal(x: point.x, timestamp: event.timestamp)
+		let reveal = pointer.shouldReveal(
+			x: point.x,
+			y: point.y,
+			containerHeight: host.bounds.height,
+			timestamp: event.timestamp
+		)
 
 		if presentation.pinned {
 			return
@@ -2173,7 +2271,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		      presentation.hasActiveTab,
 		      presentation.hovered,
 		      hideTimer?.isValid != true else { return }
-		hideTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
+		hideTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: false) { [weak self] _ in
 			guard let self,
 			      !self.presentation.pinned,
 			      !self.presentation.interacting,
@@ -2185,6 +2283,10 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	deinit {
+		swipeWarmupWorkItem?.cancel()
+		if let noiseTextureObserver {
+			NotificationCenter.default.removeObserver(noiseTextureObserver)
+		}
 		removeHoverLifecycleObservers()
 		removeScrollMonitor()
 		removeMiddleClickMonitor()
