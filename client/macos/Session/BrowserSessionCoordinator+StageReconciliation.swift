@@ -67,8 +67,8 @@ extension BrowserSessionCoordinator {
 				syncWindowHostTabs(forProfile: active.profileID)
 				if extensionPopupController.isPresented {
 					if let focusedHandle = state.activeAttachedHandle {
-						if extensionPopupController.activeTabHandle != 0
-							&& extensionPopupController.activeTabHandle != focusedHandle {
+						if extensionPopupController.activeTabHandle.isValid
+							&& extensionPopupController.activeTabHandle != EngineTabHandle(rawValue: focusedHandle) {
 							dismissExtensionPopupIfPresented()
 						}
 					} else {
@@ -88,8 +88,8 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		if extensionPopupController.isPresented,
-		   extensionPopupController.activeTabHandle != 0,
-		   extensionPopupController.activeTabHandle != nextHandle {
+		   extensionPopupController.activeTabHandle.isValid,
+		   extensionPopupController.activeTabHandle != EngineTabHandle(rawValue: nextHandle) {
 			dismissExtensionPopupIfPresented()
 		}
 		if switchEngineToLiveHandle(nextHandle, focusTab: focusActiveTab) {
@@ -370,7 +370,7 @@ extension BrowserSessionCoordinator {
 		if activeContextMenu?.tab == handle {
 			cancelContextMenu()
 		}
-		if extensionPopupController.isPresented && extensionPopupController.activeTabHandle == handle {
+		if extensionPopupController.isPresented && extensionPopupController.activeTabHandle == EngineTabHandle(rawValue: handle) {
 			dismissExtensionPopupIfPresented()
 		}
 		tabLifecycleService.markIntentionalClose(handle)

@@ -51,7 +51,7 @@ extension WindowManager {
 		}
 
 		let orderedHandles = appCore.state.orderedLiveTabHandles(forProfile: profileID)
-		var tabsByWindow: [WindowID: [ri_handle]] = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, []) })
+		var tabsByWindow: [WindowID: [UInt64]] = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, []) })
 
 		for handle in orderedHandles {
 			let ownerWindowID: WindowID
@@ -69,14 +69,14 @@ extension WindowManager {
 
 		return candidates.map { session in
 			let tabs = tabsByWindow[session.id] ?? []
-			let activeTab: ri_handle
+			let activeTab: UInt64
 			if let activeItem = session.activeItem,
 			   activeItem.profileID == profileID,
 			   !session.viewport.isPaneYielded(activeItem.id),
 			   let handle = appCore.state.tabRuntime.handle(forItemID: activeItem.id),
 			   tabs.contains(handle) {
 				activeTab = handle
-			} else if let attached = session.stageReconciler.activeAttachedHandle, tabs.contains(attached) {
+			} else if let attached = session.stageReconciler.activeAttachedHandle?.rawValue, tabs.contains(attached) {
 				activeTab = attached
 			} else {
 				activeTab = tabs.first ?? 0
@@ -140,43 +140,43 @@ extension WindowManager {
 
 	// MARK: - Process-Scoped Auxiliary Window Registries (Keyed by EngineTabHandle)
 
-	func registerUndockedDevTools(_ controller: DevToolsWindowController, forTab handle: ri_handle) {
-		guard handle != 0 else { return }
-		undockedDevToolsWindows[EngineTabHandle(rawValue: handle)] = controller
-		appCore.state.tabRuntime.undockedDevToolsWindows[handle] = controller
+	func registerUndockedDevTools(_ controller: DevToolsWindowController, forTab handle: EngineTabHandle) {
+		guard handle.isValid else { return }
+		undockedDevToolsWindows[handle] = controller
+		appCore.state.tabRuntime.undockedDevToolsWindows[handle.rawValue] = controller
 	}
 
-	func undockedDevTools(forTab handle: ri_handle) -> DevToolsWindowController? {
-		undockedDevToolsWindows[EngineTabHandle(rawValue: handle)]
+	func undockedDevTools(forTab handle: EngineTabHandle) -> DevToolsWindowController? {
+		undockedDevToolsWindows[handle]
 	}
 
 	@discardableResult
-	func removeUndockedDevTools(forTab handle: ri_handle) -> DevToolsWindowController? {
-		appCore.state.tabRuntime.undockedDevToolsWindows.removeValue(forKey: handle)
-		return undockedDevToolsWindows.removeValue(forKey: EngineTabHandle(rawValue: handle))
+	func removeUndockedDevTools(forTab handle: EngineTabHandle) -> DevToolsWindowController? {
+		appCore.state.tabRuntime.undockedDevToolsWindows.removeValue(forKey: handle.rawValue)
+		return undockedDevToolsWindows.removeValue(forKey: handle)
 	}
 
-	func closeUndockedDevTools(forTab handle: ri_handle) {
+	func closeUndockedDevTools(forTab handle: EngineTabHandle) {
 		removeUndockedDevTools(forTab: handle)?.dismissProgrammatically()
 	}
 
-	func registerStandalonePopup(_ controller: StandalonePopupWindowController, forTab handle: ri_handle) {
-		guard handle != 0 else { return }
-		standalonePopupWindows[EngineTabHandle(rawValue: handle)] = controller
-		appCore.extensionService.standalonePopupWindows[handle] = controller
+	func registerStandalonePopup(_ controller: StandalonePopupWindowController, forTab handle: EngineTabHandle) {
+		guard handle.isValid else { return }
+		standalonePopupWindows[handle] = controller
+		appCore.extensionService.standalonePopupWindows[handle.rawValue] = controller
 	}
 
-	func standalonePopup(forTab handle: ri_handle) -> StandalonePopupWindowController? {
-		standalonePopupWindows[EngineTabHandle(rawValue: handle)]
+	func standalonePopup(forTab handle: EngineTabHandle) -> StandalonePopupWindowController? {
+		standalonePopupWindows[handle]
 	}
 
 	@discardableResult
-	func removeStandalonePopup(forTab handle: ri_handle) -> StandalonePopupWindowController? {
-		appCore.extensionService.standalonePopupWindows.removeValue(forKey: handle)
-		return standalonePopupWindows.removeValue(forKey: EngineTabHandle(rawValue: handle))
+	func removeStandalonePopup(forTab handle: EngineTabHandle) -> StandalonePopupWindowController? {
+		appCore.extensionService.standalonePopupWindows.removeValue(forKey: handle.rawValue)
+		return standalonePopupWindows.removeValue(forKey: handle)
 	}
 
-	func closeStandalonePopup(forTab handle: ri_handle) {
+	func closeStandalonePopup(forTab handle: EngineTabHandle) {
 		removeStandalonePopup(forTab: handle)?.dismissProgrammatically()
 	}
 

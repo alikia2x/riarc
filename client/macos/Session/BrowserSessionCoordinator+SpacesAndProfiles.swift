@@ -45,11 +45,12 @@ extension BrowserSessionCoordinator {
 
 		// Validate engine profile_close BEFORE mutating persistence or deleting on-disk data.
 		if let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
+			let opaqueProfile = EngineProfileHandle(rawValue: profileHandle)
 			if extensionPopupController.isPresented,
-			   extensionPopupController.activeProfileHandle == profileHandle || state.activeProfile?.id == profileID {
+			   extensionPopupController.activeProfileHandle == opaqueProfile || state.activeProfile?.id == profileID {
 				dismissExtensionPopupIfPresented()
 			}
-			extensionsController.cancelPrompts(forProfileHandle: profileHandle)
+			extensionsController.cancelPrompts(forProfileHandle: opaqueProfile)
 			closeStandalonePopupWindows(forProfile: profileID)
 
 			let profileTabIDs = state.tabRuntime.allRuntimes

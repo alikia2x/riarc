@@ -89,7 +89,7 @@ extension BrowserSessionCoordinator {
 				?? ""
 			miniPlayerTracker.recordMuteToggle(
 				itemID: itemID,
-				handle: handle,
+				handle: EngineTabHandle(rawValue: handle),
 				profileID: existingItem.profileID,
 				urlString: resolvedURL,
 				nextMuted: isMuted,
@@ -1047,7 +1047,7 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 			candidates.append(
 				SidebarMiniPlayerCandidate(
 					itemID: item.id,
-					handle: runtime.handle,
+					handle: EngineTabHandle(rawValue: runtime.handle),
 					profileID: item.profileID,
 					spaceID: item.spaceID,
 					spaceName: spaceName,
@@ -1092,7 +1092,7 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 				: runtime.isAudible
 			miniPlayerTracker.recordPlayPauseIntent(
 				itemID: itemID,
-				handle: handle,
+				handle: EngineTabHandle(rawValue: handle),
 				profileID: item.profileID,
 				urlString: resolvedURL,
 				currentlyPlaying: currentlyPlaying
@@ -1107,7 +1107,7 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 				guard self.state.tabRuntime.handle(forItemID: itemID) == handle else { return }
 				self.miniPlayerTracker.applyPlayPauseScriptResult(
 					itemID: itemID,
-					handle: handle,
+					handle: EngineTabHandle(rawValue: handle),
 					reportedPlaying: reportedPlaying
 				)
 				self.refresh()
@@ -1117,7 +1117,7 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 		case .previousTrack:
 			miniPlayerTracker.recordTrackControl(
 				itemID: itemID,
-				handle: handle,
+				handle: EngineTabHandle(rawValue: handle),
 				profileID: item.profileID,
 				urlString: resolvedURL
 			)
@@ -1131,7 +1131,7 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 		case .nextTrack:
 			miniPlayerTracker.recordTrackControl(
 				itemID: itemID,
-				handle: handle,
+				handle: EngineTabHandle(rawValue: handle),
 				profileID: item.profileID,
 				urlString: resolvedURL
 			)
@@ -1169,7 +1169,7 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 				state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isMuted = true }
 			}
 		}
-		miniPlayerTracker.recordDismissed(itemID, handle: runtime?.handle)
+		miniPlayerTracker.recordDismissed(itemID, handle: runtime.map { EngineTabHandle(rawValue: $0.handle) })
 		refresh()
 	}
 }

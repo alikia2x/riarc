@@ -28,14 +28,14 @@ enum BrowserCommand: Equatable {
     case separateFromSplit
     case expandCurrentSplit
     case editLocation
-    case closeTab(ri_handle? = nil)
-    case reload(ri_handle? = nil)
-    case reloadIgnoringCache(ri_handle? = nil)
+    case closeTab(EngineTabHandle? = nil)
+    case reload(EngineTabHandle? = nil)
+    case reloadIgnoringCache(EngineTabHandle? = nil)
     case clearCookiesAndRefresh
     case clearCacheAndRefresh
-    case stop(ri_handle? = nil)
-    case back(ri_handle? = nil)
-    case forward(ri_handle? = nil)
+    case stop(EngineTabHandle? = nil)
+    case back(EngineTabHandle? = nil)
+    case forward(EngineTabHandle? = nil)
     case toggleSidebar
     case togglePinnedTabsCollapsed
     case selectNextTab

@@ -117,7 +117,7 @@ extension BrowserSessionCoordinator: ImportHostAdapter {
 			_ = api.pointee.history_close?(historySession)
 			state.profileRuntime.mutateSession(profileID) { $0.historyHandle = nil }
 		}
-		extensionsController.cancelPrompts(forProfileHandle: profileHandle)
+		extensionsController.cancelPrompts(forProfileHandle: EngineProfileHandle(rawValue: profileHandle))
 		extensionsController.removeProfileCache(profileID)
 		_ = api.pointee.profile_close?(profileHandle)
 		_ = state.profileRuntime.removeProfile(profileID)

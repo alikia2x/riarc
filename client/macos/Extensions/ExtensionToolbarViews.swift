@@ -110,7 +110,7 @@ struct ExtensionIconWithBadgeView: View {
 
 final class ExtensionActionTriggerNSView: NSView {
 	var extensionID: String = ""
-	var tabHandle: ri_handle? = nil
+	var tabHandle: EngineTabHandle? = nil
 	var onHoverChanged: ((Bool) -> Void)?
 	var onLeftClick: ((NSView) -> Void)?
 	var onRightClick: ((NSView, NSEvent) -> Void)?
@@ -213,7 +213,7 @@ final class ExtensionActionTriggerNSView: NSView {
 
 private struct ExtensionActionTriggerBridge: NSViewRepresentable {
 	let extensionID: String
-	var tabHandle: ri_handle? = nil
+	var tabHandle: EngineTabHandle? = nil
 	let accessibilityLabel: String
 	let onHoverChanged: (Bool) -> Void
 	let onLeftClick: (NSView) -> Void
@@ -259,7 +259,7 @@ struct URLBarPinnedExtensionsView: View {
 	let availableWidth: CGFloat
 	let trailingControlsWidth: CGFloat
 	let isHidden: Bool
-	let tabHandle: ri_handle?
+	let tabHandle: EngineTabHandle?
 	let hoverFill: NSColor
 	let activeFill: NSColor
 	let fallbackIconColor: NSColor
@@ -325,7 +325,7 @@ struct URLBarPinnedExtensionsView: View {
 
 private struct URLBarPinnedExtensionButton: View {
 	let extensionInfo: SDKExtensionInfo
-	let tabHandle: ri_handle?
+	let tabHandle: EngineTabHandle?
 	let iconImage: NSImage?
 	let isPopupActive: Bool
 	let buttonSize: CGFloat

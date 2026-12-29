@@ -155,7 +155,7 @@ final class WindowManager: AppWindowRouting, WindowRoutingQueryProvider {
 		let closingProfileID = closing.activeProfileID
 		var releasedItemIDs = closing.currentlyDisplayedItemIDs
 		for handle in closing.stageReconciler.attachedHandles {
-			if let itemID = appCore.state.tabRuntime.itemID(forHandle: handle) {
+			if let itemID = appCore.state.tabRuntime.itemID(forHandle: handle.rawValue) {
 				releasedItemIDs.insert(itemID)
 			}
 		}
@@ -199,15 +199,14 @@ final class WindowManager: AppWindowRouting, WindowRoutingQueryProvider {
 		}
 	}
 
-	func recordAttachedHandle(_ handle: ri_handle, in windowID: WindowID) {
-		guard handle != 0 else { return }
-		attachedWindowByHandle[EngineTabHandle(rawValue: handle)] = windowID
+	func recordAttachedHandle(_ handle: EngineTabHandle, in windowID: WindowID) {
+		guard handle.isValid else { return }
+		attachedWindowByHandle[handle] = windowID
 	}
 
-	func recordDetachedHandle(_ handle: ri_handle, from windowID: WindowID) {
-		let key = EngineTabHandle(rawValue: handle)
-		if attachedWindowByHandle[key] == windowID {
-			attachedWindowByHandle.removeValue(forKey: key)
+	func recordDetachedHandle(_ handle: EngineTabHandle, from windowID: WindowID) {
+		if attachedWindowByHandle[handle] == windowID {
+			attachedWindowByHandle.removeValue(forKey: handle)
 		}
 	}
 
@@ -216,11 +215,11 @@ final class WindowManager: AppWindowRouting, WindowRoutingQueryProvider {
 	/// Purges `profileID`'s warm pools across every open window, closes standalone
 	/// popups and undocked DevTools for `profileID`, and unregisters all
 	/// `(WindowID, ProfileID)` Chromium hosts before `profile_close`.
-	func prepareForProfileClose(profileID: UUID, profileHandle: ri_handle) {
+	func prepareForProfileClose(profileID: UUID, profileHandle: EngineProfileHandle) {
 		for session in openSessions {
 			session.stageReconciler.evictWarmPoolForProfile(profileID)
 			for handle in Array(session.stageReconciler.attachedHandles) {
-				if appCore.state.tabRuntime.runtime(forHandle: handle)?.profileID == profileID {
+				if appCore.state.tabRuntime.runtime(forHandle: handle.rawValue)?.profileID == profileID {
 					session.stageReconciler.detachTab(handle, in: session.layout.stage, resetDevToolsLayout: true)
 				}
 			}
@@ -239,7 +238,7 @@ final class WindowManager: AppWindowRouting, WindowRoutingQueryProvider {
 
 		appCore.prepareForProfileClose(
 			profileID: profileID,
-			profileHandle: profileHandle,
+			profileHandle: profileHandle.rawValue,
 			onEvictWarmPool: { [weak self] windowID, evictedProfileID in
 				self?.sessionsByID[windowID]?.stageReconciler.evictWarmPoolForProfile(evictedProfileID)
 			}
@@ -256,8 +255,9 @@ final class WindowManager: AppWindowRouting, WindowRoutingQueryProvider {
 
 	private func broadcastTabRuntimeDelta(_ delta: TabRuntimeDelta) {
 		if case .tabClosed(_, let handle, _) = delta {
-			attachedWindowByHandle.removeValue(forKey: EngineTabHandle(rawValue: handle))
-			closeUndockedDevTools(forTab: handle)
+			let tabHandle = EngineTabHandle(rawValue: handle)
+			attachedWindowByHandle.removeValue(forKey: tabHandle)
+			closeUndockedDevTools(forTab: tabHandle)
 		}
 		for session in openSessions {
 			session.applyTabRuntimeDelta(delta)
@@ -266,9 +266,9 @@ final class WindowManager: AppWindowRouting, WindowRoutingQueryProvider {
 
 	// MARK: - WindowRoutingQueryProvider
 
-	func attachedWindowID(forTabHandle tabHandle: ri_handle) -> WindowID? {
-		guard tabHandle != 0 else { return nil }
-		return attachedWindowByHandle[EngineTabHandle(rawValue: tabHandle)]
+	func attachedWindowID(forTabHandle tabHandle: EngineTabHandle) -> WindowID? {
+		guard tabHandle.isValid else { return nil }
+		return attachedWindowByHandle[tabHandle]
 	}
 
 	func windowIDDisplayingSpace(_ spaceID: UUID) -> WindowID? {

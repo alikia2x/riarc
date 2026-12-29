@@ -51,7 +51,7 @@ extension BrowserSessionCoordinator {
 	func handleProfileReady(_ event: EngineEvent) {
 		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
 		guard event.code == Int32(RI_OK.rawValue) else {
-			extensionsController.cancelPrompts(forProfileHandle: event.profile)
+			extensionsController.cancelPrompts(forProfileHandle: EngineProfileHandle(rawValue: event.profile))
 			state.profileRuntime.markOpenFailed(profileID: profileID, handle: event.profile)
 			_ = api.pointee.profile_close?(event.profile)
 			resolveBackgroundImportWaiters(for: profileID, handle: nil)
@@ -125,8 +125,8 @@ extension BrowserSessionCoordinator {
 		} else {
 			extensionsController.refreshProfile(
 				profileID: profileID,
-				profileHandle: event.profile,
-				tabHandle: 0
+				profileHandle: EngineProfileHandle(rawValue: event.profile),
+				tabHandle: .invalid
 			)
 		}
 	}

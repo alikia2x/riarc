@@ -60,18 +60,18 @@ final class ExtensionService {
 	private func wireAttributionHooks() {
 		extensionsController.onPopupActionInvoked = { [weak self] popupHandle, extensionID, tabHandle, windowID, anchorRect in
 			self?.recordPopupAttribution(
-				popupHandle: popupHandle,
+				popupHandle: popupHandle.rawValue,
 				extensionID: extensionID,
-				tabHandle: tabHandle,
+				tabHandle: tabHandle.rawValue,
 				windowID: windowID,
 				anchorScreenRect: anchorRect
 			)
 		}
 		extensionsController.onConsumePopupAttribution = { [weak self] popupHandle in
-			self?.consumePopupAttribution(forPopupHandle: popupHandle)
+			self?.consumePopupAttribution(forPopupHandle: popupHandle.rawValue)
 		}
 		extensionsController.onPopupClosed = { [weak self] popupHandle in
-			self?.clearPopupAttribution(forPopupHandle: popupHandle)
+			self?.clearPopupAttribution(forPopupHandle: popupHandle.rawValue)
 		}
 	}
 
@@ -125,7 +125,7 @@ final class ExtensionService {
 	) -> ri_status {
 		extensionsController.invokeAction(
 			extensionID: extensionID,
-			tabHandle: explicitTabHandle,
+			tabHandle: explicitTabHandle.map(EngineTabHandle.init(rawValue:)),
 			windowID: windowID,
 			anchorScreenRect: anchorScreenRect
 		)
@@ -177,8 +177,8 @@ final class ExtensionService {
 		if extensionPopupController.isPresented {
 			let activeHandle = extensionPopupController.activePopupHandle
 			extensionPopupController.dismiss(initiatedBySDK: false)
-			if activeHandle != 0 {
-				clearPopupAttribution(forPopupHandle: activeHandle)
+			if activeHandle.isValid {
+				clearPopupAttribution(forPopupHandle: activeHandle.rawValue)
 			}
 		}
 	}
@@ -211,7 +211,7 @@ final class ExtensionService {
 		closeUncommittedHandle: (ri_handle, String) -> Void
 	) -> StandalonePopupWindowController? {
 		let controller = StandalonePopupWindowController(
-			tabHandle: handle,
+			tabHandle: EngineTabHandle(rawValue: handle),
 			profileID: profileID,
 			urlString: urlString,
 			title: title,
@@ -233,7 +233,7 @@ final class ExtensionService {
 		standalonePopupWindows[handle] = controller
 
 		if controller.isDevToolsInspector && extensionPopupController.isPresented {
-			extensionPopupController.markInspectedByDevTools(inspectorTabHandle: handle)
+			extensionPopupController.markInspectedByDevTools(inspectorTabHandle: EngineTabHandle(rawValue: handle))
 		}
 
 		controller.present()
@@ -313,7 +313,7 @@ final class ExtensionService {
 		guard let controller = standalonePopupWindows.removeValue(forKey: tabHandle) else { return }
 		dismissPendingPermissions(forStandalonePopup: controller, report: report)
 		if controller.isDevToolsInspector {
-			extensionPopupController.inspectorDidClose(inspectorTabHandle: tabHandle)
+			extensionPopupController.inspectorDidClose(inspectorTabHandle: EngineTabHandle(rawValue: tabHandle))
 		}
 		controller.dismissProgrammatically()
 		if closeInSDK {
@@ -343,7 +343,7 @@ final class ExtensionService {
 		markIntentionalClose: (ri_handle) -> Void,
 		report: (ri_status, String) -> Void
 	) {
-		let matching = standalonePopupWindows.values.filter { $0.profileID == profileID }.map(\.tabHandle)
+		let matching = standalonePopupWindows.values.filter { $0.profileID == profileID }.map(\.tabHandle.rawValue)
 		for handle in matching {
 			closeStandalonePopupWindow(
 				tabHandle: handle,

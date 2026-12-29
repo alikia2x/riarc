@@ -17,19 +17,19 @@ final class StageReconciler {
 
 	var warmPoolCapacity: Int = StageReconciler.defaultWarmPoolCapacity
 	private(set) var warmPoolProfileID: UUID?
-	private(set) var warmPooledHandles: [ri_handle] = []
-	private(set) var attachedHandles: Set<ri_handle> = []
-	private(set) var attachedHostViewIDByHandle: [ri_handle: ObjectIdentifier] = [:]
-	private(set) var attachedDockedDevToolsHostIDByHandle: [ri_handle: ObjectIdentifier] = [:]
-	private(set) var activeAttachedHandle: ri_handle?
-	private(set) var html5FullscreenTabHandle: ri_handle?
+	private(set) var warmPooledHandles: [EngineTabHandle] = []
+	private(set) var attachedHandles: Set<EngineTabHandle> = []
+	private(set) var attachedHostViewIDByHandle: [EngineTabHandle: ObjectIdentifier] = [:]
+	private(set) var attachedDockedDevToolsHostIDByHandle: [EngineTabHandle: ObjectIdentifier] = [:]
+	private(set) var activeAttachedHandle: EngineTabHandle?
+	private(set) var html5FullscreenTabHandle: EngineTabHandle?
 
 	var yieldedPlaceholdersByItemID: [UUID: StageYieldedPlaceholderView] = [:]
-	private var warmPoolProfileByHandle: [ri_handle: UUID] = [:]
+	private var warmPoolProfileByHandle: [EngineTabHandle: UUID] = [:]
 
 	var isFocusLocked = false
-	var onHandleAttachedToWindow: ((ri_handle, WindowID) -> Void)?
-	var onHandleDetachedFromWindow: ((ri_handle, WindowID) -> Void)?
+	var onHandleAttachedToWindow: ((EngineTabHandle, WindowID) -> Void)?
+	var onHandleDetachedFromWindow: ((EngineTabHandle, WindowID) -> Void)?
 	var onReportStatus: ((ri_status, String) -> Void)?
 
 	private var api: UnsafePointer<ri_api_v2> { engineGateway.api }
@@ -43,12 +43,12 @@ final class StageReconciler {
 
 	// MARK: - Queries
 
-	func isAttached(_ handle: ri_handle) -> Bool { attachedHandles.contains(handle) }
-	func isWarmPooled(_ handle: ri_handle) -> Bool { warmPooledHandles.contains(handle) }
+	func isAttached(_ handle: EngineTabHandle) -> Bool { attachedHandles.contains(handle) }
+	func isWarmPooled(_ handle: EngineTabHandle) -> Bool { warmPooledHandles.contains(handle) }
 	func isShowingYieldedPlaceholder(for itemID: UUID) -> Bool { yieldedPlaceholdersByItemID[itemID]?.superview != nil }
 	func yieldedPlaceholderView(for itemID: UUID) -> StageYieldedPlaceholderView? { yieldedPlaceholdersByItemID[itemID] }
 
-	func stageWebHostView(forTab handle: ri_handle, itemID: UUID?, in stage: ContentStageView) -> StageWebHostView? {
+	func stageWebHostView(forTab handle: EngineTabHandle, itemID: UUID?, in stage: ContentStageView) -> StageWebHostView? {
 		if let hostID = attachedHostViewIDByHandle[handle] {
 			if ObjectIdentifier(stage.webHostView) == hostID { return stage.webHostView }
 			for pane in stage.paneViews where ObjectIdentifier(pane.webHostView) == hostID {
@@ -64,7 +64,7 @@ final class StageReconciler {
 		viewport: WindowViewportState,
 		state: WorkspaceSessionState,
 		layout: ArcLayoutContainerView,
-		ensureLiveHandle: (SidebarItemRecord) -> ri_handle?,
+		ensureLiveHandle: (SidebarItemRecord) -> EngineTabHandle?,
 		focusActiveTab: Bool = true,
 		onBringHere: ((UUID) -> Void)? = nil,
 		onBringAllSplitPanesHere: ((UUID) -> Void)? = nil
@@ -108,8 +108,11 @@ final class StageReconciler {
 
 		// Single-tab mode.
 		if viewport.isPaneYielded(active.id) {
-			if let existingHandle = state.tabRuntime.handle(forItemID: active.id), attachedHandles.contains(existingHandle) {
-				detachTab(existingHandle, in: layout.stage, resetDevToolsLayout: true)
+			if let rawHandle = state.tabRuntime.handle(forItemID: active.id) {
+				let existingHandle = EngineTabHandle(rawValue: rawHandle)
+				if attachedHandles.contains(existingHandle) {
+					detachTab(existingHandle, in: layout.stage, resetDevToolsLayout: true)
+				}
 			}
 			hideOrDetachOutgoingHandles(excluding: [], singleHostID: singleHostID, in: layout.stage)
 			layout.stage.webHostView.applyDevToolsState(.closed)
@@ -135,7 +138,7 @@ final class StageReconciler {
 			activeAttachedHandle = nextHandle
 			hideOrDetachOutgoingHandles(excluding: [nextHandle], singleHostID: singleHostID, in: layout.stage)
 			evictOverflowWarmPooledHandles()
-			syncDockedDevTools(forTab: nextHandle, state: state.tabRuntime.devToolsState(forHandle: nextHandle), in: layout.stage.webHostView)
+			syncDockedDevTools(forTab: nextHandle, state: state.tabRuntime.devToolsState(forHandle: nextHandle.rawValue), in: layout.stage.webHostView)
 			layout.stage.setHasAttachedWebView(true)
 		} else {
 			detachAllStageHandles(in: layout.stage)
@@ -148,10 +151,10 @@ final class StageReconciler {
 		group: SplitGroupRecord, members: [SidebarItemRecord], active: SidebarItemRecord,
 		viewport: WindowViewportState, state: WorkspaceSessionState, layout: ArcLayoutContainerView,
 		singleHostID: ObjectIdentifier, shouldFocus: Bool,
-		ensureLiveHandle: (SidebarItemRecord) -> ri_handle?,
+		ensureLiveHandle: (SidebarItemRecord) -> EngineTabHandle?,
 		onBringHere: ((UUID) -> Void)?, onBringAllSplitPanesHere: ((UUID) -> Void)?
 	) {
-		var targetHandles: Set<ri_handle> = []
+		var targetHandles: Set<EngineTabHandle> = []
 		var visibleItemIDs: Set<UUID> = []
 
 		for member in members where state.isProfileReady(member.profileID) {
@@ -159,8 +162,11 @@ final class StageReconciler {
 			let hostView = layout.stage.webHostView(for: member.id)
 			// Never re-attach a yielded pane on resize or navigation.
 			if viewport.isPaneYielded(member.id) {
-				if let existingHandle = state.tabRuntime.handle(forItemID: member.id), attachedHandles.contains(existingHandle) {
-					detachTab(existingHandle, in: layout.stage, resetDevToolsLayout: true)
+				if let rawHandle = state.tabRuntime.handle(forItemID: member.id) {
+					let existingHandle = EngineTabHandle(rawValue: rawHandle)
+					if attachedHandles.contains(existingHandle) {
+						detachTab(existingHandle, in: layout.stage, resetDevToolsLayout: true)
+					}
 				}
 				hostView.applyDevToolsState(.closed)
 				showYieldedPlaceholder(
@@ -173,7 +179,7 @@ final class StageReconciler {
 			guard let handle = ensureLiveHandle(member) else { continue }
 			if attachTab(handle, profileID: member.profileID, to: hostView, focus: false) {
 				targetHandles.insert(handle)
-				syncDockedDevTools(forTab: handle, state: state.tabRuntime.devToolsState(forHandle: handle), in: hostView)
+				syncDockedDevTools(forTab: handle, state: state.tabRuntime.devToolsState(forHandle: handle.rawValue), in: hostView)
 			}
 		}
 
@@ -183,10 +189,14 @@ final class StageReconciler {
 
 		let focusedID = viewport.resolvedFocusedSplitPaneItemID(in: state) ?? active.id
 		if !viewport.isPaneYielded(focusedID),
-		   let focusedHandle = state.tabRuntime.handle(forItemID: focusedID),
-		   targetHandles.contains(focusedHandle) {
-			activeAttachedHandle = focusedHandle
-			if shouldFocus { _ = api.pointee.tab_focus?(focusedHandle) }
+		   let rawFocused = state.tabRuntime.handle(forItemID: focusedID) {
+			let focusedHandle = EngineTabHandle(rawValue: rawFocused)
+			if targetHandles.contains(focusedHandle) {
+				activeAttachedHandle = focusedHandle
+				if shouldFocus { _ = api.pointee.tab_focus?(focusedHandle.rawValue) }
+			} else {
+				activeAttachedHandle = targetHandles.first
+			}
 		} else {
 			activeAttachedHandle = targetHandles.first
 		}
@@ -197,13 +207,13 @@ final class StageReconciler {
 	// MARK: - Tab Attachment & Warm Pool Operations
 
 	@discardableResult
-	func attachTab(_ handle: ri_handle, profileID: UUID, to hostView: StageWebHostView, focus: Bool) -> Bool {
+	func attachTab(_ handle: EngineTabHandle, profileID: UUID, to hostView: StageWebHostView, focus: Bool) -> Bool {
 		let hostID = ObjectIdentifier(hostView)
 		_ = removeFromWarmPoolTracking(handle)
 
 		if !(attachedHostViewIDByHandle[handle] == hostID && attachedHandles.contains(handle)) {
 			let viewPtr = Unmanaged.passUnretained(hostView.pageHostView).toOpaque()
-			let status = api.pointee.tab_attach?(handle, viewPtr) ?? RI_FAILED
+			let status = api.pointee.tab_attach?(handle.rawValue, viewPtr) ?? RI_FAILED
 			if status != RI_OK {
 				onReportStatus?(status, "attach tab")
 				return false
@@ -211,18 +221,18 @@ final class StageReconciler {
 			attachedHandles.insert(handle)
 			attachedHostViewIDByHandle[handle] = hostID
 			warmPoolProfileByHandle[handle] = profileID
-			tabLifecycleService.markAttached(handle, to: hostID, isActive: focus)
+			tabLifecycleService.markAttached(handle.rawValue, to: hostID, isActive: focus)
 			onHandleAttachedToWindow?(handle, windowID)
 		}
-		_ = api.pointee.tab_set_visible?(handle, 1)
+		_ = api.pointee.tab_set_visible?(handle.rawValue, 1)
 		hostView.pageHostView.fitContent()
 		if focus && !isFocusLocked {
-			_ = api.pointee.tab_focus?(handle)
+			_ = api.pointee.tab_focus?(handle.rawValue)
 		}
 		return true
 	}
 
-	func detachTab(_ handle: ri_handle, in stage: ContentStageView, resetDevToolsLayout: Bool = true) {
+	func detachTab(_ handle: EngineTabHandle, in stage: ContentStageView, resetDevToolsLayout: Bool = true) {
 		if resetDevToolsLayout {
 			_ = detachDockedDevTools(forTab: handle, in: stage, resetHostView: true)
 		}
@@ -230,9 +240,9 @@ final class StageReconciler {
 		attachedHostViewIDByHandle.removeValue(forKey: handle)
 		if activeAttachedHandle == handle { activeAttachedHandle = nil }
 		if wasAttachedOrPooled {
-			_ = api.pointee.tab_set_visible?(handle, 0)
-			_ = api.pointee.tab_detach?(handle)
-			tabLifecycleService.markDetached(handle)
+			_ = api.pointee.tab_set_visible?(handle.rawValue, 0)
+			_ = api.pointee.tab_detach?(handle.rawValue)
+			tabLifecycleService.markDetached(handle.rawValue)
 			onHandleDetachedFromWindow?(handle, windowID)
 		}
 	}
@@ -240,10 +250,10 @@ final class StageReconciler {
 	/// Strips `handle` from this window's warm pool. When `detachFromEngine` is true
 	/// (`adoptTab` step 1), explicitly calls `tab_detach(handle)` for hidden warm-pool subviews.
 	@discardableResult
-	func stripFromWarmPool(_ handle: ri_handle, detachFromEngine: Bool = true) -> Bool {
+	func stripFromWarmPool(_ handle: EngineTabHandle, detachFromEngine: Bool = true) -> Bool {
 		guard removeFromWarmPoolTracking(handle) else { return false }
 		if detachFromEngine {
-			_ = api.pointee.tab_detach?(handle)
+			_ = api.pointee.tab_detach?(handle.rawValue)
 		}
 		return true
 	}
@@ -260,7 +270,7 @@ final class StageReconciler {
 		warmPooledHandles.removeAll()
 		for handle in pooled {
 			warmPoolProfileByHandle.removeValue(forKey: handle)
-			_ = api.pointee.tab_detach?(handle)
+			_ = api.pointee.tab_detach?(handle.rawValue)
 		}
 		warmPoolProfileID = nil
 	}
@@ -277,7 +287,7 @@ final class StageReconciler {
 
 	@discardableResult
 	func detachDockedDevTools(
-		forTab handle: ri_handle,
+		forTab handle: EngineTabHandle,
 		in stage: ContentStageView,
 		state fallbackState: SDKDevToolsState? = nil,
 		resetHostView: Bool = true
@@ -285,8 +295,8 @@ final class StageReconciler {
 		let previousHostID = attachedDockedDevToolsHostIDByHandle.removeValue(forKey: handle)
 		if previousHostID != nil || fallbackState?.isDocked == true {
 			if sdkBridge.hasDevToolsHostingAPI {
-				_ = sdkBridge.setDevToolsVisible(false, forTab: handle)
-				_ = sdkBridge.attachDevTools(forTab: handle, to: nil)
+				_ = sdkBridge.setDevToolsVisible(false, forTab: handle.rawValue)
+				_ = sdkBridge.attachDevTools(forTab: handle.rawValue, to: nil)
 			}
 		}
 		if resetHostView {
@@ -300,11 +310,11 @@ final class StageReconciler {
 		return (previousHostID != nil || fallbackState?.isDocked == true) ? fallbackState : nil
 	}
 
-	func syncDockedDevTools(forTab handle: ri_handle, state dtState: SDKDevToolsState?, in hostView: StageWebHostView) {
+	func syncDockedDevTools(forTab handle: EngineTabHandle, state dtState: SDKDevToolsState?, in hostView: StageWebHostView) {
 		guard let dtState, dtState.isOpen else {
 			if attachedDockedDevToolsHostIDByHandle.removeValue(forKey: handle) != nil, sdkBridge.hasDevToolsHostingAPI {
-				_ = sdkBridge.setDevToolsVisible(false, forTab: handle)
-				_ = sdkBridge.attachDevTools(forTab: handle, to: nil)
+				_ = sdkBridge.setDevToolsVisible(false, forTab: handle.rawValue)
+				_ = sdkBridge.attachDevTools(forTab: handle.rawValue, to: nil)
 			}
 			hostView.applyDevToolsState(.closed)
 			return
@@ -313,13 +323,13 @@ final class StageReconciler {
 		guard dtState.isDocked, sdkBridge.hasDevToolsHostingAPI else { return }
 		let hostID = ObjectIdentifier(hostView)
 		if attachedDockedDevToolsHostIDByHandle[handle] != hostID {
-			_ = sdkBridge.attachDevTools(forTab: handle, to: hostView.devtoolsHostView)
+			_ = sdkBridge.attachDevTools(forTab: handle.rawValue, to: hostView.devtoolsHostView)
 			attachedDockedDevToolsHostIDByHandle[handle] = hostID
 		}
-		_ = sdkBridge.setDevToolsVisible(true, forTab: handle)
+		_ = sdkBridge.setDevToolsVisible(true, forTab: handle.rawValue)
 	}
 
-	func setHTML5FullScreen(active: Bool, forTab handle: ri_handle, targetItemID: UUID?, layout: ArcLayoutContainerView) {
+	func setHTML5FullScreen(active: Bool, forTab handle: EngineTabHandle, targetItemID: UUID?, layout: ArcLayoutContainerView) {
 		if active {
 			html5FullscreenTabHandle = handle
 			layout.setHTML5FullScreen(true, targetItemID: targetItemID)
@@ -329,11 +339,11 @@ final class StageReconciler {
 		}
 	}
 
-	func quiesceHTML5FullScreen(forTab handle: ri_handle, layout: ArcLayoutContainerView) {
+	func quiesceHTML5FullScreen(forTab handle: EngineTabHandle, layout: ArcLayoutContainerView) {
 		guard html5FullscreenTabHandle == handle else { return }
 		html5FullscreenTabHandle = nil
 		layout.setHTML5FullScreen(false, targetItemID: nil)
-		_ = sdkBridge.exitFullscreen(forTab: handle)
+		_ = sdkBridge.exitFullscreen(forTab: handle.rawValue)
 	}
 
 	// MARK: - Split Panes & Per-Pane Bezel Loading Bars
@@ -363,7 +373,7 @@ final class StageReconciler {
 				canGoForward: runtime?.canGoForward ?? false,
 				isLoading: !isYielded && (runtime?.isLoading ?? false),
 				pageThemeColor: runtime?.pageThemeColor,
-				tabHandle: runtime?.handle ?? 0
+				tabHandle: EngineTabHandle(rawValue: runtime?.handle ?? 0)
 			)
 		}
 		layout.stage.setSplitPanes(descriptors, ratios: group.ratios, orientation: group.orientation, theme: theme)
@@ -391,7 +401,7 @@ final class StageReconciler {
 
 	// MARK: - Private Helpers
 
-	private func hideOrDetachOutgoingHandles(excluding targetHandles: Set<ri_handle>, singleHostID: ObjectIdentifier, in stage: ContentStageView) {
+	private func hideOrDetachOutgoingHandles(excluding targetHandles: Set<EngineTabHandle>, singleHostID: ObjectIdentifier, in stage: ContentStageView) {
 		var outgoing = attachedHandles
 		if let current = activeAttachedHandle { outgoing.insert(current) }
 		outgoing.subtract(targetHandles)
@@ -402,20 +412,20 @@ final class StageReconciler {
 			attachedHandles.remove(oldHandle)
 			attachedHostViewIDByHandle.removeValue(forKey: oldHandle)
 			if activeAttachedHandle == oldHandle { activeAttachedHandle = nil }
-			_ = api.pointee.tab_set_visible?(oldHandle, 0)
-			tabLifecycleService.markDetached(oldHandle)
+			_ = api.pointee.tab_set_visible?(oldHandle.rawValue, 0)
+			tabLifecycleService.markDetached(oldHandle.rawValue)
 			onHandleDetachedFromWindow?(oldHandle, windowID)
 			if wasInSingleHost && profileMatches && warmPoolCapacity > 0 {
 				warmPooledHandles.removeAll { $0 == oldHandle }
 				warmPooledHandles.insert(oldHandle, at: 0)
 			} else {
-				_ = api.pointee.tab_detach?(oldHandle)
+				_ = api.pointee.tab_detach?(oldHandle.rawValue)
 			}
 		}
 	}
 
 	@discardableResult
-	private func removeFromWarmPoolTracking(_ handle: ri_handle) -> Bool {
+	private func removeFromWarmPoolTracking(_ handle: EngineTabHandle) -> Bool {
 		guard let index = warmPooledHandles.firstIndex(of: handle) else { return false }
 		warmPooledHandles.remove(at: index)
 		return true
@@ -428,7 +438,7 @@ final class StageReconciler {
 		warmPooledHandles.removeSubrange(limit...)
 		for handle in evicted {
 			warmPoolProfileByHandle.removeValue(forKey: handle)
-			_ = api.pointee.tab_detach?(handle)
+			_ = api.pointee.tab_detach?(handle.rawValue)
 		}
 	}
 }

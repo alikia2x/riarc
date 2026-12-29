@@ -471,7 +471,7 @@ enum LittleArcAndATCTests {
 				preferredProfileID: profile.id,
 				preferredSpaceID: spaceStudio.id
 			)!
-			let liveHandle = controller.tabHandle
+			let liveHandle = controller.tabHandle.rawValue
 			MockSDK.emitNavigationCommitted(tab: liveHandle, url: "https://www.figma.com/file/xyz")
 			MockSDK.emitTitleChanged(tab: liveHandle, title: "Design System")
 			MockSDK.emitNavState(tab: liveHandle, canGoBack: true, canGoForward: false, isLoading: false)
@@ -515,7 +515,7 @@ enum LittleArcAndATCTests {
 				preferredProfileID: profile.id,
 				preferredSpaceID: spacePersonal.id
 			)!
-			let liveHandle2 = controller2.tabHandle
+			let liveHandle2 = controller2.tabHandle.rawValue
 			let createdBeforeShiftO = MockSDK.createdTabs.count
 			let cmdShiftO = makeKeyEvent(characters: "O", modifiers: [.command, .shift], keyCode: 31)
 			precondition(controller2.handleKeyEquivalent(cmdShiftO), "Cmd+Shift+O must promote Little Arc window")
@@ -529,7 +529,7 @@ enum LittleArcAndATCTests {
 			let undoNameBefore = coordinator.undoStack.undoActionName
 
 			let ephemeral = coordinator.openLittleArc(urlString: "https://ephemeral.example/")!
-			let ephemeralHandle = ephemeral.tabHandle
+			let ephemeralHandle = ephemeral.tabHandle.rawValue
 			let cmdW = makeKeyEvent(characters: "w", modifiers: .command, keyCode: 13)
 			precondition(ephemeral.handleKeyEquivalent(cmdW), "Cmd+W must close Little Arc")
 
@@ -592,18 +592,18 @@ enum LittleArcAndATCTests {
 			let escEvent = makeKeyEvent(characters: "\u{1B}", modifiers: [], keyCode: 53)
 			precondition(blankController.handleKeyEquivalent(escEvent), "Esc on empty Little Arc must close window")
 			precondition(coordinator.littleArcWindows.isEmpty)
-			precondition(MockSDK.closedTabs.contains(blankController.tabHandle))
+			precondition(MockSDK.closedTabs.contains(blankController.tabHandle.rawValue))
 
 			// Open again, submit a domain, navigate, copy clean URL via isolated clipboard.
 			coordinator.perform(.newLittleArc)
 			let navController = coordinator.littleArcWindows.values.first!
 			navController.model.draftURL = "example.com/article?utm_source=newsletter&id=9"
 			navController.model.commitDraftURL()
-			precondition(MockSDK.navigatedTabs.last?.handle == navController.tabHandle)
+			precondition(MockSDK.navigatedTabs.last?.handle == navController.tabHandle.rawValue)
 			precondition(MockSDK.navigatedTabs.last?.url == "https://example.com/article?utm_source=newsletter&id=9")
 
 			MockSDK.emitNavigationCommitted(
-				tab: navController.tabHandle,
+				tab: navController.tabHandle.rawValue,
 				url: "https://example.com/article?utm_source=newsletter&id=9"
 			)
 			navController.model.onCopyURL?()

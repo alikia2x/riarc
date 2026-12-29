@@ -317,7 +317,7 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		)
 	}
 
-	let tabHandle: ri_handle
+	let tabHandle: EngineTabHandle
 	let profileID: UUID
 	let model = LittleArcWindowModel()
 	let contentContainer: LittleArcContentView
@@ -337,7 +337,7 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 	private(set) var didRequestClose = false
 
 	init(
-		tabHandle: ri_handle,
+		tabHandle: EngineTabHandle,
 		profileID: UUID,
 		urlString: String,
 		title: String = "",

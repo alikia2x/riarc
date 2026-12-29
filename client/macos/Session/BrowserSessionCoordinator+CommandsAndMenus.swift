@@ -49,9 +49,9 @@ extension BrowserSessionCoordinator {
 					|| targetItemID(for: nil) != nil
 					|| window.styleMask.contains(.closable)
 			}
-			return targetItemID(for: target) != nil
+			return targetItemID(for: target?.rawValue) != nil
 		case .reload(let target), .reloadIgnoringCache(let target):
-			if targetLiveHandle(for: target) != nil {
+			if targetLiveHandle(for: target?.rawValue) != nil {
 				return true
 			}
 			guard target == nil, let activeID = state.activeItem?.id else { return false }
@@ -61,11 +61,11 @@ extension BrowserSessionCoordinator {
 		case .clearCacheAndRefresh:
 			return canPerform(.reloadIgnoringCache())
 		case .back(let target):
-			return targetItemID(for: target).flatMap { state.tabRuntime.runtime(forItemID: $0)?.canGoBack } ?? false
+			return targetItemID(for: target?.rawValue).flatMap { state.tabRuntime.runtime(forItemID: $0)?.canGoBack } ?? false
 		case .forward(let target):
-			return targetItemID(for: target).flatMap { state.tabRuntime.runtime(forItemID: $0)?.canGoForward } ?? false
+			return targetItemID(for: target?.rawValue).flatMap { state.tabRuntime.runtime(forItemID: $0)?.canGoForward } ?? false
 		case .stop(let target):
-			return targetItemID(for: target).flatMap { state.tabRuntime.runtime(forItemID: $0)?.isLoading } ?? false
+			return targetItemID(for: target?.rawValue).flatMap { state.tabRuntime.runtime(forItemID: $0)?.isLoading } ?? false
 		case .selectNextTab, .selectPreviousTab:
 			return state.visibleTabIDs(for: state.activeSpace, includeCollapsedFolders: false).count > 1
 		case .tabSwitcherForward, .tabSwitcherBackward:
@@ -368,17 +368,17 @@ extension BrowserSessionCoordinator {
 				layout.inlineURLBar.dismiss()
 			} else if target == nil && state.activePeek != nil {
 				dismissPeek(restoreFocus: true)
-			} else if let itemID = targetItemID(for: target) {
+			} else if let itemID = targetItemID(for: target?.rawValue) {
 				closeItem(itemID)
 			} else if target == nil, window.styleMask.contains(.closable) {
 				window.performClose(nil)
 			}
 		case .reload(let target):
-			if let itemID = targetItemID(for: target) ?? (target == nil ? state.activeItem?.id : nil) {
+			if let itemID = targetItemID(for: target?.rawValue) ?? (target == nil ? state.activeItem?.id : nil) {
 				reloadItem(itemID, ignoreCache: false)
 			}
 		case .reloadIgnoringCache(let target):
-			if let itemID = targetItemID(for: target) ?? (target == nil ? state.activeItem?.id : nil) {
+			if let itemID = targetItemID(for: target?.rawValue) ?? (target == nil ? state.activeItem?.id : nil) {
 				reloadItem(itemID, ignoreCache: true)
 			}
 		case .clearCookiesAndRefresh:
@@ -386,15 +386,15 @@ extension BrowserSessionCoordinator {
 		case .clearCacheAndRefresh:
 			emptyCacheAndHardReloadActiveTab()
 		case .back(let target):
-			if let handle = targetLiveHandle(for: target) {
+			if let handle = targetLiveHandle(for: target?.rawValue) {
 				_ = api.pointee.tab_back?(handle)
 			}
 		case .forward(let target):
-			if let handle = targetLiveHandle(for: target) {
+			if let handle = targetLiveHandle(for: target?.rawValue) {
 				_ = api.pointee.tab_forward?(handle)
 			}
 		case .stop(let target):
-			if let handle = targetLiveHandle(for: target) {
+			if let handle = targetLiveHandle(for: target?.rawValue) {
 				_ = api.pointee.tab_stop?(handle)
 			}
 		case .selectNextTab:

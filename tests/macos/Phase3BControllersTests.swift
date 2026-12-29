@@ -306,27 +306,27 @@ enum Phase3BControllersTests {
 	// MARK: - 4. ExtensionService: Synchronous Popup Attribution Surviving Async Queue Drain (Impl BLOCKER-8)
 
 	private final class StubExtensionsDelegate: ExtensionsControllerDelegate {
-		var tabHandle: ri_handle = 0
+		var tabHandle: EngineTabHandle = .invalid
 		var presentedEvents: [(event: SDKExtensionPopupEvent, anchorRect: NSRect?)] = []
-		var closedPopups: [ri_handle] = []
+		var closedPopups: [EnginePopupHandle] = []
 
 		func extensionsControllerActiveTabContext() -> (
-			profileID: UUID?, profileHandle: ri_handle?, windowHandle: ri_handle?,
-			tabHandle: ri_handle?, tabURL: String?, splitTabHandles: [ri_handle]
+			profileID: UUID?, profileHandle: EngineProfileHandle?, windowHandle: EngineWindowHandle?,
+			tabHandle: EngineTabHandle?, tabURL: String?, splitTabHandles: [EngineTabHandle]
 		) {
 			(nil, nil, nil, tabHandle, nil, [])
 		}
-		func extensionsControllerProfileID(forHandle profileHandle: ri_handle) -> UUID? { nil }
-		func extensionsControllerProfileHandle(forID profileID: UUID) -> ri_handle? { nil }
+		func extensionsControllerProfileID(forHandle profileHandle: EngineProfileHandle) -> UUID? { nil }
+		func extensionsControllerProfileHandle(forID profileID: UUID) -> EngineProfileHandle? { nil }
 		func extensionsControllerAnchorScreenRect(forExtensionID extensionID: String, preferredView: NSView?) -> NSRect? { nil }
 		func extensionsControllerPresentPopup(event: SDKExtensionPopupEvent, anchorScreenRect: NSRect?) {
 			presentedEvents.append((event, anchorScreenRect))
 		}
 		func extensionsControllerResizePopup(event: SDKExtensionPopupEvent) {}
-		func extensionsControllerClosePopup(popupHandle: ri_handle, initiatedBySDK: Bool) {
+		func extensionsControllerClosePopup(popupHandle: EnginePopupHandle, initiatedBySDK: Bool) {
 			closedPopups.append(popupHandle)
 		}
-		func extensionsControllerActivePopupHandle() -> (handle: ri_handle, extensionID: String, tabHandle: ri_handle)? { nil }
+		func extensionsControllerActivePopupHandle() -> (handle: EnginePopupHandle, extensionID: String, tabHandle: EngineTabHandle)? { nil }
 		func extensionsControllerCanPresentPrompt() -> Bool { true }
 		func extensionsControllerPresentPrompt(_ request: SDKExtensionPromptRequest) {}
 		func extensionsControllerDismissPrompt(requestID: UInt64) {}

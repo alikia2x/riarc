@@ -1260,8 +1260,8 @@ enum ExtensionsUXTests {
 			]
 			Wave3MockSDK.emitExtensionsChanged(profile: p1Handle, tab: tab1Handle)
 
-			let leftExts = coordinator.extensionsController.viewState.pinnedExtensions(forTabHandle: tab1Handle)
-			let rightExts = coordinator.extensionsController.viewState.pinnedExtensions(forTabHandle: tab2Handle)
+			let leftExts = coordinator.extensionsController.viewState.pinnedExtensions(forTabHandle: EngineTabHandle(rawValue: tab1Handle))
+			let rightExts = coordinator.extensionsController.viewState.pinnedExtensions(forTabHandle: EngineTabHandle(rawValue: tab2Handle))
 			precondition(leftExts.first?.badgeText == "12")
 			precondition(rightExts.first?.badgeText == "0")
 		}
@@ -1310,7 +1310,7 @@ enum ExtensionsUXTests {
 			}
 			coordinator.extensionsController.presentActionContextMenu(
 				extensionID: "ext_demo",
-				tabHandle: activeTab,
+				tabHandle: EngineTabHandle(rawValue: activeTab),
 				anchorView: anchorView,
 				event: nil
 			)
@@ -1322,7 +1322,7 @@ enum ExtensionsUXTests {
 			coordinator.extensionsController.actionMenuPresenterOverride = { _, _ in nil }
 			coordinator.extensionsController.presentActionContextMenu(
 				extensionID: "ext_demo",
-				tabHandle: activeTab,
+				tabHandle: EngineTabHandle(rawValue: activeTab),
 				anchorView: anchorView,
 				event: nil
 			)
@@ -1549,7 +1549,7 @@ enum ExtensionsUXTests {
 				height: 260
 			)
 			let invokeCountBefore = Wave3MockSDK.invokeActionCalls.count
-			_ = coordinator.extensionsController.invokeAction(extensionID: "ext_popup_a", tabHandle: tab1Handle)
+			_ = coordinator.extensionsController.invokeAction(extensionID: "ext_popup_a", tabHandle: EngineTabHandle(rawValue: tab1Handle))
 			precondition(!coordinator.extensionPopupController.isPresented)
 			precondition(Wave3MockSDK.invokeActionCalls.count == invokeCountBefore)
 
@@ -2146,20 +2146,23 @@ enum ExtensionsUXTests {
 			let tab1Handle = coordinator.state.tabRuntime.handle(forItemID: fixture.tab1.id)!
 			let tab2Handle = coordinator.state.tabRuntime.handle(forItemID: fixture.tab2.id)!
 
+			let tab1Opaque = EngineTabHandle(rawValue: tab1Handle)
+			let tab2Opaque = EngineTabHandle(rawValue: tab2Handle)
+
 			// Build two ExtensionActionTriggerNSViews (for extA on pane1/tab1 and extA on pane2/tab2)
 			// hosted inside coordinator.window so hitTest works deterministically in headless mode.
 			let hostContainer = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
 			let triggerPane1 = ExtensionActionTriggerNSView(frame: NSRect(x: 10, y: 8, width: 24, height: 24))
 			triggerPane1.extensionID = "ext_toggle"
-			triggerPane1.tabHandle = tab1Handle
+			triggerPane1.tabHandle = tab1Opaque
 			triggerPane1.onLeftClick = { view in
-				coordinator.extensionsController.viewState.onInvokeAction?("ext_toggle", tab1Handle, view, nil)
+				coordinator.extensionsController.viewState.onInvokeAction?("ext_toggle", tab1Opaque, view, nil)
 			}
 			let triggerPane2 = ExtensionActionTriggerNSView(frame: NSRect(x: 50, y: 8, width: 24, height: 24))
 			triggerPane2.extensionID = "ext_toggle"
-			triggerPane2.tabHandle = tab2Handle
+			triggerPane2.tabHandle = tab2Opaque
 			triggerPane2.onLeftClick = { view in
-				coordinator.extensionsController.viewState.onInvokeAction?("ext_toggle", tab2Handle, view, nil)
+				coordinator.extensionsController.viewState.onInvokeAction?("ext_toggle", tab2Opaque, view, nil)
 			}
 			hostContainer.addSubview(triggerPane1)
 			hostContainer.addSubview(triggerPane2)
@@ -2180,24 +2183,24 @@ enum ExtensionsUXTests {
 
 			// Verify Split View active-popup highlight is strictly scoped by (extensionID, tabHandle).
 			let extState = coordinator.extensionsController.viewState
-			precondition(extState.isPopupActive(forExtensionID: "ext_toggle", tabHandle: tab1Handle))
-			precondition(!extState.isPopupActive(forExtensionID: "ext_toggle", tabHandle: tab2Handle),
+			precondition(extState.isPopupActive(forExtensionID: "ext_toggle", tabHandle: tab1Opaque))
+			precondition(!extState.isPopupActive(forExtensionID: "ext_toggle", tabHandle: tab2Opaque),
 			             "Pane 2 must NOT highlight when popup is open for Pane 1")
-			precondition(!extState.isPopupActive(forExtensionID: "ext_other", tabHandle: tab1Handle))
+			precondition(!extState.isPopupActive(forExtensionID: "ext_other", tabHandle: tab1Opaque))
 
 			// Verify Split View pane cluster visibility tracks popup state reactively after hover leaves.
 			let headerTheme = StagePaneHeaderTheme.defaultTheme(colors: BrowserColors(isDark: false), isFocused: true)
 			let clusterPane1Open = StagePaneExtensionsClusterView(
 				extensionsState: extState,
 				isHoverRevealActive: false,
-				tabHandle: tab1Handle,
+				tabHandle: tab1Opaque,
 				availableWidth: 420,
 				headerTheme: headerTheme
 			)
 			let clusterPane2Open = StagePaneExtensionsClusterView(
 				extensionsState: extState,
 				isHoverRevealActive: false,
-				tabHandle: tab2Handle,
+				tabHandle: tab2Opaque,
 				availableWidth: 420,
 				headerTheme: headerTheme
 			)
@@ -2304,7 +2307,7 @@ enum ExtensionsUXTests {
 				height: 240
 			)
 			let invokeBeforeDirect = Wave3MockSDK.invokeActionCalls.count
-			_ = coordinator.extensionsController.invokeAction(extensionID: "ext_toggle", tabHandle: tab2Handle)
+			_ = coordinator.extensionsController.invokeAction(extensionID: "ext_toggle", tabHandle: tab2Opaque)
 			precondition(Wave3MockSDK.invokeActionCalls.count == invokeBeforeDirect + 1)
 			precondition(Wave3MockSDK.invokeActionCalls.last?.tab == tab2Handle)
 		}

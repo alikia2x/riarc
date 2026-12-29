@@ -14,14 +14,14 @@ final class ExtensionsViewState: ObservableObject {
 	@Published private(set) var pinnedExtensions: [SDKExtensionInfo] = []
 	@Published private(set) var commands: [SDKExtensionCommand] = []
 	@Published private(set) var activePopupExtensionID: String?
-	@Published private(set) var activePopupTabHandle: ri_handle = 0
-	@Published private(set) var extensionsByTabHandle: [ri_handle: [SDKExtensionInfo]] = [:]
+	@Published private(set) var activePopupTabHandle: EngineTabHandle = .invalid
+	@Published private(set) var extensionsByTabHandle: [EngineTabHandle: [SDKExtensionInfo]] = [:]
 	@Published private(set) var updateRevision: UInt64 = 0
 
 	private var decodedIconsByExtensionID: [String: (data: Data, image: NSImage)] = [:]
 
-	var onInvokeAction: ((String, ri_handle?, NSView?, NSRect?) -> Void)?
-	var onPresentContextMenu: ((String, ri_handle?, NSView, NSEvent?) -> Void)?
+	var onInvokeAction: ((String, EngineTabHandle?, NSView?, NSRect?) -> Void)?
+	var onPresentContextMenu: ((String, EngineTabHandle?, NSView, NSEvent?) -> Void)?
 	var onTogglePin: ((String, Bool) -> Void)?
 	var onOpenAddExtension: (() -> Void)?
 	var onOpenManageExtensions: (() -> Void)?
@@ -30,15 +30,15 @@ final class ExtensionsViewState: ObservableObject {
 		extensions.filter(\.isEnabled)
 	}
 
-	func pinnedExtensions(forTabHandle tabHandle: ri_handle?) -> [SDKExtensionInfo] {
-		if let tabHandle, tabHandle != 0, let tabExts = extensionsByTabHandle[tabHandle] {
+	func pinnedExtensions(forTabHandle tabHandle: EngineTabHandle?) -> [SDKExtensionInfo] {
+		if let tabHandle, tabHandle.isValid, let tabExts = extensionsByTabHandle[tabHandle] {
 			return tabExts.filter { $0.isEnabled && $0.isPinned }
 		}
 		return pinnedExtensions
 	}
 
-	func enabledExtensions(forTabHandle tabHandle: ri_handle?) -> [SDKExtensionInfo] {
-		if let tabHandle, tabHandle != 0, let tabExts = extensionsByTabHandle[tabHandle] {
+	func enabledExtensions(forTabHandle tabHandle: EngineTabHandle?) -> [SDKExtensionInfo] {
+		if let tabHandle, tabHandle.isValid, let tabExts = extensionsByTabHandle[tabHandle] {
 			return tabExts.filter(\.isEnabled)
 		}
 		return enabledExtensions
@@ -71,7 +71,7 @@ final class ExtensionsViewState: ObservableObject {
 		profileID: UUID?,
 		extensions: [SDKExtensionInfo],
 		commands: [SDKExtensionCommand],
-		tabSnapshots: [ri_handle: [SDKExtensionInfo]]? = nil
+		tabSnapshots: [EngineTabHandle: [SDKExtensionInfo]]? = nil
 	) {
 		let nextPinned = extensions.filter { $0.isEnabled && $0.isPinned }
 		let profileChanged = activeProfileID != profileID
@@ -104,16 +104,16 @@ final class ExtensionsViewState: ObservableObject {
 		updateRevision &+= 1
 	}
 
-	func updateActivePopup(extensionID: String?, tabHandle: ri_handle) {
+	func updateActivePopup(extensionID: String?, tabHandle: EngineTabHandle) {
 		if activePopupExtensionID != extensionID || activePopupTabHandle != tabHandle {
 			activePopupExtensionID = extensionID
 			activePopupTabHandle = tabHandle
 		}
 	}
 
-	func isPopupActive(forExtensionID extensionID: String, tabHandle: ri_handle?) -> Bool {
+	func isPopupActive(forExtensionID extensionID: String, tabHandle: EngineTabHandle?) -> Bool {
 		guard activePopupExtensionID == extensionID else { return false }
-		if let tabHandle, tabHandle != 0 {
+		if let tabHandle, tabHandle.isValid {
 			return activePopupTabHandle == tabHandle
 		}
 		return true
@@ -125,7 +125,7 @@ final class ExtensionsViewState: ObservableObject {
 		pinnedExtensions = []
 		commands = []
 		activePopupExtensionID = nil
-		activePopupTabHandle = 0
+		activePopupTabHandle = .invalid
 		extensionsByTabHandle.removeAll()
 		decodedIconsByExtensionID.removeAll()
 	}
@@ -137,7 +137,7 @@ struct ExtensionReloadPromptInfo: Equatable, Sendable {
 	let extensionID: String
 	let extensionName: String
 	let iconPNGData: Data
-	let tabHandle: ri_handle
+	let tabHandle: EngineTabHandle
 	let pageHost: String
 }
 
@@ -146,19 +146,19 @@ struct ExtensionReloadPromptInfo: Equatable, Sendable {
 protocol ExtensionsControllerDelegate: AnyObject {
 	func extensionsControllerActiveTabContext() -> (
 		profileID: UUID?,
-		profileHandle: ri_handle?,
-		windowHandle: ri_handle?,
-		tabHandle: ri_handle?,
+		profileHandle: EngineProfileHandle?,
+		windowHandle: EngineWindowHandle?,
+		tabHandle: EngineTabHandle?,
 		tabURL: String?,
-		splitTabHandles: [ri_handle]
+		splitTabHandles: [EngineTabHandle]
 	)
-	func extensionsControllerProfileID(forHandle profileHandle: ri_handle) -> UUID?
-	func extensionsControllerProfileHandle(forID profileID: UUID) -> ri_handle?
+	func extensionsControllerProfileID(forHandle profileHandle: EngineProfileHandle) -> UUID?
+	func extensionsControllerProfileHandle(forID profileID: UUID) -> EngineProfileHandle?
 	func extensionsControllerAnchorScreenRect(forExtensionID extensionID: String, preferredView: NSView?) -> NSRect?
 	func extensionsControllerPresentPopup(event: SDKExtensionPopupEvent, anchorScreenRect: NSRect?)
 	func extensionsControllerResizePopup(event: SDKExtensionPopupEvent)
-	func extensionsControllerClosePopup(popupHandle: ri_handle, initiatedBySDK: Bool)
-	func extensionsControllerActivePopupHandle() -> (handle: ri_handle, extensionID: String, tabHandle: ri_handle)?
+	func extensionsControllerClosePopup(popupHandle: EnginePopupHandle, initiatedBySDK: Bool)
+	func extensionsControllerActivePopupHandle() -> (handle: EnginePopupHandle, extensionID: String, tabHandle: EngineTabHandle)?
 	func extensionsControllerCanPresentPrompt() -> Bool
 	func extensionsControllerPresentPrompt(_ request: SDKExtensionPromptRequest)
 	func extensionsControllerDismissPrompt(requestID: UInt64)
@@ -172,7 +172,7 @@ final class ExtensionsController {
 	private struct ProfileCache {
 		var extensions: [SDKExtensionInfo] = []
 		var commands: [SDKExtensionCommand] = []
-		var lastTabHandle: ri_handle = 0
+		var lastTabHandle: EngineTabHandle = .invalid
 	}
 
 	let sdkBridge: SDKBridge
@@ -190,11 +190,11 @@ final class ExtensionsController {
 	/// Default window identifier used when `invokeAction` is called without an explicit window ID.
 	var defaultWindowID: WindowID = WindowID()
 	/// Synchronous callback invoked immediately when `tab_invoke_extension_action` returns a valid `out_popup`.
-	var onPopupActionInvoked: ((ri_handle, String, ri_handle, WindowID, NSRect?) -> Void)?
+	var onPopupActionInvoked: ((EnginePopupHandle, String, EngineTabHandle, WindowID, NSRect?) -> Void)?
 	/// Lookup/consumption callback invoked when `RI_EXTENSION_POPUP_OPENED` drains asynchronously.
-	var onConsumePopupAttribution: ((ri_handle) -> ExtensionPopupAttribution?)?
+	var onConsumePopupAttribution: ((EnginePopupHandle) -> ExtensionPopupAttribution?)?
 	/// Cleanup callback invoked when `RI_EXTENSION_POPUP_CLOSED` drains.
-	var onPopupClosed: ((ri_handle) -> Void)?
+	var onPopupClosed: ((EnginePopupHandle) -> Void)?
 
 	/// Test hook allowing headless menu selection verification without opening an AppKit tracking loop.
 	var actionMenuPresenterOverride: ((SDKExtensionActionMenuSnapshot, NSView) -> Int32?)?
@@ -254,7 +254,7 @@ final class ExtensionsController {
 
 		guard forceRefresh,
 		      let profileHandle = ctx.profileHandle,
-		      profileHandle != 0,
+		      profileHandle.isValid,
 		      sdkBridge.hasExtensionsAPI else {
 			delegate?.extensionsControllerDidUpdateActiveExtensions()
 			return
@@ -263,7 +263,7 @@ final class ExtensionsController {
 		refreshProfile(
 			profileID: profileID,
 			profileHandle: profileHandle,
-			tabHandle: ctx.tabHandle ?? 0,
+			tabHandle: ctx.tabHandle ?? .invalid,
 			tabURL: ctx.tabURL,
 			splitTabHandles: ctx.splitTabHandles
 		)
@@ -271,18 +271,21 @@ final class ExtensionsController {
 
 	func refreshProfile(
 		profileID: UUID,
-		profileHandle: ri_handle,
-		tabHandle: ri_handle,
+		profileHandle: EngineProfileHandle,
+		tabHandle: EngineTabHandle,
 		tabURL: String? = nil,
-		splitTabHandles: [ri_handle] = []
+		splitTabHandles: [EngineTabHandle] = []
 	) {
-		guard profileHandle != 0, sdkBridge.hasExtensionsAPI else { return }
-		let (listed, listStatus) = sdkBridge.listExtensions(profile: profileHandle, tab: tabHandle)
+		guard profileHandle.isValid, sdkBridge.hasExtensionsAPI else { return }
+		let (listed, listStatus) = sdkBridge.listExtensions(
+			profile: profileHandle.rawValue,
+			tab: tabHandle.rawValue
+		)
 		guard listStatus == RI_OK else { return }
 
 		let commands: [SDKExtensionCommand]
 		if sdkBridge.hasExtensionCommandsAPI {
-			let (listedCommands, cmdStatus) = sdkBridge.listExtensionCommands(profile: profileHandle)
+			let (listedCommands, cmdStatus) = sdkBridge.listExtensionCommands(profile: profileHandle.rawValue)
 			commands = (cmdStatus == RI_OK) ? listedCommands : (cacheByProfileID[profileID]?.commands ?? [])
 		} else {
 			commands = []
@@ -295,12 +298,15 @@ final class ExtensionsController {
 		cacheByProfileID[profileID] = cache
 
 		if delegate?.extensionsControllerActiveTabContext().profileID == profileID {
-			var tabSnapshots: [ri_handle: [SDKExtensionInfo]] = [:]
-			if tabHandle != 0 {
+			var tabSnapshots: [EngineTabHandle: [SDKExtensionInfo]] = [:]
+			if tabHandle.isValid {
 				tabSnapshots[tabHandle] = listed
 			}
-			for splitTab in splitTabHandles where splitTab != 0 && splitTab != tabHandle {
-				let (paneExts, paneStatus) = sdkBridge.listExtensions(profile: profileHandle, tab: splitTab)
+			for splitTab in splitTabHandles where splitTab.isValid && splitTab != tabHandle {
+				let (paneExts, paneStatus) = sdkBridge.listExtensions(
+					profile: profileHandle.rawValue,
+					tab: splitTab.rawValue
+				)
 				if paneStatus == RI_OK {
 					tabSnapshots[splitTab] = paneExts
 				}
@@ -330,14 +336,15 @@ final class ExtensionsController {
 		}
 	}
 
-	func cancelPrompts(forProfileHandle profileHandle: ri_handle) {
-		guard profileHandle != 0 else { return }
-		let matchingQueued = pendingPromptQueue.filter { $0.profileHandle == profileHandle }
-		pendingPromptQueue.removeAll { $0.profileHandle == profileHandle }
+	func cancelPrompts(forProfileHandle profileHandle: EngineProfileHandle) {
+		guard profileHandle.isValid else { return }
+		let rawProfile = profileHandle.rawValue
+		let matchingQueued = pendingPromptQueue.filter { $0.profileHandle == rawProfile }
+		pendingPromptQueue.removeAll { $0.profileHandle == rawProfile }
 		for req in matchingQueued {
 			_ = sdkBridge.respondExtensionPrompt(requestID: req.requestID, decision: .cancel)
 		}
-		if let active = presentedPrompt, active.profileHandle == profileHandle {
+		if let active = presentedPrompt, active.profileHandle == rawProfile {
 			presentedPrompt = nil
 			delegate?.extensionsControllerDismissPrompt(requestID: active.requestID)
 			_ = sdkBridge.respondExtensionPrompt(requestID: active.requestID, decision: .cancel)
@@ -353,7 +360,7 @@ final class ExtensionsController {
 			return RI_NOT_READY
 		}
 		let status = sdkBridge.setExtensionPinned(
-			profile: targetProfileHandle,
+			profile: targetProfileHandle.rawValue,
 			extensionID: extensionID,
 			pinned: pinned
 		)
@@ -369,7 +376,7 @@ final class ExtensionsController {
 			return RI_NOT_READY
 		}
 		let status = sdkBridge.movePinnedExtension(
-			profile: targetProfileHandle,
+			profile: targetProfileHandle.rawValue,
 			extensionID: extensionID,
 			targetIndex: targetIndex
 		)
@@ -385,7 +392,7 @@ final class ExtensionsController {
 			return RI_NOT_READY
 		}
 		let status = sdkBridge.setExtensionEnabled(
-			profile: targetProfileHandle,
+			profile: targetProfileHandle.rawValue,
 			extensionID: extensionID,
 			enabled: enabled
 		)
@@ -401,7 +408,7 @@ final class ExtensionsController {
 			return RI_NOT_READY
 		}
 		return sdkBridge.uninstallExtension(
-			profile: targetProfileHandle,
+			profile: targetProfileHandle.rawValue,
 			extensionID: extensionID,
 			showPrompt: showPrompt
 		)
@@ -414,7 +421,7 @@ final class ExtensionsController {
 		guard let targetProfileHandle = resolveProfileHandle(for: profileID) else {
 			return RI_NOT_READY
 		}
-		return sdkBridge.installUnpackedExtension(profile: targetProfileHandle, directoryPath: trimmed)
+		return sdkBridge.installUnpackedExtension(profile: targetProfileHandle.rawValue, directoryPath: trimmed)
 	}
 
 	@discardableResult
@@ -424,7 +431,7 @@ final class ExtensionsController {
 		guard let targetProfileHandle = resolveProfileHandle(for: profileID) else {
 			return RI_NOT_READY
 		}
-		return sdkBridge.installCrxExtension(profile: targetProfileHandle, crxPath: trimmed)
+		return sdkBridge.installCrxExtension(profile: targetProfileHandle.rawValue, crxPath: trimmed)
 	}
 
 	// MARK: - Action Invocation & Right-Click Context Menu
@@ -432,7 +439,7 @@ final class ExtensionsController {
 	@discardableResult
 	func invokeAction(
 		extensionID: String,
-		tabHandle explicitTabHandle: ri_handle? = nil,
+		tabHandle explicitTabHandle: EngineTabHandle? = nil,
 		windowID: WindowID? = nil,
 		anchorScreenRect: NSRect? = nil
 	) -> ri_status {
@@ -440,7 +447,7 @@ final class ExtensionsController {
 
 		guard let ctx = delegate?.extensionsControllerActiveTabContext(),
 		      let targetTab = explicitTabHandle ?? ctx.tabHandle,
-		      targetTab != 0 else {
+		      targetTab.isValid else {
 			return RI_NOT_READY
 		}
 
@@ -448,7 +455,7 @@ final class ExtensionsController {
 		// toggles it closed. Clicking the same extension on a different Split View pane switches to that pane.
 		if let activePopup = delegate?.extensionsControllerActivePopupHandle(),
 		   activePopup.extensionID == extensionID,
-		   activePopup.tabHandle == 0 || activePopup.tabHandle == targetTab {
+		   !activePopup.tabHandle.isValid || activePopup.tabHandle == targetTab {
 			delegate?.extensionsControllerClosePopup(popupHandle: activePopup.handle, initiatedBySDK: false)
 			return RI_OK
 		}
@@ -456,8 +463,12 @@ final class ExtensionsController {
 		pendingPopupAnchorRect = anchorScreenRect
 		pendingPopupAnchorExtensionID = extensionID
 
-		let (popupHandle, status) = sdkBridge.invokeExtensionAction(tab: targetTab, extensionID: extensionID)
-		if status == RI_OK && popupHandle != 0 {
+		let (rawPopupHandle, status) = sdkBridge.invokeExtensionAction(
+			tab: targetTab.rawValue,
+			extensionID: extensionID
+		)
+		let popupHandle = EnginePopupHandle(rawValue: rawPopupHandle)
+		if status == RI_OK && popupHandle.isValid {
 			onPopupActionInvoked?(popupHandle, extensionID, targetTab, windowID ?? defaultWindowID, anchorScreenRect)
 		} else {
 			if pendingPopupAnchorExtensionID == extensionID {
@@ -470,20 +481,23 @@ final class ExtensionsController {
 
 	func presentActionContextMenu(
 		extensionID: String,
-		tabHandle explicitTabHandle: ri_handle? = nil,
+		tabHandle explicitTabHandle: EngineTabHandle? = nil,
 		anchorView: NSView,
 		event: NSEvent? = nil
 	) {
 		guard sdkBridge.hasExtensionsAPI else { return }
 		guard let ctx = delegate?.extensionsControllerActiveTabContext(),
 		      let targetTab = explicitTabHandle ?? ctx.tabHandle,
-		      targetTab != 0 else {
+		      targetTab.isValid else {
 			return
 		}
 
 		dismissActiveActionMenuIfNeeded()
 
-		let (menuSnapshot, status) = sdkBridge.queryExtensionActionMenu(tab: targetTab, extensionID: extensionID)
+		let (menuSnapshot, status) = sdkBridge.queryExtensionActionMenu(
+			tab: targetTab.rawValue,
+			extensionID: extensionID
+		)
 		guard status == RI_OK, let menuSnapshot else { return }
 
 		activeActionMenuRequestID = menuSnapshot.requestID
@@ -542,7 +556,7 @@ final class ExtensionsController {
 		guard let ctx = delegate?.extensionsControllerActiveTabContext(),
 		      let profileID = ctx.profileID,
 		      let profileHandle = ctx.profileHandle,
-		      profileHandle != 0 else {
+		      profileHandle.isValid else {
 			return false
 		}
 
@@ -559,10 +573,10 @@ final class ExtensionsController {
 			return false
 		}
 
-		let windowHandle = ctx.windowHandle ?? 0
+		let windowHandle = ctx.windowHandle ?? .invalid
 		let (handled, status) = sdkBridge.dispatchExtensionAccelerator(
-			profile: profileHandle,
-			window: windowHandle,
+			profile: profileHandle.rawValue,
+			window: windowHandle.rawValue,
 			keyCode: accel.keyCode,
 			modifiers: accel.modifiers
 		)
@@ -574,12 +588,12 @@ final class ExtensionsController {
 		guard sdkBridge.hasExtensionCommandsAPI else { return RI_UNSUPPORTED }
 		guard let ctx = delegate?.extensionsControllerActiveTabContext(),
 		      let profileHandle = ctx.profileHandle,
-		      profileHandle != 0 else {
+		      profileHandle.isValid else {
 			return RI_NOT_READY
 		}
 		return sdkBridge.dispatchExtensionCommand(
-			profile: profileHandle,
-			window: ctx.windowHandle ?? 0,
+			profile: profileHandle.rawValue,
+			window: (ctx.windowHandle ?? .invalid).rawValue,
 			extensionID: extensionID,
 			commandName: commandName
 		)
@@ -646,17 +660,18 @@ final class ExtensionsController {
 	}
 
 	private func handleExtensionsChanged(_ event: EngineEvent) {
-		guard let profileID = delegate?.extensionsControllerProfileID(forHandle: event.profile) else {
+		let profileHandle = EngineProfileHandle(rawValue: event.profile)
+		guard let profileID = delegate?.extensionsControllerProfileID(forHandle: profileHandle) else {
 			return
 		}
 		let ctx = delegate?.extensionsControllerActiveTabContext()
 		let isActiveProfile = (ctx?.profileID == profileID)
-		let tabHandle = isActiveProfile ? (ctx?.tabHandle ?? 0) : (event.tab != 0 ? event.tab : 0)
+		let tabHandle = isActiveProfile ? (ctx?.tabHandle ?? .invalid) : EngineTabHandle(rawValue: event.tab)
 		let tabURL = isActiveProfile ? ctx?.tabURL : nil
 		let splitTabs = isActiveProfile ? (ctx?.splitTabHandles ?? []) : []
 		refreshProfile(
 			profileID: profileID,
-			profileHandle: event.profile,
+			profileHandle: profileHandle,
 			tabHandle: tabHandle,
 			tabURL: tabURL,
 			splitTabHandles: splitTabs
@@ -668,7 +683,8 @@ final class ExtensionsController {
 		      popupEvent.popupHandle != 0 else {
 			return
 		}
-		let attribution = onConsumePopupAttribution?(popupEvent.popupHandle)
+		let popupHandle = EnginePopupHandle(rawValue: popupEvent.popupHandle)
+		let attribution = onConsumePopupAttribution?(popupHandle)
 		let anchorRect: NSRect?
 		if let attributedRect = attribution?.anchorScreenRect {
 			anchorRect = attributedRect
@@ -689,7 +705,10 @@ final class ExtensionsController {
 			pendingPopupAnchorRect = nil
 			pendingPopupAnchorExtensionID = nil
 		}
-		viewState.updateActivePopup(extensionID: popupEvent.extensionID, tabHandle: popupEvent.tabHandle)
+		viewState.updateActivePopup(
+			extensionID: popupEvent.extensionID,
+			tabHandle: EngineTabHandle(rawValue: popupEvent.tabHandle)
+		)
 		delegate?.extensionsControllerPresentPopup(event: popupEvent, anchorScreenRect: anchorRect)
 	}
 
@@ -702,11 +721,11 @@ final class ExtensionsController {
 	}
 
 	private func handlePopupClosed(_ event: EngineEvent) {
-		let popupHandle = event.extensionPopup?.popupHandle ?? event.relatedTab
-		guard popupHandle != 0 else { return }
+		let popupHandle = EnginePopupHandle(rawValue: event.extensionPopup?.popupHandle ?? event.relatedTab)
+		guard popupHandle.isValid else { return }
 		onPopupClosed?(popupHandle)
 		if let active = delegate?.extensionsControllerActivePopupHandle(), active.handle == popupHandle {
-			viewState.updateActivePopup(extensionID: nil, tabHandle: 0)
+			viewState.updateActivePopup(extensionID: nil, tabHandle: .invalid)
 		}
 		delegate?.extensionsControllerClosePopup(popupHandle: popupHandle, initiatedBySDK: true)
 	}
@@ -763,16 +782,17 @@ final class ExtensionsController {
 	private func handleInstallCompleted(_ event: EngineEvent) {
 		let extID = event.text ?? ""
 		let extName = event.url ?? extID
-		if !extID.isEmpty && preferences.pinNewExtensionsToToolbar && event.profile != 0 {
-			_ = sdkBridge.setExtensionPinned(profile: event.profile, extensionID: extID, pinned: true)
+		let profileHandle = EngineProfileHandle(rawValue: event.profile)
+		if !extID.isEmpty && preferences.pinNewExtensionsToToolbar && profileHandle.isValid {
+			_ = sdkBridge.setExtensionPinned(profile: profileHandle.rawValue, extensionID: extID, pinned: true)
 		}
-		if let profileID = delegate?.extensionsControllerProfileID(forHandle: event.profile) {
+		if let profileID = delegate?.extensionsControllerProfileID(forHandle: profileHandle) {
 			let ctx = delegate?.extensionsControllerActiveTabContext()
 			let isActiveProfile = (ctx?.profileID == profileID)
 			refreshProfile(
 				profileID: profileID,
-				profileHandle: event.profile,
-				tabHandle: isActiveProfile ? (ctx?.tabHandle ?? 0) : 0,
+				profileHandle: profileHandle,
+				tabHandle: isActiveProfile ? (ctx?.tabHandle ?? .invalid) : .invalid,
 				tabURL: isActiveProfile ? ctx?.tabURL : nil,
 				splitTabHandles: isActiveProfile ? (ctx?.splitTabHandles ?? []) : []
 			)
@@ -786,7 +806,7 @@ final class ExtensionsController {
 
 	private func handleInstallFailed(_ event: EngineEvent) {
 		let message = event.text ?? "Extension installation failed."
-		if let profileID = delegate?.extensionsControllerProfileID(forHandle: event.profile) {
+		if let profileID = delegate?.extensionsControllerProfileID(forHandle: EngineProfileHandle(rawValue: event.profile)) {
 			delegate?.extensionsControllerDidFailInstall(message: message, profileID: profileID)
 		}
 	}
@@ -812,7 +832,7 @@ final class ExtensionsController {
 
 	// MARK: - Helpers
 
-	private func resolveProfileHandle(for profileID: UUID?) -> ri_handle? {
+	private func resolveProfileHandle(for profileID: UUID?) -> EngineProfileHandle? {
 		if let profileID {
 			return delegate?.extensionsControllerProfileHandle(forID: profileID)
 		}

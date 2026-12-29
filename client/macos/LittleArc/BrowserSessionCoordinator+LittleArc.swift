@@ -139,7 +139,7 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 		let focusURLInputOnOpen = (normalizedURL == nil || normalizedURL?.lowercased() == "about:blank")
 
 		let controller = LittleArcWindowController(
-			tabHandle: handle,
+			tabHandle: EngineTabHandle(rawValue: handle),
 			profileID: profileID,
 			urlString: normalizedURL ?? "",
 			title: "",
@@ -184,7 +184,7 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 		_ controller: LittleArcWindowController,
 		toSpaceID requestedSpaceID: UUID? = nil
 	) -> SidebarItemRecord? {
-		let handle = controller.tabHandle
+		let handle = controller.tabHandle.rawValue
 		guard littleArcStore.windowsByHandle[handle] === controller else { return nil }
 
 		let targetSpace: SpaceRecord? = {
@@ -662,7 +662,7 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 	// MARK: - LittleArcWindowDelegate
 
 	func littleArcWindowDidRequestClose(_ controller: LittleArcWindowController) {
-		closeLittleArcWindow(tabHandle: controller.tabHandle, closeInSDK: true)
+		closeLittleArcWindow(tabHandle: controller.tabHandle.rawValue, closeInSDK: true)
 	}
 
 	func littleArcWindowDidRequestPromote(_ controller: LittleArcWindowController, toSpaceID spaceID: UUID?) {
@@ -681,7 +681,8 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 	}
 
 	func littleArcWindowDidRequestNavigate(_ controller: LittleArcWindowController, input: String) {
-		guard littleArcStore.windowsByHandle[controller.tabHandle] === controller else { return }
+		let handle = controller.tabHandle.rawValue
+		guard littleArcStore.windowsByHandle[handle] === controller else { return }
 		let resolved = Self.resolveLittleArcInput(input, preferences: preferences)
 		guard !resolved.isEmpty else { return }
 		controller.updateProvisionalURL(resolved)
@@ -691,24 +692,27 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 			isLoading: true
 		)
 		controller.updateLoadProgress(0.08)
-		let status = resolved.withCString { api.pointee.tab_navigate?(controller.tabHandle, $0) ?? RI_FAILED }
+		let status = resolved.withCString { api.pointee.tab_navigate?(handle, $0) ?? RI_FAILED }
 		report(status, operation: "navigate little arc tab")
-		_ = api.pointee.tab_focus?(controller.tabHandle)
+		_ = api.pointee.tab_focus?(handle)
 	}
 
 	func littleArcWindowDidRequestBack(_ controller: LittleArcWindowController) {
-		guard littleArcStore.windowsByHandle[controller.tabHandle] === controller else { return }
-		_ = api.pointee.tab_back?(controller.tabHandle)
+		let handle = controller.tabHandle.rawValue
+		guard littleArcStore.windowsByHandle[handle] === controller else { return }
+		_ = api.pointee.tab_back?(handle)
 	}
 
 	func littleArcWindowDidRequestForward(_ controller: LittleArcWindowController) {
-		guard littleArcStore.windowsByHandle[controller.tabHandle] === controller else { return }
-		_ = api.pointee.tab_forward?(controller.tabHandle)
+		let handle = controller.tabHandle.rawValue
+		guard littleArcStore.windowsByHandle[handle] === controller else { return }
+		_ = api.pointee.tab_forward?(handle)
 	}
 
 	func littleArcWindowDidRequestReload(_ controller: LittleArcWindowController, ignoreCache: Bool) {
-		guard littleArcStore.windowsByHandle[controller.tabHandle] === controller else { return }
-		let status = api.pointee.tab_reload?(controller.tabHandle, ignoreCache ? 1 : 0) ?? RI_FAILED
+		let handle = controller.tabHandle.rawValue
+		guard littleArcStore.windowsByHandle[handle] === controller else { return }
+		let status = api.pointee.tab_reload?(handle, ignoreCache ? 1 : 0) ?? RI_FAILED
 		if status == RI_OK {
 			controller.updateRecoveryState(.healthy)
 			controller.updateNavigationState(
@@ -721,8 +725,9 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 	}
 
 	func littleArcWindowDidRequestStop(_ controller: LittleArcWindowController) {
-		guard littleArcStore.windowsByHandle[controller.tabHandle] === controller else { return }
-		_ = api.pointee.tab_stop?(controller.tabHandle)
+		let handle = controller.tabHandle.rawValue
+		guard littleArcStore.windowsByHandle[handle] === controller else { return }
+		_ = api.pointee.tab_stop?(handle)
 	}
 
 	func littleArcWindowDidRequestCopyURL(_ controller: LittleArcWindowController) {

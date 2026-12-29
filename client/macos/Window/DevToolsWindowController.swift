@@ -42,7 +42,7 @@ final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 	static let minimumWindowSize = NSSize(width: 400, height: 400)
 	static let frameAutosaveName = WindowFrameAutosave.devToolsWindowName
 
-	let tabHandle: ri_handle
+	let tabHandle: EngineTabHandle
 	let devtoolsHostView = StageWebSubviewHost()
 	let showWindow: Bool
 	weak var delegate: DevToolsWindowDelegate?
@@ -52,7 +52,7 @@ final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 	private(set) var lastPresentedKeyWindow = false
 
 	init(
-		tabHandle: ri_handle,
+		tabHandle: EngineTabHandle,
 		urlString: String?,
 		preferences: BrowserPreferences = .shared,
 		showWindow: Bool = true

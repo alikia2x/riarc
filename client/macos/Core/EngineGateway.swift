@@ -3,26 +3,34 @@ import Foundation
 
 // MARK: - Opaque Engine Handles
 
-struct EngineTabHandle: Hashable, Sendable {
+struct EngineTabHandle: Hashable, Sendable, ExpressibleByIntegerLiteral {
 	let rawValue: UInt64
+	init(rawValue: UInt64) { self.rawValue = rawValue }
+	init(integerLiteral value: UInt64) { self.rawValue = value }
 	static let invalid = EngineTabHandle(rawValue: 0)
 	var isValid: Bool { rawValue != 0 }
 }
 
-struct EngineProfileHandle: Hashable, Sendable {
+struct EngineProfileHandle: Hashable, Sendable, ExpressibleByIntegerLiteral {
 	let rawValue: UInt64
+	init(rawValue: UInt64) { self.rawValue = rawValue }
+	init(integerLiteral value: UInt64) { self.rawValue = value }
 	static let invalid = EngineProfileHandle(rawValue: 0)
 	var isValid: Bool { rawValue != 0 }
 }
 
-struct EnginePopupHandle: Hashable, Sendable {
+struct EnginePopupHandle: Hashable, Sendable, ExpressibleByIntegerLiteral {
 	let rawValue: UInt64
+	init(rawValue: UInt64) { self.rawValue = rawValue }
+	init(integerLiteral value: UInt64) { self.rawValue = value }
 	static let invalid = EnginePopupHandle(rawValue: 0)
 	var isValid: Bool { rawValue != 0 }
 }
 
-struct EngineWindowHandle: Hashable, Sendable {
+struct EngineWindowHandle: Hashable, Sendable, ExpressibleByIntegerLiteral {
 	let rawValue: UInt64
+	init(rawValue: UInt64) { self.rawValue = rawValue }
+	init(integerLiteral value: UInt64) { self.rawValue = value }
 	static let invalid = EngineWindowHandle(rawValue: 0)
 	var isValid: Bool { rawValue != 0 }
 }

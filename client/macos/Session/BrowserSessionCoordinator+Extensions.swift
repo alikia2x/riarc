@@ -147,7 +147,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	}
 
 	func standalonePopupWindowDidRequestClose(_ controller: StandalonePopupWindowController) {
-		closeStandalonePopupWindow(tabHandle: controller.tabHandle, closeInSDK: true)
+		closeStandalonePopupWindow(tabHandle: controller.tabHandle.rawValue, closeInSDK: true)
 	}
 
 	func standalonePopupWindow(
@@ -162,30 +162,35 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 
 	func extensionsControllerActiveTabContext() -> (
 		profileID: UUID?,
-		profileHandle: ri_handle?,
-		windowHandle: ri_handle?,
-		tabHandle: ri_handle?,
+		profileHandle: EngineProfileHandle?,
+		windowHandle: EngineWindowHandle?,
+		tabHandle: EngineTabHandle?,
 		tabURL: String?,
-		splitTabHandles: [ri_handle]
+		splitTabHandles: [EngineTabHandle]
 	) {
 		let profileID = state.activeSpace?.profileID ?? state.activeProfile?.id
 		let profileHandle = profileID.flatMap { state.profileRuntime.handle(forProfileID: $0) }
+			.map(EngineProfileHandle.init(rawValue:))
 		let windowHandle = profileID.flatMap { windowHostHandle(for: $0) }
-		let activeTab = state.activeAttachedHandle
-			?? state.activeItem.flatMap { state.tabRuntime.handle(forItemID: $0.id) }
+			.map(EngineWindowHandle.init(rawValue:))
+		let activeTab = (state.activeAttachedHandle
+			?? state.activeItem.flatMap { state.tabRuntime.handle(forItemID: $0.id) })
+			.map(EngineTabHandle.init(rawValue:))
 		let tabURL = state.activeItem?.effectiveURL
-		let splitHandles: [ri_handle] = state.activeSplitGroup.map { group in
-			state.splitMembers(for: group.id).compactMap { state.tabRuntime.handle(forItemID: $0.id) }
+		let splitHandles: [EngineTabHandle] = state.activeSplitGroup.map { group in
+			state.splitMembers(for: group.id)
+				.compactMap { state.tabRuntime.handle(forItemID: $0.id) }
+				.map(EngineTabHandle.init(rawValue:))
 		} ?? []
 		return (profileID, profileHandle, windowHandle, activeTab, tabURL, splitHandles)
 	}
 
-	func extensionsControllerProfileID(forHandle profileHandle: ri_handle) -> UUID? {
-		state.profileRuntime.profileID(forHandle: profileHandle)
+	func extensionsControllerProfileID(forHandle profileHandle: EngineProfileHandle) -> UUID? {
+		state.profileRuntime.profileID(forHandle: profileHandle.rawValue)
 	}
 
-	func extensionsControllerProfileHandle(forID profileID: UUID) -> ri_handle? {
-		state.profileRuntime.handle(forProfileID: profileID)
+	func extensionsControllerProfileHandle(forID profileID: UUID) -> EngineProfileHandle? {
+		state.profileRuntime.handle(forProfileID: profileID).map(EngineProfileHandle.init(rawValue:))
 	}
 
 	func extensionsControllerAnchorScreenRect(forExtensionID extensionID: String, preferredView: NSView?) -> NSRect? {
@@ -215,14 +220,14 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 		extensionPopupController.resize(event: event, parentWindow: window)
 	}
 
-	func extensionsControllerClosePopup(popupHandle: ri_handle, initiatedBySDK: Bool) {
+	func extensionsControllerClosePopup(popupHandle: EnginePopupHandle, initiatedBySDK: Bool) {
 		if extensionPopupController.activePopupHandle == popupHandle {
 			extensionPopupController.dismiss(initiatedBySDK: initiatedBySDK)
 		}
 	}
 
-	func extensionsControllerActivePopupHandle() -> (handle: ri_handle, extensionID: String, tabHandle: ri_handle)? {
-		guard extensionPopupController.activePopupHandle != 0,
+	func extensionsControllerActivePopupHandle() -> (handle: EnginePopupHandle, extensionID: String, tabHandle: EngineTabHandle)? {
+		guard extensionPopupController.activePopupHandle.isValid,
 		      let extID = extensionPopupController.activeExtensionID else { return nil }
 		return (extensionPopupController.activePopupHandle, extID, extensionPopupController.activeTabHandle)
 	}
@@ -344,7 +349,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 				extensionID: request.extensionID,
 				extensionName: extName.isEmpty ? "Extension" : extName,
 				iconPNGData: request.iconPNGData,
-				tabHandle: request.tabHandle,
+				tabHandle: EngineTabHandle(rawValue: request.tabHandle),
 				pageHost: pageHost.isEmpty ? "this page" : pageHost
 			)
 			ArcModalPresenter.present(
@@ -398,16 +403,16 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 
 	// MARK: - ExtensionPopupPanelControllerDelegate
 
-	func extensionPopupPanelDidDismiss(popupHandle: ri_handle, initiatedBySDK: Bool) {
-		extensionService.clearPopupAttribution(forPopupHandle: popupHandle)
-		extensionsController.viewState.updateActivePopup(extensionID: nil, tabHandle: 0)
+	func extensionPopupPanelDidDismiss(popupHandle: EnginePopupHandle, initiatedBySDK: Bool) {
+		extensionService.clearPopupAttribution(forPopupHandle: popupHandle.rawValue)
+		extensionsController.viewState.updateActivePopup(extensionID: nil, tabHandle: .invalid)
 		if !initiatedBySDK, let attached = state.activeAttachedHandle {
 			_ = api.pointee.tab_focus?(attached)
 		}
 	}
 
-	func extensionPopupPanelDidRequestInspect(popupHandle: ri_handle) {
-		_ = sdkBridge.inspectExtensionPopup(popupHandle)
+	func extensionPopupPanelDidRequestInspect(popupHandle: EnginePopupHandle) {
+		_ = sdkBridge.inspectExtensionPopup(popupHandle.rawValue)
 	}
 
 	func extensionPopupPanelShouldAllowOutsideDismiss(forClickedWindow clickedWindow: NSWindow?) -> Bool {
@@ -417,7 +422,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 		)
 	}
 
-	func extensionPopupPanelActiveStageTabHandle() -> ri_handle {
-		state.activeAttachedHandle ?? 0
+	func extensionPopupPanelActiveStageTabHandle() -> EngineTabHandle {
+		EngineTabHandle(rawValue: state.activeAttachedHandle ?? 0)
 	}
 }

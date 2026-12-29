@@ -322,6 +322,64 @@ final class FaviconStore {
 		return image
 	}
 
+	/// Stores a pre-decoded `NSImage` (produced off-main by `FaviconDecodeWorker`)
+	/// without repeating PNG decoding on the main thread, while keeping synchronous
+	/// `ingest(_:pageURL:iconURL:)` intact for cold-boot and test callers.
+	@discardableResult
+	func ingestDecoded(
+		_ image: NSImage,
+		pngData: Data,
+		pageURL: String?,
+		iconURL: String?
+	) -> NSImage {
+		let pageKey = pageURL.flatMap { Self.canonicalURL($0) }
+		let iconKey = iconURL.flatMap(Self.canonicalURL) ?? pageKey
+		let fingerprintValue = Self.fingerprint(pngData)
+		let origin = pageKey.flatMap(Self.originKey(for:))
+		if let iconKey {
+			images.setObject(image, forKey: iconKey as NSString, cost: Self.cost(image))
+			fingerprints.setObject(NSNumber(value: fingerprintValue), forKey: iconKey as NSString)
+			if let pageKey {
+				pages.setObject(iconKey as NSString, forKey: pageKey as NSString)
+				trackPageKey(pageKey)
+				if let origin {
+					originIcons.setObject(iconKey as NSString, forKey: origin as NSString)
+				}
+			}
+			diskCache?.store(
+				iconKey: iconKey,
+				fingerprint: fingerprintValue,
+				pngData: pngData,
+				pageKey: pageKey,
+				originKey: origin
+			)
+		}
+		if let pageKey { misses.removeObject(forKey: pageKey as NSString) }
+		return image
+	}
+
+	/// Stores a pre-decoded origin-level fallback icon produced off-main.
+	func ingestDecodedOriginFallback(
+		_ image: NSImage,
+		pngData: Data,
+		originKey: String,
+		iconURL: String?
+	) {
+		guard originIcons.object(forKey: originKey as NSString) == nil else { return }
+		let iconKey = iconURL.flatMap(Self.canonicalURL) ?? (originKey + "/")
+		let fingerprintValue = Self.fingerprint(pngData)
+		images.setObject(image, forKey: iconKey as NSString, cost: Self.cost(image))
+		fingerprints.setObject(NSNumber(value: fingerprintValue), forKey: iconKey as NSString)
+		originIcons.setObject(iconKey as NSString, forKey: originKey as NSString)
+		diskCache?.store(
+			iconKey: iconKey,
+			fingerprint: fingerprintValue,
+			pngData: pngData,
+			pageKey: nil,
+			originKey: originKey
+		)
+	}
+
 	/// Associates an alias URL (such as a Pinned/Favorite tab's anchor URL on the
 	/// same origin) with the already-cached icon of `sourcePageURL`.
 	func associate(pageURL: String, withIconFrom sourcePageURL: String) {

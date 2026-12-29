@@ -5,7 +5,7 @@ import Foundation
 
 struct AdoptTabResult: Equatable {
 	let itemID: UUID
-	let tabHandle: ri_handle?
+	let tabHandle: EngineTabHandle?
 	let sourceWindowID: WindowID?
 	let targetWindowID: WindowID
 	let didDetachFromWarmPool: Bool
@@ -64,7 +64,7 @@ extension WindowManager {
 			)
 		}
 
-		let handleKey = EngineTabHandle(rawValue: handle)
+		let handleKey = handle
 		let attachedOwnerID = attachedWindowByHandle[handleKey]
 		var sourceWindow: WindowSession?
 		if let attachedOwnerID, attachedOwnerID != targetWindowID {
@@ -92,7 +92,7 @@ extension WindowManager {
 
 			// Step 3: Detach docked DevTools in Window A capturing side/`inspectedBounds`
 			// AND explicitly reset Window A's `StageWebHostView.applyDevToolsState(.closed)`.
-			let currentDevTools = appCore.state.tabRuntime.devToolsState(forHandle: handle)
+			let currentDevTools = appCore.state.tabRuntime.devToolsState(forHandle: handle.rawValue)
 			if let detachedState = source.stageReconciler.detachDockedDevTools(
 				forTab: handle,
 				in: source.layout.stage,
@@ -107,7 +107,7 @@ extension WindowManager {
 			// Step 4: Transfer active prompts from Window A to Window B with `notify: false`
 			// (NEVER firing `onCancel` or `tab_respond_*(accept: false)`).
 			transferredModal = appCore.webPlatformModalController.dismissForWindowTransfer(
-				forTabHandle: handle,
+				forTabHandle: handle.rawValue,
 				in: source.window,
 				notify: false
 			)

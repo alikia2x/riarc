@@ -57,7 +57,7 @@ final class StandalonePopupWindowController: NSWindowController, NSWindowDelegat
 	static let defaultDevToolsSize = NSSize(width: 960, height: 680)
 	static let minimumWindowSize = NSSize(width: 260, height: 220)
 
-	let tabHandle: ri_handle
+	let tabHandle: EngineTabHandle
 	let profileID: UUID
 	let isDevToolsInspector: Bool
 	let webHostView = StageWebSubviewHost()
@@ -73,7 +73,7 @@ final class StandalonePopupWindowController: NSWindowController, NSWindowDelegat
 	private(set) var didRequestClose = false
 
 	init(
-		tabHandle: ri_handle,
+		tabHandle: EngineTabHandle,
 		profileID: UUID,
 		urlString: String,
 		title: String = "",

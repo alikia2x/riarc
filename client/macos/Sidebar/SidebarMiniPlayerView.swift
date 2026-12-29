@@ -321,7 +321,7 @@ enum SidebarMiniPlayerMediaScript {
 
 struct SidebarMiniPlayerCandidate {
 	let itemID: UUID
-	let handle: ri_handle
+	let handle: EngineTabHandle
 	let profileID: UUID
 	let spaceID: UUID?
 	let spaceName: String?
@@ -337,7 +337,7 @@ struct SidebarMiniPlayerCandidate {
 final class SidebarMiniPlayerTracker {
 	private struct RetainedMedia {
 		let itemID: UUID
-		let handle: ri_handle
+		let handle: EngineTabHandle
 		let profileID: UUID
 		var capturedURL: String
 		var isPausedByUser: Bool
@@ -349,9 +349,9 @@ final class SidebarMiniPlayerTracker {
 	private var sequenceCounter: UInt64 = 0
 	private var becameAudibleSeqByItemID: [UUID: UInt64] = [:]
 	private var lastControlledSeqByItemID: [UUID: UInt64] = [:]
-	private var lastKnownHandleByItemID: [UUID: ri_handle] = [:]
+	private var lastKnownHandleByItemID: [UUID: EngineTabHandle] = [:]
 	private var previouslyAudibleItemIDs: Set<UUID> = []
-	private var dismissedHandleByItemID: [UUID: ri_handle] = [:]
+	private var dismissedHandleByItemID: [UUID: EngineTabHandle] = [:]
 	private var retained: RetainedMedia?
 	private(set) var currentItem: SidebarMiniPlayerItem?
 
@@ -555,7 +555,7 @@ final class SidebarMiniPlayerTracker {
 
 	func recordPlayPauseIntent(
 		itemID: UUID,
-		handle: ri_handle,
+		handle: EngineTabHandle,
 		profileID: UUID,
 		urlString: String,
 		currentlyPlaying: Bool
@@ -578,7 +578,7 @@ final class SidebarMiniPlayerTracker {
 		)
 	}
 
-	func applyPlayPauseScriptResult(itemID: UUID, handle: ri_handle, reportedPlaying: Bool) {
+	func applyPlayPauseScriptResult(itemID: UUID, handle: EngineTabHandle, reportedPlaying: Bool) {
 		guard var currentRetained = retained,
 		      currentRetained.itemID == itemID,
 		      currentRetained.handle == handle else {
@@ -591,7 +591,7 @@ final class SidebarMiniPlayerTracker {
 
 	func recordTrackControl(
 		itemID: UUID,
-		handle: ri_handle,
+		handle: EngineTabHandle,
 		profileID: UUID,
 		urlString: String
 	) {
@@ -620,7 +620,7 @@ final class SidebarMiniPlayerTracker {
 
 	func recordMuteToggle(
 		itemID: UUID,
-		handle: ri_handle,
+		handle: EngineTabHandle,
 		profileID: UUID,
 		urlString: String,
 		nextMuted: Bool,
@@ -661,7 +661,7 @@ final class SidebarMiniPlayerTracker {
 		}
 	}
 
-	func recordDismissed(_ itemID: UUID, handle: ri_handle? = nil) {
+	func recordDismissed(_ itemID: UUID, handle: EngineTabHandle? = nil) {
 		if let resolvedHandle = handle ?? lastKnownHandleByItemID[itemID] {
 			dismissedHandleByItemID[itemID] = resolvedHandle
 		}

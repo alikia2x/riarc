@@ -55,20 +55,24 @@ struct WorkspaceSnapshotDomains: OptionSet, Sendable {
 /// Synchronous SQLite WAL persistence store for workspace state.
 /// All calls must execute on the main UI thread (`SQLITE_OPEN_NOMUTEX`).
 final class WorkspaceStore {
-	static let currentSchemaVersion = 11
+	static let currentSchemaVersion = 12
 	static let activeSpaceMetaKey = "active_space_id"
 	static let collapsedPinnedSpacesMetaKey = "collapsed_pinned_space_ids"
 	static let autoArchiveScheduleMetaKey = "auto_archive_schedule"
 	static let tabSleepScheduleMetaKey = "tab_sleep_schedule"
 	static let snapshotArchiveLimitPerProfile = 100
 	static let snapshotDownloadLimitPerProfile = 200
-	static let busyTimeoutMilliseconds = 2000
+	static let busyTimeoutMilliseconds = SQLiteDatabase.busyTimeoutMilliseconds
 
+	let database: SQLiteDatabase
 	let databaseURL: URL
 	var onWrite: ((String) -> Void)?
-	var onBeforeTransaction: (() throws -> Void)?
-	var db: OpaquePointer?
-	var transactionDepth = 0
+	var onBeforeTransaction: (() throws -> Void)? {
+		get { database.onBeforeTransaction }
+		set { database.onBeforeTransaction = newValue }
+	}
+	var db: OpaquePointer? { database.handle }
+	var transactionDepth: Int { database.transactionDepth }
 	let encoder: JSONEncoder = {
 		let encoder = JSONEncoder()
 		encoder.outputFormatting = [.sortedKeys]
@@ -85,29 +89,9 @@ final class WorkspaceStore {
 	}
 
 	private init(storagePath path: String, databaseURL: URL) throws {
-		precondition(Thread.isMainThread, "WorkspaceStore must only be initialized on the main thread.")
+		self.database = try SQLiteDatabase(storagePath: path, databaseURL: databaseURL)
 		self.databaseURL = databaseURL
-		let isInMemory = path == ":memory:" || path.isEmpty
-
-		if !isInMemory {
-			let parent = databaseURL.deletingLastPathComponent()
-			try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-		}
-
-		var handle: OpaquePointer?
-		let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
-		let rc = sqlite3_open_v2(path, &handle, flags, nil)
-		guard rc == SQLITE_OK, let opened = handle else {
-			let message = handle.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "unknown error"
-			if let handle {
-				sqlite3_close_v2(handle)
-			}
-			throw WorkspaceStoreError.openFailed(message)
-		}
-
-		self.db = opened
 		do {
-			try configureConnection(isInMemory: isInMemory)
 			try migrateIfNeeded()
 		} catch {
 			close()
@@ -120,29 +104,23 @@ final class WorkspaceStore {
 	}
 
 	func close() {
-		guard let db else { return }
-		precondition(Thread.isMainThread, "WorkspaceStore must only be closed on the main thread.")
-		_ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_PASSIVE, nil, nil)
-		sqlite3_close_v2(db)
-		self.db = nil
+		database.close()
 	}
 
 	func queryJournalMode() throws -> String {
-		let stmt = try prepare("PRAGMA journal_mode;")
-		defer { sqlite3_finalize(stmt) }
-		guard sqlite3_step(stmt) == SQLITE_ROW, let mode = columnString(stmt, index: 0) else {
-			throw lastSQLiteError()
-		}
-		return mode.lowercased()
+		try database.queryJournalMode()
 	}
 
 	func queryBusyTimeout() throws -> Int {
-		let stmt = try prepare("PRAGMA busy_timeout;")
-		defer { sqlite3_finalize(stmt) }
-		guard sqlite3_step(stmt) == SQLITE_ROW, let timeout = columnInt(stmt, index: 0) else {
-			throw lastSQLiteError()
-		}
-		return timeout
+		try database.queryBusyTimeout()
+	}
+
+	@discardableResult
+	func createConsistentBackup(
+		to destinationURL: URL,
+		retainLast: Int = SQLiteDatabase.maxRetainedBackups
+	) throws -> URL {
+		try database.createConsistentBackup(to: destinationURL, retainLast: retainLast)
 	}
 
 	func bootstrapIfNeeded() throws {
@@ -228,19 +206,6 @@ final class WorkspaceStore {
 	func setTabSleepSchedule(_ schedule: TabSleepSchedule) throws {
 		try withTransaction {
 			try setMetaValue(Self.tabSleepScheduleMetaKey, value: schedule.rawValue)
-		}
-	}
-
-	private func configureConnection(isInMemory: Bool) throws {
-		try execute("PRAGMA busy_timeout = \(Self.busyTimeoutMilliseconds);")
-		try execute("PRAGMA foreign_keys = ON;")
-		try execute("PRAGMA journal_mode = WAL;")
-		try execute("PRAGMA synchronous = NORMAL;")
-		if !isInMemory {
-			let mode = try queryJournalMode()
-			guard mode == "wal" else {
-				throw WorkspaceStoreError.openFailed("Expected WAL journal mode, got '\(mode)'.")
-			}
 		}
 	}
 }

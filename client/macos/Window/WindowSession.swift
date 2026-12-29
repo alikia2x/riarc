@@ -24,9 +24,9 @@ final class WindowSession {
 	private(set) var lastActivatedAt: Date
 
 	// Optional per-window hooks used by `adoptTab` quiescing and facade integration.
-	var onQuiesceExtensionPopupForTab: ((ri_handle) -> Void)?
-	var onCancelContextMenuForTab: ((ri_handle) -> Void)?
-	var onEnsureLiveHandle: ((SidebarItemRecord) -> ri_handle?)?
+	var onQuiesceExtensionPopupForTab: ((EngineTabHandle) -> Void)?
+	var onCancelContextMenuForTab: ((EngineTabHandle) -> Void)?
+	var onEnsureLiveHandle: ((SidebarItemRecord) -> EngineTabHandle?)?
 	var onApplyWorkspaceDelta: ((WorkspaceDelta) -> Void)?
 	var onApplyTabRuntimeDelta: ((TabRuntimeDelta) -> Void)?
 
@@ -152,7 +152,7 @@ final class WindowSession {
 			let members = appCore.state.splitMembers(for: groupID)
 			let anyOwnedElsewhere = members.contains { member in
 				if let handle = appCore.state.tabRuntime.handle(forItemID: member.id),
-				   let owner = manager.attachedWindowID(forTabHandle: handle),
+				   let owner = manager.attachedWindowID(forTabHandle: EngineTabHandle(rawValue: handle)),
 				   owner != id {
 					return true
 				}
@@ -170,7 +170,7 @@ final class WindowSession {
 
 		if let manager = windowManager,
 		   let handle = appCore.state.tabRuntime.handle(forItemID: item.id),
-		   let owner = manager.attachedWindowID(forTabHandle: handle),
+		   let owner = manager.attachedWindowID(forTabHandle: EngineTabHandle(rawValue: handle)),
 		   owner != id {
 			_ = manager.adoptTab(item.id, into: id, focusAdoptedTab: focusActiveTab)
 			let released = previousDisplayedIDs.subtracting(currentlyDisplayedItemIDs)
@@ -207,7 +207,7 @@ final class WindowSession {
 		if let oldProfileID, oldProfileID != newProfileID {
 			stageReconciler.evictWarmPoolForProfile(oldProfileID)
 			for handle in Array(stageReconciler.attachedHandles) {
-				if appCore.state.tabRuntime.runtime(forHandle: handle)?.profileID == oldProfileID {
+				if appCore.state.tabRuntime.runtime(forHandle: handle.rawValue)?.profileID == oldProfileID {
 					stageReconciler.detachTab(handle, in: layout.stage, resetDevToolsLayout: true)
 				}
 			}
@@ -231,7 +231,7 @@ final class WindowSession {
 	func activateWindowHostIfReady(
 		forProfile explicitProfileID: UUID? = nil,
 		isWindowActive: Bool? = nil
-	) -> (handle: ri_handle?, status: ri_status) {
+	) -> (handle: EngineWindowHandle?, status: ri_status) {
 		guard !isClosed,
 		      let profileID = explicitProfileID ?? activeProfileID,
 		      appCore.state.isProfileReady(profileID),
@@ -262,7 +262,7 @@ final class WindowSession {
 			isActive: activeFlag
 		)
 		windowManager?.syncProfilePartition(forProfile: profileID)
-		return (handle, RI_OK)
+		return (EngineWindowHandle(rawValue: handle), RI_OK)
 	}
 
 	// MARK: - Stage Reconciliation & Attachment Quiescing
@@ -288,30 +288,30 @@ final class WindowSession {
 		)
 	}
 
-	func ensureLiveHandle(for item: SidebarItemRecord) -> ri_handle? {
+	func ensureLiveHandle(for item: SidebarItemRecord) -> EngineTabHandle? {
 		if let custom = onEnsureLiveHandle {
 			return custom(item)
 		}
 		if let existing = appCore.state.tabRuntime.handle(forItemID: item.id) {
-			return existing
+			return EngineTabHandle(rawValue: existing)
 		}
 		guard let profileHandle = appCore.state.profileRuntime.handle(forProfileID: item.profileID) else {
 			return nil
 		}
 		let targetURL = item.effectiveURL.flatMap { $0.isEmpty ? nil : $0 } ?? "about:blank"
-		var newHandle: ri_handle = 0
+		var newHandle: UInt64 = 0
 		let status = targetURL.withCString { appCore.api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
 		guard status == RI_OK, newHandle != 0 else { return nil }
 		var runtime = LiveTabRuntimeState(itemID: item.id, profileID: item.profileID, handle: newHandle)
 		runtime.provisionalURL = targetURL
 		runtime.committedURL = (targetURL == "about:blank") ? "about:blank" : item.effectiveURL
 		appCore.tabLifecycleService.registerLiveTab(runtime)
-		return newHandle
+		return EngineTabHandle(rawValue: newHandle)
 	}
 
 	/// Quiesces transient window-scoped attachments for `handle` (Step 2 of `adoptTab`):
 	/// HTML5 fullscreen, Extension Popup hold, and active context menu.
-	func quiesceAttachments(forTab handle: ri_handle) {
+	func quiesceAttachments(forTab handle: EngineTabHandle) {
 		stageReconciler.quiesceHTML5FullScreen(forTab: handle, layout: layout)
 		if let onQuiesceExtensionPopupForTab {
 			onQuiesceExtensionPopupForTab(handle)
@@ -407,8 +407,9 @@ final class WindowSession {
 			}
 		case .tabClosed(let itemID, let handle, _):
 			_ = viewport.reclaimYieldedPane(itemID)
-			if stageReconciler.isAttached(handle) || stageReconciler.isWarmPooled(handle) {
-				stageReconciler.detachTab(handle, in: layout.stage, resetDevToolsLayout: true)
+			let tabHandle = EngineTabHandle(rawValue: handle)
+			if stageReconciler.isAttached(tabHandle) || stageReconciler.isWarmPooled(tabHandle) {
+				stageReconciler.detachTab(tabHandle, in: layout.stage, resetDevToolsLayout: true)
 			}
 			if visibleIDs.contains(itemID) {
 				stageReconciler.syncSplitPanesChrome(viewport: viewport, state: appCore.state, layout: layout)

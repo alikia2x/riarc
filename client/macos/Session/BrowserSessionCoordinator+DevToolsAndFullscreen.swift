@@ -208,7 +208,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 			controller.updateTitle(forURL: urlStringForTab(tab))
 		} else {
 			let created = DevToolsWindowController(
-				tabHandle: tab,
+				tabHandle: EngineTabHandle(rawValue: tab),
 				urlString: urlStringForTab(tab),
 				preferences: preferences,
 				showWindow: showWindow
@@ -349,10 +349,10 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	func focusedUndockedDevToolsTabHandle() -> ri_handle? {
 		guard let devWindow = keyWindowProvider() as? DevToolsWindow,
 		      let controller = devWindow.devToolsController,
-		      state.tabRuntime.undockedDevToolsWindows[controller.tabHandle] === controller else {
+		      state.tabRuntime.undockedDevToolsWindows[controller.tabHandle.rawValue] === controller else {
 			return nil
 		}
-		return controller.tabHandle
+		return controller.tabHandle.rawValue
 	}
 
 	func focusedDevToolsTabHandle() -> ri_handle? {
@@ -385,7 +385,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	// MARK: - DevToolsWindowDelegate
 
 	func devToolsWindowDidRequestClose(_ controller: DevToolsWindowController) {
-		let handle = controller.tabHandle
+		let handle = controller.tabHandle.rawValue
 		if state.tabRuntime.undockedDevToolsWindows[handle] === controller {
 			state.tabRuntime.undockedDevToolsWindows.removeValue(forKey: handle)
 		}
@@ -403,7 +403,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	}
 
 	func devToolsWindow(_ controller: DevToolsWindowController, performCommand command: BrowserCommand) -> Bool {
-		let handle = controller.tabHandle
+		let handle = controller.tabHandle.rawValue
 		switch command {
 		case .toggleDevTools:
 			_ = api.pointee.tab_close_devtools?(handle)

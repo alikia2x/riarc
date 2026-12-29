@@ -4,7 +4,7 @@ import Foundation
 enum LibraryMiniPlayerParityTests {
 	private static func makeCandidate(
 		itemID: UUID,
-		handle: ri_handle,
+		handle: EngineTabHandle,
 		profileID: UUID,
 		title: String,
 		url: String = "https://music.example/track",

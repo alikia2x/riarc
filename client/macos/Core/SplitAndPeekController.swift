@@ -384,7 +384,7 @@ final class SplitAndPeekController {
 				canGoForward: runtime?.canGoForward ?? false,
 				isLoading: runtime?.isLoading ?? false,
 				pageThemeColor: runtime?.pageThemeColor,
-				tabHandle: runtime?.handle ?? 0
+				tabHandle: EngineTabHandle(rawValue: runtime?.handle ?? 0)
 			)
 		}
 	}

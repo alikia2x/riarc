@@ -108,13 +108,14 @@ enum Phase3CMultiWindowTests {
 			// Put `tabB` into Window A's warm pool by selecting `tabB` then switching Window A to `tabA`.
 			winA.selectItem(tabB.item.id)
 			winA.selectItem(tabA.item.id)
-			precondition(winA.stageReconciler.isWarmPooled(handleB), "tabB must be in Window A's warm pool")
+			let opaqueHandleB = EngineTabHandle(rawValue: handleB)
+			precondition(winA.stageReconciler.isWarmPooled(opaqueHandleB), "tabB must be in Window A's warm pool")
 
 			// Adopting warm-pooled `tabB` into Window B strips it from Window A's warm pool and calls `tab_detach`.
 			harness.host.resetRecordedCalls()
 			let warmAdopt = harness.windowManager.adoptTab(tabB.item.id, into: winB.id)
 			precondition(warmAdopt.succeeded && warmAdopt.didDetachFromWarmPool)
-			precondition(!winA.stageReconciler.isWarmPooled(handleB), "tabB must be stripped from Window A warm pool")
+			precondition(!winA.stageReconciler.isWarmPooled(opaqueHandleB), "tabB must be stripped from Window A warm pool")
 			precondition(harness.host.detachCalls.contains(handleB), "hidden warm-pool subview must call tab_detach")
 
 			// Now set up docked DevTools + HTML5 fullscreen + context menu + JS Dialog on `tabA` in Window A.
@@ -125,12 +126,13 @@ enum Phase3CMultiWindowTests {
 				hasInspectedBounds: true,
 				inspectedBounds: CGRect(x: 0, y: 0, width: 520, height: 700)
 			)
+			let opaqueHandleA = EngineTabHandle(rawValue: handleA)
 			harness.state.tabRuntime.setDevToolsState(dockedState, forHandle: handleA)
-			winA.stageReconciler.syncDockedDevTools(forTab: handleA, state: dockedState, in: winA.layout.stage.webHostView)
+			winA.stageReconciler.syncDockedDevTools(forTab: opaqueHandleA, state: dockedState, in: winA.layout.stage.webHostView)
 			precondition(winA.layout.stage.webHostView.devtoolsState == dockedState)
 
-			winA.stageReconciler.setHTML5FullScreen(active: true, forTab: handleA, targetItemID: tabA.item.id, layout: winA.layout)
-			var cancelledContextMenus: [ri_handle] = []
+			winA.stageReconciler.setHTML5FullScreen(active: true, forTab: opaqueHandleA, targetItemID: tabA.item.id, layout: winA.layout)
+			var cancelledContextMenus: [EngineTabHandle] = []
 			winA.onCancelContextMenuForTab = { cancelledContextMenus.append($0) }
 
 			// Present an active JS dialog on `tabA` in Window A.
@@ -154,7 +156,7 @@ enum Phase3CMultiWindowTests {
 
 			// Verify Step 2: fullscreen exited & context menu cancelled.
 			precondition(harness.host.exitedFullscreenTabs.contains(handleA))
-			precondition(cancelledContextMenus == [handleA])
+			precondition(cancelledContextMenus == [opaqueHandleA])
 
 			// Verify Step 3: Window A's StageWebHostView explicitly reset to `.closed` (full bounds restored),
 			// while Window B re-attached docked DevTools with DIP `inspectedBounds` framing!
@@ -186,7 +188,7 @@ enum Phase3CMultiWindowTests {
 			harness.host.resetRecordedCalls()
 			winA.reconcileStage(focusActiveTab: false)
 			precondition(!harness.host.attachCalls.contains(handleA), "reconcile in Window A must never re-attach a yielded tab")
-			precondition(harness.windowManager.attachedWindowID(forTabHandle: handleA) == winB.id)
+			precondition(harness.windowManager.attachedWindowID(forTabHandle: opaqueHandleA) == winB.id)
 
 			// Verify Step 7: Destination-first `window_sync_tabs` (Window B synced strictly BEFORE Window A)!
 			harness.host.resetRecordedCalls()
@@ -201,14 +203,14 @@ enum Phase3CMultiWindowTests {
 			winB.selectItem(tabC.item.id)
 			precondition(!winA.viewport.isPaneYielded(tabA.item.id), "switching Window B away from tabA must auto-reclaim it in Window A")
 			precondition(!winA.stageReconciler.isShowingYieldedPlaceholder(for: tabA.item.id))
-			precondition(harness.windowManager.attachedWindowID(forTabHandle: handleA) == winA.id)
+			precondition(harness.windowManager.attachedWindowID(forTabHandle: opaqueHandleA) == winA.id)
 
 			// Re-adopt `tabA` to Window B, then CLOSE Window B -> Window A must auto-reclaim `tabA`!
 			_ = harness.windowManager.adoptTab(tabA.item.id, into: winB.id)
 			precondition(winA.viewport.isPaneYielded(tabA.item.id))
 			harness.windowManager.closeWindow(winB.id)
 			precondition(!winA.viewport.isPaneYielded(tabA.item.id), "closing Window B must auto-reclaim tabA in Window A")
-			precondition(harness.windowManager.attachedWindowID(forTabHandle: handleA) == winA.id)
+			precondition(harness.windowManager.attachedWindowID(forTabHandle: opaqueHandleA) == winA.id)
 		}
 	}
 
@@ -224,15 +226,18 @@ enum Phase3CMultiWindowTests {
 			let winA = harness.openWindow(spaceID: space.id, makeActive: true)
 			let winB = harness.openWindow(spaceID: space.id, makeActive: false)
 
+			let pane1Handle = EngineTabHandle(rawValue: pane1.handle!)
+			let pane2Handle = EngineTabHandle(rawValue: pane2.handle!)
+
 			// Window A displays the 2-pane Split Group.
 			winA.selectItem(pane1.item.id)
-			precondition(winA.stageReconciler.isAttached(pane1.handle!))
-			precondition(winA.stageReconciler.isAttached(pane2.handle!))
+			precondition(winA.stageReconciler.isAttached(pane1Handle))
+			precondition(winA.stageReconciler.isAttached(pane2Handle))
 			precondition(winA.viewport.focusedSplitPaneItemID == pane1.item.id)
 
 			// Window B selects the same Split Group -> adopts ALL panes atomically!
 			winB.selectItem(pane2.item.id)
-			precondition(winB.stageReconciler.isAttached(pane1.handle!) && winB.stageReconciler.isAttached(pane2.handle!))
+			precondition(winB.stageReconciler.isAttached(pane1Handle) && winB.stageReconciler.isAttached(pane2Handle))
 			precondition(winB.viewport.focusedSplitPaneItemID == pane2.item.id)
 			precondition(winA.viewport.isPaneYielded(pane1.item.id) && winA.viewport.isPaneYielded(pane2.item.id))
 			precondition(winA.stageReconciler.isShowingYieldedPlaceholder(for: pane1.item.id))
@@ -243,8 +248,8 @@ enum Phase3CMultiWindowTests {
 			winA.stageReconciler.yieldedPlaceholderView(for: pane1.item.id)?.triggerBringHere()
 			precondition(!winA.viewport.isPaneYielded(pane1.item.id) && winA.viewport.isPaneYielded(pane2.item.id))
 			precondition(winA.viewport.focusedSplitPaneItemID == pane1.item.id)
-			precondition(harness.windowManager.attachedWindowID(forTabHandle: pane1.handle!) == winA.id)
-			precondition(harness.windowManager.attachedWindowID(forTabHandle: pane2.handle!) == winB.id)
+			precondition(harness.windowManager.attachedWindowID(forTabHandle: pane1Handle) == winA.id)
+			precondition(harness.windowManager.attachedWindowID(forTabHandle: pane2Handle) == winB.id)
 			precondition(winB.viewport.isPaneYielded(pane1.item.id) && !winB.viewport.isPaneYielded(pane2.item.id))
 			precondition(winB.stageReconciler.isShowingYieldedPlaceholder(for: pane1.item.id))
 			precondition(!winB.stageReconciler.isShowingYieldedPlaceholder(for: pane2.item.id))
@@ -252,8 +257,8 @@ enum Phase3CMultiWindowTests {
 			// Clicking "Bring All Panes Here" in Window A reclaims the entire Split Group `G` atomically!
 			winA.stageReconciler.yieldedPlaceholderView(for: pane2.item.id)?.triggerBringAllPanesHere()
 			precondition(winA.viewport.yieldedPaneItemIDs.isEmpty)
-			precondition(harness.windowManager.attachedWindowID(forTabHandle: pane1.handle!) == winA.id)
-			precondition(harness.windowManager.attachedWindowID(forTabHandle: pane2.handle!) == winA.id)
+			precondition(harness.windowManager.attachedWindowID(forTabHandle: pane1Handle) == winA.id)
+			precondition(harness.windowManager.attachedWindowID(forTabHandle: pane2Handle) == winA.id)
 			precondition(winB.viewport.isPaneYielded(pane1.item.id) && winB.viewport.isPaneYielded(pane2.item.id))
 			precondition(group.id == pane1.item.splitGroupID || winA.activeSplitGroup?.id == group.id)
 		}
@@ -272,22 +277,25 @@ enum Phase3CMultiWindowTests {
 			let winB = harness.openWindow(spaceID: space.id, makeActive: false)
 			winA.selectItem(tab.item.id)
 
+			let opaqueHandle = EngineTabHandle(rawValue: handle)
+			let popupHandle = EngineTabHandle(rawValue: handle + 999)
+
 			// Register process-scoped undocked DevTools and a standalone popup for `handle` in WindowManager.
 			let devToolsController = DevToolsWindowController(
-				tabHandle: handle,
+				tabHandle: opaqueHandle,
 				urlString: "https://inspect.example/",
 				preferences: harness.preferences,
 				showWindow: false
 			)
 			let popupController = StandalonePopupWindowController(
-				tabHandle: handle + 999,
+				tabHandle: popupHandle,
 				profileID: profileID,
 				urlString: "https://popup.example/",
 				title: "Auth Popup",
 				showWindow: false
 			)
-			harness.windowManager.registerUndockedDevTools(devToolsController, forTab: handle)
-			harness.windowManager.registerStandalonePopup(popupController, forTab: handle + 999)
+			harness.windowManager.registerUndockedDevTools(devToolsController, forTab: opaqueHandle)
+			harness.windowManager.registerStandalonePopup(popupController, forTab: popupHandle)
 
 			// Window B adopts `tab`, then Window A closes.
 			let adoptResult = harness.windowManager.adoptTab(tab.item.id, into: winB.id)
@@ -295,11 +303,11 @@ enum Phase3CMultiWindowTests {
 			harness.windowManager.closeWindow(winA.id)
 
 			// Process-scoped undocked DevTools and standalone popup MUST survive Window A closing!
-			precondition(harness.windowManager.undockedDevTools(forTab: handle) === devToolsController)
+			precondition(harness.windowManager.undockedDevTools(forTab: opaqueHandle) === devToolsController)
 			precondition(!devToolsController.isClosingProgrammatically, "closing Window A must never close Window B's undocked DevTools")
-			precondition(harness.windowManager.standalonePopup(forTab: handle + 999) === popupController)
+			precondition(harness.windowManager.standalonePopup(forTab: popupHandle) === popupController)
 			precondition(!popupController.isClosingProgrammatically, "closing Window A must never close standalone popups")
-			precondition(harness.windowManager.attachedWindowID(forTabHandle: handle) == winB.id)
+			precondition(harness.windowManager.attachedWindowID(forTabHandle: opaqueHandle) == winB.id)
 		}
 	}
 
@@ -321,10 +329,12 @@ enum Phase3CMultiWindowTests {
 			let winA = harness.openWindow(spaceID: space1.id, makeActive: true)
 			let winB = harness.openWindow(spaceID: space1.id, makeActive: false)
 
+			let tab1BOpaque = EngineTabHandle(rawValue: tab1B.handle!)
+
 			// Put `tab1B` into Window A's warm pool while active on Profile 1.
 			winA.selectItem(tab1B.item.id)
 			winA.selectItem(tab1A.item.id)
-			precondition(winA.stageReconciler.isWarmPooled(tab1B.handle!))
+			precondition(winA.stageReconciler.isWarmPooled(tab1BOpaque))
 			precondition(harness.windowTabPartitioner.registeredHostCount(for: winA.id) == 1)
 
 			// Switch Window A to Profile 2's Space:
@@ -332,7 +342,7 @@ enum Phase3CMultiWindowTests {
 			let winBHostHandle = harness.windowTabPartitioner.windowHandle(for: winB.id, profileID: profile1.id)!
 			harness.host.resetRecordedCalls()
 			winA.switchToSpace(p2.space.id)
-			precondition(!winA.stageReconciler.isWarmPooled(tab1B.handle!), "profile switch must evict old profile warm pool")
+			precondition(!winA.stageReconciler.isWarmPooled(tab1BOpaque), "profile switch must evict old profile warm pool")
 			precondition(harness.host.detachCalls.contains(tab1B.handle!), "evicted warm-pool handle must call tab_detach")
 			precondition(harness.windowTabPartitioner.registeredHostCount(for: winA.id) == 1, "at most 1 windowHandle per WindowSession")
 			precondition(harness.windowTabPartitioner.windowHandle(for: winA.id, profileID: profile1.id) == nil)
@@ -342,7 +352,7 @@ enum Phase3CMultiWindowTests {
 
 			// Prepare Profile 2 for close: closes tabs, evicts warm pool, unregisters window hosts -> profile_close returns RI_OK!
 			winA.selectItem(tab2A.item.id)
-			harness.windowManager.prepareForProfileClose(profileID: p2.profile.id, profileHandle: p2Handle)
+			harness.windowManager.prepareForProfileClose(profileID: p2.profile.id, profileHandle: EngineProfileHandle(rawValue: p2Handle))
 			precondition(harness.windowTabPartitioner.registeredWindowIDs(forProfile: p2.profile.id).isEmpty)
 			_ = harness.appCore.api.pointee.tab_close?(tab2A.handle!)
 			harness.state.tabRuntime.removeLiveRuntime(forItemID: tab2A.item.id)

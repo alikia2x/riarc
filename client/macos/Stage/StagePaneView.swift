@@ -149,7 +149,7 @@ struct StagePaneDescriptor: Equatable {
 	let canGoForward: Bool
 	let isLoading: Bool
 	let pageThemeColor: NSColor?
-	let tabHandle: ri_handle
+	let tabHandle: EngineTabHandle
 
 	init(
 		itemID: UUID,
@@ -161,7 +161,7 @@ struct StagePaneDescriptor: Equatable {
 		canGoForward: Bool = false,
 		isLoading: Bool = false,
 		pageThemeColor: NSColor? = nil,
-		tabHandle: ri_handle = 0
+		tabHandle: EngineTabHandle = .invalid
 	) {
 		self.itemID = itemID
 		self.title = title
@@ -342,7 +342,7 @@ final class StagePaneHeaderModel: ObservableObject {
 	@Published var isSplitOptionsMenuOpen: Bool = false
 	@Published var pageThemeColor: NSColor? = nil
 	@Published var headerThemeOverride: StagePaneHeaderTheme? = nil
-	@Published var tabHandle: ri_handle = 0
+	@Published var tabHandle: EngineTabHandle = .invalid
 
 	weak var sidebarModel: SidebarViewModel?
 	weak var siteControlsAnchorView: NSView?
@@ -715,17 +715,17 @@ struct StagePaneExtensionsClusterView: View {
 	@ObservedObject var extensionsState: ExtensionsViewState
 	let isHoverRevealActive: Bool
 	var isFocused: Bool = false
-	let tabHandle: ri_handle
+	let tabHandle: EngineTabHandle
 	let availableWidth: CGFloat
 	let headerTheme: StagePaneHeaderTheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	static func isPopupActive(
-		inPaneTabHandle tabHandle: ri_handle,
+		inPaneTabHandle tabHandle: EngineTabHandle,
 		activePopupExtensionID: String?,
-		activePopupTabHandle: ri_handle
+		activePopupTabHandle: EngineTabHandle
 	) -> Bool {
-		tabHandle != 0 && activePopupExtensionID != nil && activePopupTabHandle == tabHandle
+		tabHandle.isValid && activePopupExtensionID != nil && activePopupTabHandle == tabHandle
 	}
 
 	var isPopupActiveInPane: Bool {
@@ -746,7 +746,7 @@ struct StagePaneExtensionsClusterView: View {
 			availableWidth: availableWidth,
 			trailingControlsWidth: 230,
 			isHidden: !showPaneExtensions,
-			tabHandle: tabHandle != 0 ? tabHandle : nil,
+			tabHandle: tabHandle.isValid ? tabHandle : nil,
 			hoverFill: headerTheme.hoverFill,
 			activeFill: headerTheme.activeFill,
 			fallbackIconColor: headerTheme.primaryInk,

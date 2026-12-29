@@ -13,6 +13,12 @@ extension WorkspaceStore {
 		)
 
 		let currentVersion = try querySingleInt("SELECT COALESCE(MAX(version), 0) FROM schema_migrations;") ?? 0
+		if currentVersion > 0 && currentVersion < Self.currentSchemaVersion {
+			_ = try database.createPreMigrationBackup(
+				fromVersion: currentVersion,
+				toVersion: Self.currentSchemaVersion
+			)
+		}
 		if currentVersion < 1 {
 			try withTransaction {
 				try execute(
@@ -450,6 +456,36 @@ extension WorkspaceStore {
 				bindInt(stmt, index: 1, value: 11)
 				bindDate(stmt, index: 2, value: Date())
 				try stepDone(stmt)
+			}
+		}
+
+		if currentVersion < 12 {
+			try withTransaction {
+				try execute(
+					"""
+					CREATE TABLE IF NOT EXISTS window_sessions (
+						id TEXT PRIMARY KEY,
+						frame_descriptor TEXT,
+						active_space_id TEXT,
+						active_item_by_space_json TEXT NOT NULL DEFAULT '{}',
+						sidebar_width REAL,
+						is_sidebar_pinned INTEGER,
+						z_order INTEGER,
+						updated_at INTEGER
+					);
+
+					CREATE INDEX IF NOT EXISTS idx_window_sessions_z_order
+						ON window_sessions(z_order ASC, updated_at DESC);
+					"""
+				)
+
+				try withStatement(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				) { stmt in
+					bindInt(stmt, index: 1, value: 12)
+					bindDate(stmt, index: 2, value: Date())
+					try stepDone(stmt)
+				}
 			}
 		}
 	}

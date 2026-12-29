@@ -285,10 +285,10 @@ typealias ExtensionPopupPanel = AnchoredPanel
 // MARK: - Extension Popup Panel Controller
 
 protocol ExtensionPopupPanelControllerDelegate: AnyObject {
-	func extensionPopupPanelDidDismiss(popupHandle: ri_handle, initiatedBySDK: Bool)
-	func extensionPopupPanelDidRequestInspect(popupHandle: ri_handle)
+	func extensionPopupPanelDidDismiss(popupHandle: EnginePopupHandle, initiatedBySDK: Bool)
+	func extensionPopupPanelDidRequestInspect(popupHandle: EnginePopupHandle)
 	func extensionPopupPanelShouldAllowOutsideDismiss(forClickedWindow clickedWindow: NSWindow?) -> Bool
-	func extensionPopupPanelActiveStageTabHandle() -> ri_handle
+	func extensionPopupPanelActiveStageTabHandle() -> EngineTabHandle
 }
 
 final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
@@ -297,12 +297,12 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 	weak var delegate: ExtensionPopupPanelControllerDelegate?
 
 	private let presenter: AnchoredPanelPresenter
-	private(set) var activePopupHandle: ri_handle = 0
-	private(set) var activeProfileHandle: ri_handle = 0
+	private(set) var activePopupHandle: EnginePopupHandle = .invalid
+	private(set) var activeProfileHandle: EngineProfileHandle = .invalid
 	private(set) var activeExtensionID: String?
-	private(set) var activeTabHandle: ri_handle = 0
+	private(set) var activeTabHandle: EngineTabHandle = .invalid
 	private(set) var isInspectedByDevTools = false
-	private(set) var inspectorTabHandles: Set<ri_handle> = []
+	private(set) var inspectorTabHandles: Set<EngineTabHandle> = []
 	private(set) var currentContentSize: NSSize = ExtensionPopupLayout.defaultContentSize
 
 	var panel: ExtensionPopupPanel? {
@@ -315,7 +315,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 	private var isDismissing = false
 
 	var isPresented: Bool {
-		activePopupHandle != 0 && presenter.isVisible && panel != nil
+		activePopupHandle.isValid && presenter.isVisible && panel != nil
 	}
 
 	init(sdkBridge: SDKBridge, showWindow: Bool = true) {
@@ -374,7 +374,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		parentWindow: NSWindow?,
 		isDarkAppearance: Bool
 	) {
-		if activePopupHandle != 0 {
+		if activePopupHandle.isValid {
 			dismiss(initiatedBySDK: false)
 		}
 
@@ -415,10 +415,10 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		self.containerView = container
 		self.chromeBarView = nil
 		self.webHostView = host
-		self.activePopupHandle = event.popupHandle
-		self.activeProfileHandle = event.profileHandle
+		self.activePopupHandle = EnginePopupHandle(rawValue: event.popupHandle)
+		self.activeProfileHandle = EngineProfileHandle(rawValue: event.profileHandle)
 		self.activeExtensionID = event.extensionID
-		self.activeTabHandle = event.tabHandle
+		self.activeTabHandle = EngineTabHandle(rawValue: event.tabHandle)
 		self.currentContentSize = initialContentSize
 		self.isInspectedByDevTools = false
 		self.inspectorTabHandles.removeAll()
@@ -443,7 +443,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 	}
 
 	func resize(event: SDKExtensionPopupEvent, parentWindow: NSWindow?) {
-		guard event.popupHandle == activePopupHandle, isPresented else { return }
+		guard EnginePopupHandle(rawValue: event.popupHandle) == activePopupHandle, isPresented else { return }
 		let nextSize = ExtensionPopupLayout.clampedContentSize(
 			NSSize(width: CGFloat(event.width), height: CGFloat(event.height))
 		)
@@ -465,16 +465,16 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		webHostView?.fitContent()
 	}
 
-	func markInspectedByDevTools(inspectorTabHandle: ri_handle = 0) {
-		guard activePopupHandle != 0 else { return }
+	func markInspectedByDevTools(inspectorTabHandle: EngineTabHandle = .invalid) {
+		guard activePopupHandle.isValid else { return }
 		isInspectedByDevTools = true
 		presenter.isPinnedByInspector = true
-		if inspectorTabHandle != 0 {
+		if inspectorTabHandle.isValid {
 			inspectorTabHandles.insert(inspectorTabHandle)
 		}
 	}
 
-	func inspectorDidClose(inspectorTabHandle: ri_handle) {
+	func inspectorDidClose(inspectorTabHandle: EngineTabHandle) {
 		inspectorTabHandles.remove(inspectorTabHandle)
 		if inspectorTabHandles.isEmpty {
 			isInspectedByDevTools = false
@@ -488,22 +488,22 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 	}
 
 	func dismiss(initiatedBySDK: Bool) {
-		guard activePopupHandle != 0 || panel != nil, !isDismissing else { return }
+		guard activePopupHandle.isValid || panel != nil, !isDismissing else { return }
 		isDismissing = true
 
 		let closingHandle = activePopupHandle
-		activePopupHandle = 0
-		activeProfileHandle = 0
+		activePopupHandle = .invalid
+		activeProfileHandle = .invalid
 		activeExtensionID = nil
-		activeTabHandle = 0
+		activeTabHandle = .invalid
 		isInspectedByDevTools = false
 		inspectorTabHandles.removeAll()
 		presenter.isPinnedByInspector = false
 
-		if closingHandle != 0 {
-			_ = sdkBridge.detachExtensionPopup(closingHandle)
+		if closingHandle.isValid {
+			_ = sdkBridge.detachExtensionPopup(closingHandle.rawValue)
 			if !initiatedBySDK {
-				_ = sdkBridge.closeExtensionPopup(closingHandle)
+				_ = sdkBridge.closeExtensionPopup(closingHandle.rawValue)
 			}
 		}
 
@@ -513,7 +513,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		webHostView = nil
 		isDismissing = false
 
-		if closingHandle != 0 {
+		if closingHandle.isValid {
 			delegate?.extensionPopupPanelDidDismiss(popupHandle: closingHandle, initiatedBySDK: initiatedBySDK)
 		}
 	}
@@ -545,8 +545,8 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		      trigger.extensionID == activeExtID else {
 			return
 		}
-		let triggerTab = trigger.tabHandle ?? delegate?.extensionPopupPanelActiveStageTabHandle() ?? 0
-		if activeTabHandle == 0 || triggerTab == 0 || triggerTab == activeTabHandle {
+		let triggerTab = trigger.tabHandle ?? delegate?.extensionPopupPanelActiveStageTabHandle() ?? .invalid
+		if !activeTabHandle.isValid || !triggerTab.isValid || triggerTab == activeTabHandle {
 			trigger.suppressNextLeftClick()
 		}
 	}

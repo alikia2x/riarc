@@ -18,7 +18,7 @@ protocol AppWindowRouting: AnyObject {
 /// Narrow query interface supplied by `WindowManager` to `EventWindowRouter`
 /// for deterministic multi-window event routing without introducing a Core -> UI import.
 protocol WindowRoutingQueryProvider: AnyObject {
-	func attachedWindowID(forTabHandle tabHandle: ri_handle) -> WindowID?
+	func attachedWindowID(forTabHandle tabHandle: EngineTabHandle) -> WindowID?
 	func windowIDDisplayingSpace(_ spaceID: UUID) -> WindowID?
 	func primaryWindowID(forProfile profileID: UUID) -> WindowID?
 	func mostRecentlyActiveWindowID() -> WindowID?
@@ -104,7 +104,7 @@ final class EventWindowRouter {
 
 		// 1. Attached window owning `tab` (if `tab != 0` and attached).
 		if tabHandle != 0,
-		   let attachedWindowID = provider.attachedWindowID(forTabHandle: tabHandle),
+		   let attachedWindowID = provider.attachedWindowID(forTabHandle: EngineTabHandle(rawValue: tabHandle)),
 		   provider.isWindowOpen(attachedWindowID) {
 			return EventWindowRoute(
 				windowID: attachedWindowID,
