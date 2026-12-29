@@ -286,8 +286,8 @@ struct SidebarRecentArchivesView: View {
 				filterDrawerBody
 			}
 			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
-			.padding(.top, HistoryLayoutMetrics.horizontalInset)
-			.padding(.bottom, 6)
+			.padding(.top, HistoryLayoutMetrics.headerTopInset)
+			.padding(.bottom, HistoryLayoutMetrics.headerBottomInset)
 
 			if dateSections.isEmpty && !showsHistoryCrossSearch {
 				LibraryEmptyStateView(
@@ -317,9 +317,9 @@ struct SidebarRecentArchivesView: View {
 						} else {
 							ForEach(Array(dateSections.enumerated()), id: \.element.id) { sectionIndex, section in
 								Text(section.title)
-									.font(.system(size: 11.5, weight: .semibold))
+									.font(.system(size: HistoryLayoutMetrics.sectionHeaderFontSize, weight: .semibold))
 									.foregroundColor(secondaryInk.opacity(0.9))
-									.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+									.padding(.horizontal, HistoryLayoutMetrics.sectionHeaderLeadingOffset)
 									.padding(
 										.top,
 										sectionIndex == 0
@@ -373,7 +373,7 @@ struct SidebarRecentArchivesView: View {
 							)
 						}
 					}
-					.padding(.leading, HistoryLayoutMetrics.horizontalInset)
+					.padding(.leading, HistoryLayoutMetrics.rowOuterHorizontalInset)
 					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
 					.padding(.top, 2)
 					.padding(.bottom, 16)
@@ -680,24 +680,26 @@ private struct ArchiveRowView: View {
 	}
 
 	var body: some View {
+		let slotSize = embedded ? HistoryLayoutMetrics.faviconSlotSize : HistoryLayoutMetrics.compactFaviconSlotSize
+		let iconSize = embedded ? HistoryLayoutMetrics.faviconSize : HistoryLayoutMetrics.compactFaviconSize
 		HStack(spacing: HistoryLayoutMetrics.rowIconTextSpacing) {
 			HistoryFaviconView(
 				favicon: favicon,
 				secondaryInk: secondaryInk,
-				size: HistoryLayoutMetrics.faviconSize
+				size: iconSize
 			)
-			.frame(width: HistoryLayoutMetrics.faviconSlotSize, height: HistoryLayoutMetrics.faviconSlotSize)
+			.frame(width: slotSize, height: slotSize)
 			.accessibilityHidden(true)
 
-			VStack(alignment: .leading, spacing: 2) {
+			VStack(alignment: .leading, spacing: HistoryLayoutMetrics.rowTitleSubtitleSpacing) {
 				Text(record.title.isEmpty ? displayURL : record.title)
-					.font(.system(size: 12.5, weight: .medium))
+					.font(.system(size: embedded ? HistoryLayoutMetrics.rowTitleFontSize : 12.5, weight: .regular))
 					.foregroundColor(primaryInk)
 					.lineLimit(1)
 					.truncationMode(.tail)
 
 				Text(displayURL)
-					.font(.system(size: 11))
+					.font(.system(size: embedded ? HistoryLayoutMetrics.rowSubtitleFontSize : 11))
 					.foregroundColor(secondaryInk)
 					.lineLimit(1)
 					.truncationMode(.tail)
@@ -709,12 +711,12 @@ private struct ArchiveRowView: View {
 			}
 
 			if hovered {
-				HStack(spacing: 6) {
+				HStack(spacing: 2) {
 					Button(action: onDelete) {
 						Image(systemName: "trash")
-							.font(.system(size: 13, weight: .regular))
+							.font(.system(size: 13.5, weight: .regular))
 							.foregroundColor(secondaryInk)
-							.frame(width: 22, height: 22)
+							.frame(width: 28, height: 28)
 					}
 					.buttonStyle(ArcPressableButtonStyle())
 					.focusable(false)
@@ -723,9 +725,9 @@ private struct ArchiveRowView: View {
 
 					Button(action: onRestore) {
 						Image(systemName: "arrow.uturn.left")
-							.font(.system(size: 13, weight: .medium))
+							.font(.system(size: 13.5, weight: .medium))
 							.foregroundColor(primaryInk)
-							.frame(width: 22, height: 22)
+							.frame(width: 28, height: 28)
 					}
 					.buttonStyle(ArcPressableButtonStyle())
 					.focusable(false)
@@ -735,7 +737,7 @@ private struct ArchiveRowView: View {
 			}
 		}
 		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
-		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
+		.frame(height: embedded ? HistoryLayoutMetrics.rowHeight : 44)
 		.background(
 			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)

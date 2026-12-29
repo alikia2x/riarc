@@ -716,8 +716,8 @@ struct SidebarFullDownloadsView: View {
 				}
 			}
 			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
-			.padding(.top, HistoryLayoutMetrics.horizontalInset)
-			.padding(.bottom, 6)
+			.padding(.top, HistoryLayoutMetrics.headerTopInset)
+			.padding(.bottom, HistoryLayoutMetrics.headerBottomInset)
 
 			if dateSections.isEmpty {
 				LibraryEmptyStateView(
@@ -735,9 +735,9 @@ struct SidebarFullDownloadsView: View {
 					LazyVStack(alignment: .leading, spacing: 2) {
 						ForEach(Array(dateSections.enumerated()), id: \.element.id) { sectionIndex, section in
 							Text(section.title)
-								.font(.system(size: 11.5, weight: .semibold))
+								.font(.system(size: HistoryLayoutMetrics.sectionHeaderFontSize, weight: .semibold))
 								.foregroundColor(secondaryInk.opacity(0.9))
-								.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+								.padding(.horizontal, HistoryLayoutMetrics.sectionHeaderLeadingOffset)
 								.padding(
 									.top,
 									sectionIndex == 0
@@ -773,7 +773,7 @@ struct SidebarFullDownloadsView: View {
 							}
 						}
 					}
-					.padding(.leading, HistoryLayoutMetrics.horizontalInset)
+					.padding(.leading, HistoryLayoutMetrics.rowOuterHorizontalInset)
 					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
 					.padding(.top, 2)
 					.padding(.bottom, 16)
@@ -847,22 +847,22 @@ private struct FullDownloadRowView: View {
 				QuickLookThumbnailView(
 					filePath: record.targetPath,
 					fallbackIcon: fallbackIcon,
-					size: CGSize(width: 30, height: 30),
-					cornerRadius: 5,
+					size: CGSize(width: 32, height: 32),
+					cornerRadius: 6,
 					fillAspect: false
 				)
-				.frame(width: 30, height: 30)
+				.frame(width: 32, height: 32)
 				.opacity(isMissingCompletedFile ? 0.52 : 1.0)
 
-				VStack(alignment: .leading, spacing: 2) {
+				VStack(alignment: .leading, spacing: HistoryLayoutMetrics.rowTitleSubtitleSpacing) {
 					Text(record.fileName)
-						.font(.system(size: 12.5, weight: .medium))
+						.font(.system(size: embedded ? HistoryLayoutMetrics.rowTitleFontSize : 12.5, weight: .regular))
 						.foregroundColor(isMissingCompletedFile ? secondaryInk : primaryInk)
 						.lineLimit(1)
 						.truncationMode(.tail)
 
 					Text(DownloadFormatting.librarySubtitle(for: record, fileExists: !isMissingCompletedFile))
-						.font(.system(size: 11))
+						.font(.system(size: embedded ? HistoryLayoutMetrics.rowSubtitleFontSize : 11))
 						.foregroundColor(isMissingCompletedFile ? secondaryInk.opacity(0.75) : secondaryInk)
 						.lineLimit(1)
 						.truncationMode(.tail)
@@ -876,7 +876,7 @@ private struct FullDownloadRowView: View {
 				}
 
 				if record.state == .inProgress || hovered {
-					HStack(spacing: 4) {
+					HStack(spacing: 2) {
 						if record.state == .inProgress {
 							Button {
 								if record.isPaused {
@@ -886,9 +886,9 @@ private struct FullDownloadRowView: View {
 								}
 							} label: {
 								Image(systemName: record.isPaused ? "play.circle" : "pause.circle")
-									.font(.system(size: 13))
+									.font(.system(size: 14))
 									.foregroundColor(primaryInk)
-									.frame(width: 22, height: 22)
+									.frame(width: 28, height: 28)
 							}
 							.buttonStyle(ArcPressableButtonStyle())
 							.focusable(false)
@@ -897,9 +897,9 @@ private struct FullDownloadRowView: View {
 
 							Button(action: onCancel) {
 								Image(systemName: "xmark.circle")
-									.font(.system(size: 13))
+									.font(.system(size: 14))
 									.foregroundColor(secondaryInk)
-									.frame(width: 22, height: 22)
+									.frame(width: 28, height: 28)
 							}
 							.buttonStyle(ArcPressableButtonStyle())
 							.focusable(false)
@@ -909,9 +909,9 @@ private struct FullDownloadRowView: View {
 							if canRetry {
 								Button(action: onRetry) {
 									Image(systemName: "arrow.clockwise")
-										.font(.system(size: 12, weight: .medium))
+										.font(.system(size: 13, weight: .medium))
 										.foregroundColor(primaryInk)
-										.frame(width: 22, height: 22)
+										.frame(width: 28, height: 28)
 								}
 								.buttonStyle(ArcPressableButtonStyle())
 								.focusable(false)
@@ -920,9 +920,9 @@ private struct FullDownloadRowView: View {
 							} else if fileExists {
 								Button(action: onReveal) {
 									Image(systemName: "folder")
-										.font(.system(size: 12.5))
+										.font(.system(size: 13.5))
 										.foregroundColor(secondaryInk)
-										.frame(width: 22, height: 22)
+										.frame(width: 28, height: 28)
 								}
 								.buttonStyle(ArcPressableButtonStyle())
 								.focusable(false)
@@ -932,9 +932,9 @@ private struct FullDownloadRowView: View {
 
 							Button(action: onRemove) {
 								Image(systemName: "trash")
-									.font(.system(size: 12.5))
+									.font(.system(size: 13.5))
 									.foregroundColor(secondaryInk)
-									.frame(width: 22, height: 22)
+									.frame(width: 28, height: 28)
 							}
 							.buttonStyle(ArcPressableButtonStyle())
 							.focusable(false)
@@ -950,7 +950,7 @@ private struct FullDownloadRowView: View {
 			}
 		}
 		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
-		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
+		.frame(minHeight: embedded ? HistoryLayoutMetrics.rowHeight : 46)
 		.background(
 			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)

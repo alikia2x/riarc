@@ -315,8 +315,8 @@ enum SpaceCardDropPlanner {
 }
 
 struct SidebarSpacesCardSwitcherView: View {
-	static let cardWidth: CGFloat = 224
-	static let cardSpacing: CGFloat = 22
+	static let cardWidth: CGFloat = 240
+	static let cardSpacing: CGFloat = 24
 	static var cardStride: CGFloat { cardWidth + cardSpacing }
 	static let cardCornerRadius: CGFloat = 12
 	static let horizontalShadowPadding: CGFloat = 32

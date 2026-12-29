@@ -5,7 +5,7 @@ struct SidebarPresentation: Equatable {
 	static let maximumWidth: CGFloat = 420
 	static let defaultWidth: CGFloat = 280
 	static let libraryCompactWidth: CGFloat = 417
-	static let libraryStagePeekSliverWidth: CGFloat = 48
+	static let libraryStagePeekSliverWidth: CGFloat = 56
 	static let librarySpacesFallbackWidth: CGFloat = 860
 	var width: CGFloat = SidebarPresentation.defaultWidth
 	var pinned = true

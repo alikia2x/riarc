@@ -827,15 +827,16 @@ struct LibraryPopoverFilterHeader<FilterContent: View>: View {
 	}
 
 	var body: some View {
-		HStack(spacing: 6) {
-			HStack(spacing: 7) {
+		HStack(spacing: LibrarySearchFilterBarMetrics.headerControlSpacing) {
+			HStack(spacing: LibrarySearchFilterBarMetrics.searchContentSpacing) {
 				Image(systemName: "magnifyingglass")
-					.font(.system(size: 13.5, weight: .semibold))
+					.font(.system(size: LibrarySearchFilterBarMetrics.searchIconSize, weight: .medium))
 					.foregroundColor(secondaryInk)
+					.frame(width: LibrarySearchFilterBarMetrics.searchIconSize, height: LibrarySearchFilterBarMetrics.searchIconSize)
 
 				TextField(searchPlaceholder, text: $searchQuery)
 					.textFieldStyle(.plain)
-					.font(.system(size: 13.5))
+					.font(.system(size: LibrarySearchFilterBarMetrics.searchFontSize))
 					.foregroundColor(primaryInk)
 
 				if !searchQuery.isEmpty {
@@ -847,7 +848,7 @@ struct LibraryPopoverFilterHeader<FilterContent: View>: View {
 						}
 					} label: {
 						Image(systemName: "xmark.circle.fill")
-							.font(.system(size: 12))
+							.font(.system(size: LibrarySearchFilterBarMetrics.clearIconSize))
 							.foregroundColor(secondaryInk)
 					}
 					.buttonStyle(ArcPressableButtonStyle())
@@ -855,7 +856,7 @@ struct LibraryPopoverFilterHeader<FilterContent: View>: View {
 					.accessibilityLabel(Text("Clear Search"))
 				}
 			}
-			.padding(.horizontal, 10)
+			.padding(.horizontal, LibrarySearchFilterBarMetrics.searchHorizontalPadding)
 			.frame(height: HistoryLayoutMetrics.headerControlHeight)
 			.background(
 				RoundedRectangle(cornerRadius: HistoryLayoutMetrics.headerCornerRadius, style: .continuous)
@@ -866,21 +867,28 @@ struct LibraryPopoverFilterHeader<FilterContent: View>: View {
 			Button {
 				isFilterPresented.toggle()
 			} label: {
-				ZStack(alignment: .topTrailing) {
-					Image(systemName: "slider.horizontal.3")
-						.font(.system(size: 13, weight: .medium))
-						.foregroundColor(
-							(filterHovered || isFilterPresented || hasActiveFilters)
-								? primaryInk
-								: secondaryInk
-						)
-						.frame(width: HistoryLayoutMetrics.headerControlHeight, height: HistoryLayoutMetrics.headerControlHeight)
+				HStack(spacing: LibrarySearchFilterBarMetrics.filterContentSpacing) {
+					Image(systemName: "line.3.horizontal.decrease.circle")
+						.font(.system(size: LibrarySearchFilterBarMetrics.filterIconSize, weight: .medium))
+						.frame(width: LibrarySearchFilterBarMetrics.filterIconSize, height: LibrarySearchFilterBarMetrics.filterIconSize)
 
+					Text("Filter")
+						.font(.system(size: LibrarySearchFilterBarMetrics.filterFontSize, weight: .medium))
+						.lineLimit(1)
+				}
+				.foregroundColor(
+					(filterHovered || isFilterPresented || hasActiveFilters)
+						? primaryInk
+						: secondaryInk
+				)
+				.padding(.horizontal, LibrarySearchFilterBarMetrics.filterHorizontalPadding)
+				.frame(height: HistoryLayoutMetrics.headerControlHeight)
+				.overlay(alignment: .topTrailing) {
 					if hasActiveFilters {
 						Circle()
 							.fill(primaryInk.opacity(0.75))
 							.frame(width: 5, height: 5)
-							.offset(x: -7, y: 7)
+							.offset(x: -6, y: 6)
 					}
 				}
 				.background(
@@ -1182,8 +1190,8 @@ struct SidebarMediaView: View {
 				}
 			}
 			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
-			.padding(.top, HistoryLayoutMetrics.horizontalInset)
-			.padding(.bottom, 6)
+			.padding(.top, HistoryLayoutMetrics.headerTopInset)
+			.padding(.bottom, HistoryLayoutMetrics.headerBottomInset)
 
 			if dateSections.isEmpty {
 				LibraryEmptyStateView(
@@ -1199,7 +1207,7 @@ struct SidebarMediaView: View {
 					LazyVStack(alignment: .leading, spacing: 8) {
 						ForEach(Array(dateSections.enumerated()), id: \.element.id) { index, section in
 							Text(section.title)
-								.font(.system(size: 11.5, weight: .semibold))
+								.font(.system(size: HistoryLayoutMetrics.sectionHeaderFontSize, weight: .semibold))
 								.foregroundColor(secondaryInk.opacity(0.9))
 								.padding(.horizontal, 4)
 								.padding(
@@ -1208,12 +1216,13 @@ struct SidebarMediaView: View {
 										? HistoryLayoutMetrics.sectionFirstTopSpacing
 										: HistoryLayoutMetrics.sectionTopSpacing
 								)
+								.padding(.bottom, HistoryLayoutMetrics.sectionBottomSpacing)
 
 							let columns = [
-								GridItem(.flexible(minimum: 80), spacing: 10),
-								GridItem(.flexible(minimum: 80), spacing: 10)
+								GridItem(.flexible(minimum: 80), spacing: 14),
+								GridItem(.flexible(minimum: 80), spacing: 14)
 							]
-							LazyVGrid(columns: columns, spacing: 12) {
+							LazyVGrid(columns: columns, spacing: 16) {
 								ForEach(section.items) { item in
 									MediaGridTileView(
 										item: item,
@@ -1241,8 +1250,7 @@ struct SidebarMediaView: View {
 							}
 						}
 					}
-					.padding(.leading, HistoryLayoutMetrics.horizontalInset)
-					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
+					.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
 					.padding(.top, 2)
 					.padding(.bottom, 16)
 					.arcOverlayScrollbars()
@@ -1259,7 +1267,7 @@ struct SidebarMediaView: View {
 }
 
 enum LibraryMediaTileMetrics {
-	static let thumbnailHeight: CGFloat = 80
+	static let thumbnailHeight: CGFloat = 86
 	static let thumbnailCornerRadius: CGFloat = 8
 	static let thumbnailRequestWidth: CGFloat = 180
 	static let usesLetterboxBackdrop = false
@@ -1283,7 +1291,7 @@ struct MediaGridTileView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 5) {
+		VStack(alignment: .leading, spacing: 6) {
 			ZStack(alignment: .topTrailing) {
 				QuickLookThumbnailView(
 					filePath: item.filePath,
@@ -1332,7 +1340,7 @@ struct MediaGridTileView: View {
 			}
 
 			Text(item.fileName)
-				.font(.system(size: 11, weight: .medium))
+				.font(.system(size: 12, weight: .semibold))
 				.foregroundColor(Color(nsColor: colors.text))
 				.lineLimit(1)
 				.truncationMode(.tail)

@@ -43,7 +43,7 @@ struct SidebarSpaceRenameState: Equatable {
 }
 
 struct SidebarSpaceHeaderView: View {
-	static let rowHeight: CGFloat = 36
+	static let rowHeight: CGFloat = 32
 	static let titleFontSize: CGFloat = 12.5
 	static let doneButtonFontSize: CGFloat = 11.5
 	static let ellipsisButtonSize: CGFloat = 24
@@ -246,7 +246,7 @@ struct SidebarSpaceHeaderView: View {
 					}
 				}
 				.padding(.leading, 10)
-				.padding(.trailing, 6)
+				.padding(.trailing, 4)
 				.frame(height: Self.rowHeight)
 				.background(
 					RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius, style: .continuous)

@@ -105,7 +105,7 @@ struct CommandBarContent: View {
 					.accessibilityLabel("Press Tab to search \(candidate.name)")
 				}
 			}
-			.padding(.horizontal, 24)
+			.padding(.horizontal, 25)
 			.frame(height: 64)
 
 			if !model.snapshot.suggestions.isEmpty {
@@ -122,7 +122,7 @@ struct CommandBarContent: View {
 									rowHeight: 46,
 									outerHeight: CommandBarView.rowOuterHeight,
 									cornerRadius: 9,
-									rowHorizontalPadding: 10
+									rowHorizontalPadding: 12
 								)
 								.id(index)
 							}
@@ -133,9 +133,9 @@ struct CommandBarContent: View {
 					}
 				}
 				.frame(height: model.listHeight)
-				.padding(.horizontal, 10)
+				.padding(.horizontal, 9)
 				.padding(.top, 6.5)
-				.padding(.bottom, 8)
+				.padding(.bottom, 10)
 			}
 		}
 		.background(RoundedRectangle(cornerRadius: CommandBarView.panelRadius, style: .continuous).fill(Color(nsColor: colors.commandGlassTint)))

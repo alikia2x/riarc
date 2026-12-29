@@ -213,7 +213,7 @@ struct SidebarTabListView: View {
 			todayNodes: model.snapshot.todayNodes,
 			hasActiveDrag: false
 		) {
-			cursorY += SidebarSectionDividerRow.rowHeight + spacing
+			cursorY += SidebarSectionDividerRow.rowHeight
 		}
 
 		cursorY += SidebarAppearance.rowHeight + spacing
@@ -839,7 +839,7 @@ struct SidebarTabRowView: View {
 
 	var body: some View {
 		HStack(spacing: 0) {
-			HStack(spacing: isSplitDropTarget ? 5 : 9) {
+			HStack(spacing: isSplitDropTarget ? 5 : 10) {
 				Group {
 					if isResettableFaviconHovered {
 						Image(systemName: "arrow.counterclockwise")
@@ -1889,9 +1889,9 @@ struct SidebarSectionDividerRow: View {
 				isClearButtonHovered = false
 			}
 		}
-		.padding(.horizontal, 8)
+		.padding(.leading, 10)
+		.padding(.trailing, 4)
 		.frame(height: Self.rowHeight)
-		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
 		.modifier(
@@ -1982,7 +1982,7 @@ private struct SidebarNewTabRowView: View {
 
 	var body: some View {
 		Button { model.perform(.newTab) } label: {
-			HStack(alignment: .center, spacing: 9) {
+			HStack(alignment: .center, spacing: 10) {
 				Image(systemName: "plus")
 					.font(.system(size: 13, weight: .regular))
 					.frame(width: 16, height: 16)

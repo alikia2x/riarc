@@ -36,11 +36,11 @@ struct SidebarThemePickerPopover: View {
 	}
 
 	static let wheelRadiusRatio: Double = 0.45
-	static let panelWidth: CGFloat = 286
+	static let panelWidth: CGFloat = 316
 	static let panelCornerRadius: CGFloat = 16
-	private static let padWidth: CGFloat = 270
-	private static let padHeight: CGFloat = 264
-	private static let padCornerRadius: CGFloat = 11
+	private static let padWidth: CGFloat = 294
+	private static let padHeight: CGFloat = 296
+	private static let padCornerRadius: CGFloat = 12
 	private static let primaryHandleDiameter: CGFloat = 36
 	private static let secondaryHandleDiameter: CGFloat = 22
 	private static let presetSettleSpring = Animation.spring(response: 0.27, dampingFraction: 0.65)
@@ -86,8 +86,8 @@ struct SidebarThemePickerPopover: View {
 		VStack(spacing: 0) {
 			colorPad
 				.frame(width: Self.padWidth, height: Self.padHeight)
-				.padding(.top, 8)
-				.padding(.horizontal, 8)
+				.padding(.top, 11)
+				.padding(.horizontal, 11)
 
 			ThemePresetStrip(
 				page: $presetPage,
@@ -99,10 +99,10 @@ struct SidebarThemePickerPopover: View {
 					applyDefaultTheme()
 				}
 			)
-			.padding(.horizontal, 10)
-			.padding(.top, 12)
+			.padding(.horizontal, 12)
+			.padding(.top, 16)
 
-			HStack(spacing: 12) {
+			HStack(spacing: 14) {
 				WavyIntensitySlider(
 					value: Binding(
 						get: { theme.intensityFactor },
@@ -114,7 +114,7 @@ struct SidebarThemePickerPopover: View {
 					),
 					isDark: panelIsDark
 				)
-				.frame(height: 44)
+				.frame(height: 48)
 
 				RotaryGrainDial(
 					value: Binding(
@@ -127,11 +127,11 @@ struct SidebarThemePickerPopover: View {
 					),
 					isDark: panelIsDark
 				)
-				.frame(width: 56, height: 56)
+				.frame(width: 62, height: 62)
 			}
-			.padding(.horizontal, 14)
-			.padding(.top, 10)
-			.padding(.bottom, 12)
+			.padding(.horizontal, 16)
+			.padding(.top, 14)
+			.padding(.bottom, 16)
 		}
 		.frame(width: Self.panelWidth)
 		.background(
@@ -1899,8 +1899,8 @@ private struct ThemePresetStrip: View {
 
 	@State private var hoveredChevronDelta: Int?
 
-	private static let dotSize: CGFloat = 20
-	private static let dotGap: CGFloat = 4.5
+	private static let dotSize: CGFloat = 22
+	private static let dotGap: CGFloat = 5.5
 	private static let chevronWidth: CGFloat = 22
 	private static let pageSlideSpring = Animation.spring(response: 0.30, dampingFraction: 0.92)
 

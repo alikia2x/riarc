@@ -3,19 +3,21 @@ import SwiftUI
 
 enum LibrarySearchFilterBarMetrics {
 	static let outerPadding: CGFloat = 12
+	static let headerTopPadding: CGFloat = 12
+	static let headerBottomPadding: CGFloat = 10
 	static let sectionSpacing: CGFloat = 10
 	static let headerControlHeight: CGFloat = 36
 	static let headerControlSpacing: CGFloat = 6
 	static let headerCornerRadius: CGFloat = 10
 	static let searchHorizontalPadding: CGFloat = 10
-	static let searchContentSpacing: CGFloat = 7
-	static let searchIconSize: CGFloat = 13.5
-	static let searchFontSize: CGFloat = 13.5
-	static let clearIconSize: CGFloat = 12
-	static let filterIconSize: CGFloat = 14
-	static let filterFontSize: CGFloat = 13.5
+	static let searchContentSpacing: CGFloat = 8
+	static let searchIconSize: CGFloat = 15
+	static let searchFontSize: CGFloat = 14
+	static let clearIconSize: CGFloat = 13
+	static let filterIconSize: CGFloat = 15
+	static let filterFontSize: CGFloat = 13
 	static let filterHorizontalPadding: CGFloat = 10
-	static let filterContentSpacing: CGFloat = 5
+	static let filterContentSpacing: CGFloat = 4
 	static let filterDrawerSpacing: CGFloat = 12
 	static let filterTitleFontSize: CGFloat = 14
 	static let filterSectionLabelFontSize: CGFloat = 11.5

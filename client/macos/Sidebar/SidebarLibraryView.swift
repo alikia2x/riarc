@@ -2,15 +2,22 @@ import AppKit
 import SwiftUI
 
 struct SidebarLibraryView: View {
-	static let railWidth: CGFloat = 88
-	static let railItemHeight: CGFloat = 58
-	static let railItemSpacing: CGFloat = 4
-	static let railItemCornerRadius: CGFloat = 10
-	static let railIconSize: CGFloat = 17
-	static let railLabelFontSize: CGFloat = 10.5
-	static let railHorizontalPadding: CGFloat = 5
+	static let railWidth: CGFloat = 112
+	static let railItemHeight: CGFloat = 80
+	static let railItemSpacing: CGFloat = 8
+	static let railItemCornerRadius: CGFloat = 12
+	static let railIconSize: CGFloat = 22
+	static let railIconFrameSize: CGFloat = 28
+	static let railIconToLabelSpacing: CGFloat = 4
+	static let railLabelFontSize: CGFloat = 11
+	static let railHorizontalPadding: CGFloat = 8
+	static let railLeadingPadding: CGFloat = 8
+	static let railTrailingPadding: CGFloat = 7
+	static let railBottomPadding: CGFloat = 8
 	static let railItemInnerHorizontalPadding: CGFloat = 4
-	static let trafficLightTopClearance: CGFloat = 40
+	static let railItemBackgroundInset: CGFloat = 2
+	static let trafficLightTopClearance: CGFloat = 48
+	static let backButtonSize: CGFloat = 32
 	static let displayedRailTabs: [SidebarLibraryTab] = [
 		.media,
 		.downloads,
@@ -36,11 +43,11 @@ struct SidebarLibraryView: View {
 	}
 
 	static func railSelectedFillColor(isDark: Bool) -> Color {
-		isDark ? Color.white.opacity(0.105) : Color.black.opacity(0.07)
+		isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
 	}
 
 	static func railHoverFillColor(isDark: Bool) -> Color {
-		isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.038)
+		isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.045)
 	}
 
 	var body: some View {
@@ -55,8 +62,8 @@ struct SidebarLibraryView: View {
 				)
 
 			Rectangle()
-				.fill(Color(nsColor: colors.border).opacity(0.38))
-				.frame(width: 0.5)
+				.fill(Color(nsColor: colors.text).opacity(0.10))
+				.frame(width: 1)
 				.frame(maxHeight: .infinity)
 
 			contentPane
@@ -97,8 +104,9 @@ struct SidebarLibraryView: View {
 
 				Spacer(minLength: 0)
 			}
-			.padding(.horizontal, Self.railHorizontalPadding)
-			.padding(.bottom, 12)
+			.padding(.leading, Self.railLeadingPadding)
+			.padding(.trailing, Self.railTrailingPadding)
+			.padding(.bottom, Self.railBottomPadding)
 		}
 	}
 
@@ -114,7 +122,8 @@ struct SidebarLibraryView: View {
 				}
 			}
 		}
-		.padding(.horizontal, Self.railHorizontalPadding)
+		.padding(.leading, Self.railLeadingPadding)
+		.padding(.trailing, Self.railTrailingPadding)
 	}
 
 	private var contentPane: some View {
@@ -170,13 +179,16 @@ private struct LibraryRailItemButton: View {
 
 	var body: some View {
 		Button(action: action) {
-			VStack(spacing: 5) {
+			VStack(spacing: SidebarLibraryView.railIconToLabelSpacing) {
 				Image(systemName: tab.symbol)
 					.font(.system(size: SidebarLibraryView.railIconSize, weight: selected ? .semibold : .regular))
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
-					.frame(width: 22, height: 20)
+					.frame(
+						width: SidebarLibraryView.railIconFrameSize,
+						height: SidebarLibraryView.railIconFrameSize
+					)
 					.scaleEffect(selected && !reduceMotion && !ArcMotion.shouldReduceMotion ? 1.06 : 1.0)
 					.animation(
 						(reduceMotion || ArcMotion.shouldReduceMotion) ? nil : .spring(response: 0.22, dampingFraction: 0.72),
@@ -184,7 +196,7 @@ private struct LibraryRailItemButton: View {
 					)
 
 				Text(tab.title)
-					.font(.system(size: SidebarLibraryView.railLabelFontSize, weight: selected ? .semibold : .medium))
+					.font(.system(size: SidebarLibraryView.railLabelFontSize, weight: .bold))
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
@@ -203,6 +215,7 @@ private struct LibraryRailItemButton: View {
 							? SidebarLibraryView.railSelectedFillColor(isDark: colors.isDark)
 							: (hovered ? SidebarLibraryView.railHoverFillColor(isDark: colors.isDark) : .clear)
 					)
+					.padding(SidebarLibraryView.railItemBackgroundInset)
 			)
 			.contentShape(RoundedRectangle(cornerRadius: SidebarLibraryView.railItemCornerRadius, style: .continuous))
 		}
@@ -224,9 +237,9 @@ private struct LibraryBackButton: View {
 	var body: some View {
 		Button(action: action) {
 			Image(systemName: "arrow.left")
-				.font(.system(size: 13.5, weight: .medium))
+				.font(.system(size: 14, weight: .medium))
 				.foregroundColor(Color(nsColor: hovered ? colors.text : colors.secondaryText))
-				.frame(width: 30, height: 30)
+				.frame(width: SidebarLibraryView.backButtonSize, height: SidebarLibraryView.backButtonSize)
 				.background(
 					RoundedRectangle(cornerRadius: 8, style: .continuous)
 						.fill(hovered ? Color(nsColor: colors.hover) : .clear)

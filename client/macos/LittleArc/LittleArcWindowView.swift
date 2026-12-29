@@ -181,8 +181,8 @@ final class LittleArcWindowModel: ObservableObject {
 }
 
 struct LittleArcTopBarView: View {
-	static let height: CGFloat = 42
-	static let trafficLightsReservedWidth: CGFloat = 74
+	static let height: CGFloat = 44
+	static let trafficLightsReservedWidth: CGFloat = 70
 
 	@ObservedObject var model: LittleArcWindowModel
 	@Environment(\.colorScheme) private var colorScheme
@@ -289,11 +289,13 @@ struct LittleArcTopBarView: View {
 				// Clickable Profile / Space pill ("Change profile")
 				if let space = model.targetSpace {
 					profilePill(for: space)
+						.fixedSize()
 				}
 
 				// Clean URL pill with inline edit & Copy Link
 				urlPill
-					.frame(maxWidth: .infinity)
+					.frame(minWidth: 120, maxWidth: .infinity)
+					.layoutPriority(1)
 
 				// Extensions button
 				extensionsButton
@@ -301,7 +303,7 @@ struct LittleArcTopBarView: View {
 				// Prominent "Open in <Space>" control + searchable Move-to-Space popover
 				openInSpaceControl
 			}
-			.padding(.trailing, 10)
+			.padding(.trailing, 12)
 			.frame(height: Self.height)
 
 			if model.isLoading && model.loadProgress < 1.0 {
@@ -342,8 +344,8 @@ struct LittleArcTopBarView: View {
 					.foregroundColor(primaryText.opacity(0.86))
 					.lineLimit(1)
 			}
-			.padding(.horizontal, 8)
-			.frame(height: 26)
+			.padding(.horizontal, 9)
+			.frame(height: 28)
 			.background(
 				RoundedRectangle(cornerRadius: 7, style: .continuous)
 					.fill(
@@ -417,7 +419,7 @@ struct LittleArcTopBarView: View {
 						? Color.white.opacity(isExtensionsHovered || model.showingExtensionsPopover ? 0.95 : 0.72)
 						: Color(white: isExtensionsHovered || model.showingExtensionsPopover ? 0.10 : 0.30)
 				)
-				.frame(width: 26, height: 26)
+				.frame(width: 28, height: 28)
 				.background(
 					RoundedRectangle(cornerRadius: 6, style: .continuous)
 						.fill(
@@ -551,8 +553,8 @@ struct LittleArcTopBarView: View {
 				}
 			}
 		}
-		.padding(.horizontal, 9)
-		.frame(height: 28)
+		.padding(.horizontal, 10)
+		.frame(height: 30)
 		.background(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
 				.fill(pillBackground)
@@ -601,9 +603,9 @@ struct LittleArcTopBarView: View {
 								.fill(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.06))
 						)
 				}
-				.padding(.leading, 9)
-				.padding(.trailing, 7)
-				.frame(height: 28)
+				.padding(.leading, 10)
+				.padding(.trailing, 8)
+				.frame(height: 30)
 				.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
@@ -622,7 +624,7 @@ struct LittleArcTopBarView: View {
 				Image(systemName: "chevron.down")
 					.font(.system(size: 9.5, weight: .bold))
 					.foregroundColor(secondaryText)
-					.frame(width: 24, height: 28)
+					.frame(width: 24, height: 30)
 					.background(
 						isPickerHovered || model.showingMovePopover
 							? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06))

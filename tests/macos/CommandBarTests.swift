@@ -1284,13 +1284,13 @@ enum CommandBarTests {
 		precondition(SidebarInlineURLBarView.panelRadius == 14 &&
 		             SidebarInlineURLBarView.panelBorderWidth == 1 &&
 		             SidebarInlineURLBarView.compactEmptyWidth == 340 &&
-		             SidebarInlineURLBarView.preferredWidth == 700 &&
-		             SidebarInlineURLBarView.inputRowHeight == 46 &&
+		             SidebarInlineURLBarView.preferredWidth == 720 &&
+		             SidebarInlineURLBarView.inputRowHeight == 48 &&
 		             SidebarInlineURLBarView.inputTopPadding == 4 &&
-		             SidebarInlineURLBarView.suggestionRowHeight == 44 &&
-		             SidebarInlineURLBarView.suggestionRowOuterHeight == 46 &&
+		             SidebarInlineURLBarView.suggestionRowHeight == 46 &&
+		             SidebarInlineURLBarView.suggestionRowOuterHeight == 48 &&
 		             SidebarInlineURLBarView.listHorizontalPadding == 10 &&
-		             SidebarInlineURLBarView.listTopPadding == 6 &&
+		             SidebarInlineURLBarView.listTopPadding == 0 &&
 		             SidebarInlineURLBarView.listBottomPadding == 10 &&
 		             SidebarInlineURLBarView.faviconBadgeSize == 28 &&
 		             SidebarInlineURLBarView.faviconBadgeCornerRadius == 7 &&

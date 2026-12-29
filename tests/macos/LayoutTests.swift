@@ -830,8 +830,8 @@ struct LayoutTests {
 		commandBar.show(newTab: true, value: "")
 		precondition(!commandBar.isHidden)
 		commandBar.layout()
-		precondition(CommandBarView.compactWidth == 660, "command bar target width must match Arc (~660pt)")
-		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use 660pt Arc width in wide windows")
+		precondition(CommandBarView.compactWidth == 760, "command bar target width must match Arc (~760pt)")
+		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use 760pt Arc width in wide windows")
 
 		// Narrow windows must clamp Command Bar width with comfortable 32pt horizontal margins.
 		commandBar.frame = NSRect(x: 0, y: 0, width: 680, height: 700)
@@ -1165,10 +1165,10 @@ struct LayoutTests {
 		             SidebarAppearance.splitTabTitleFontSize == 12.5 &&
 		             SidebarAppearance.dividerActionFontSize == 11,
 		             "sidebar geometry and typography must match real macOS Arc proportions")
-		precondition(SidebarSpaceHeaderView.rowHeight == 36 &&
+		precondition(SidebarSpaceHeaderView.rowHeight == 32 &&
 		             SidebarSpaceHeaderView.titleFontSize == 12.5 &&
 		             SidebarSpaceHeaderView.ellipsisButtonSize == 24,
-		             "Space header must match 36pt height, 12.5pt semibold title, and 24pt ellipsis button")
+		             "Space header must match 32pt height, 12.5pt semibold title, and 24pt ellipsis button")
 		let spaceEllipsisButton = SpaceMenuOptionsButton.configuredButton(
 			foreground: .labelColor,
 			hoverFill: NSColor.white.withAlphaComponent(0.1)
@@ -1178,8 +1178,8 @@ struct LayoutTests {
 		             "Space header ellipsis button must have a square 24x24pt hover background")
 		precondition(spaceEllipsisButton.toolTip == nil,
 		             "Space header ellipsis button must not attach an unsolicited native tooltip")
-		precondition(SidebarHeaderView.topPadding == 6.5 && SidebarHeaderView.bottomPadding == 6.5,
-		             "sidebar header must preserve the 6.5pt top and bottom padding")
+		precondition(SidebarHeaderView.topPadding == 8.5 && SidebarHeaderView.bottomPadding == 8.0,
+		             "sidebar header must preserve the 8.5pt top and 8.0pt bottom padding")
 		precondition(SidebarHeaderView.toolbarRowHeight == 28 && SidebarHeaderView.toolbarHorizontalPadding == 8,
 		             "sidebar toolbar row must preserve 28pt height and 8pt horizontal padding")
 		precondition(SidebarHeaderView.trafficLightClearanceWidth == 70 && SidebarHeaderView.navControlsSpacing == 8,
@@ -1191,15 +1191,15 @@ struct LayoutTests {
 		             SidebarHeaderView.toolbarNavSymbolSize == 15,
 		             "sidebar header toolbar buttons must preserve 28pt pill size, 7pt corner radius, and bold Arc glyph sizing")
 		precondition(SidebarPresentation.libraryCompactWidth == 417 &&
-		             SidebarLibraryView.railWidth == 88 &&
-		             SidebarLibraryView.railItemHeight == 58 &&
-		             SidebarLibraryView.railItemSpacing == 4 &&
-		             SidebarLibraryView.railIconSize == 17 &&
-		             SidebarLibraryView.railLabelFontSize == 10.5,
-		             "Library compact width (417pt) and compact left rail proportions must match Arc")
+		             SidebarLibraryView.railWidth == 112 &&
+		             SidebarLibraryView.railItemHeight == 80 &&
+		             SidebarLibraryView.railItemSpacing == 8 &&
+		             SidebarLibraryView.railIconSize == 22 &&
+		             SidebarLibraryView.railLabelFontSize == 11,
+		             "Library compact width (417pt) and left rail proportions must match Arc")
 		precondition(!LibraryMediaTileMetrics.usesLetterboxBackdrop &&
 		             !LibraryMediaTileMetrics.wrapsTitleInHoverBox &&
-		             LibraryMediaTileMetrics.thumbnailHeight == 80 &&
+		             LibraryMediaTileMetrics.thumbnailHeight == 86 &&
 		             LibraryMediaTileMetrics.thumbnailCornerRadius == 8,
 		             "Library Media tiles must fill rounded thumbnail frames without letterbox or chunky hover wrapper")
 		let legacyScrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
@@ -1213,8 +1213,8 @@ struct LayoutTests {
 		             !legacyScrollView.drawsBackground &&
 		             !legacyScrollView.contentView.drawsBackground,
 		             "Library scroll views must use native macOS overlay scrollbars over translucent vibrancy")
-		precondition(SidebarHeaderView.toolbarToURLBarSpacing == 6.5 && SidebarHeaderView.urlBarHeight == 36,
-		             "sidebar header must preserve 6.5pt toolbar-to-URL spacing and 36pt URL capsule height")
+		precondition(SidebarHeaderView.toolbarToURLBarSpacing == 8.5 && SidebarHeaderView.urlBarHeight == 36,
+		             "sidebar header must preserve 8.5pt toolbar-to-URL spacing and 36pt URL capsule height")
 		precondition(SidebarHeaderView.urlBarCornerRadius == 12 &&
 		             SidebarHeaderView.urlBarHorizontalPadding == 8 &&
 		             SidebarHeaderView.urlBarLeadingPadding == 12 &&
@@ -1223,11 +1223,11 @@ struct LayoutTests {
 		             SidebarHeaderView.urlBarLinkIconSize == 16 &&
 		             SidebarHeaderView.urlBarActionButtonSize == 28,
 		             "URL capsule must match Arc 12pt radius, 8pt margin, 12pt leading inset, 13pt text, 16pt link icon, and 28pt action button")
-		precondition(SidebarHeaderView.urlBarTopOffset == 41 && SidebarHeaderView.height == 83.5 && SidebarHeaderView.creatingSpaceHeight == 41,
-		             "sidebar header must preserve exact total height (83.5pt, 41pt when creating space) and 41pt URL top offset")
+		precondition(SidebarHeaderView.urlBarTopOffset == 45.0 && SidebarHeaderView.height == 89.0 && SidebarHeaderView.creatingSpaceHeight == 44.5,
+		             "sidebar header must preserve exact total height (89.0pt, 44.5pt when creating space) and 45.0pt URL top offset")
 		let anchor = sidebar.urlBarAnchorFrameInSuperview
-		precondition(anchor == NSRect(x: 8, y: sidebar.bounds.height - 41 - 36, width: 264, height: 36),
-		             "inline URL bar anchor must match the exact 8pt horizontal inset, 41pt top offset, and 36pt capsule height")
+		precondition(anchor == NSRect(x: 8, y: sidebar.bounds.height - 45.0 - 36, width: 264, height: 36),
+		             "inline URL bar anchor must match the exact 8pt horizontal inset, 45.0pt top offset, and 36pt capsule height")
 	}
 
 	static func testSidebarTabList() {
@@ -1353,14 +1353,14 @@ struct LayoutTests {
 		let expectedButtonSpacing = TrafficLightHostView.buttonSpacing
 		let expectedHostFrame = NSRect(
 			x: 14,
-			y: container.sidebar.bounds.height - 34.5,
+			y: container.sidebar.bounds.height - (SidebarHeaderView.topPadding + SidebarHeaderView.toolbarRowHeight),
 			width: expectedHostWidth,
 			height: 28
 		)
 		precondition(host.frame == expectedHostFrame,
-		             "TrafficLightHostView must sit at x=14, maxY=sidebarHeight-6.5, size=\(expectedHostWidth)x28")
+		             "TrafficLightHostView must sit at x=14, maxY=sidebarHeight-\(SidebarHeaderView.topPadding), size=\(expectedHostWidth)x28")
 		precondition(host.frame.maxY == container.sidebar.bounds.maxY - SidebarHeaderView.topPadding,
-		             "traffic lights and SwiftUI toolbar must share the exact 6.5pt top inset")
+		             "traffic lights and SwiftUI toolbar must share the exact \(SidebarHeaderView.topPadding)pt top inset")
 
 		let buttons = host.subviews.compactMap { $0 as? NSButton }
 		precondition(buttons.count == 3 && host.managedButtons.count == 3,
@@ -1441,12 +1441,12 @@ struct LayoutTests {
 		             "floating sidebar must retain the exact 5pt top/left/bottom card insets and full presentation width")
 		let expectedFloatingHostFrame = NSRect(
 			x: 14,
-			y: container.sidebar.bounds.height - 34.5,
+			y: container.sidebar.bounds.height - (SidebarHeaderView.topPadding + SidebarHeaderView.toolbarRowHeight),
 			width: expectedHostWidth,
 			height: 28
 		)
 		precondition(host.frame == expectedFloatingHostFrame,
-		             "floating sidebar traffic lights must match exact coordinates (x=14, maxY=sidebarHeight-6.5, \(expectedHostWidth)x28)")
+		             "floating sidebar traffic lights must match exact coordinates (x=14, maxY=sidebarHeight-\(SidebarHeaderView.topPadding), \(expectedHostWidth)x28)")
 		for (index, button) in buttons.enumerated() {
 			precondition(button.superview === host && !button.isHidden && button.frame.minX == CGFloat(index) * expectedButtonSpacing,
 			             "floating sidebar must preserve button ownership, visibility, and \(expectedButtonSpacing)pt spacing")
@@ -1487,7 +1487,7 @@ struct LayoutTests {
 			precondition(SidebarSpaceSwitcherView.height == 40 &&
 			             SidebarSpaceSwitcherView.bottomPadding == ArcLayoutContainerView.stageInset,
 			             "bottom bar must own symmetric 8pt internal bottom padding identically across docked and floating modes")
-			precondition(host.frame == NSRect(x: 14, y: container.sidebar.bounds.height - 34.5, width: expectedHostWidth, height: 28),
+			precondition(host.frame == NSRect(x: 14, y: container.sidebar.bounds.height - (SidebarHeaderView.topPadding + SidebarHeaderView.toolbarRowHeight), width: expectedHostWidth, height: 28),
 			             "resizing and toggling must preserve exact traffic light host coordinates")
 			for (index, button) in buttons.enumerated() {
 				precondition(button.superview === host && button.frame.minX == CGFloat(index) * expectedButtonSpacing,
@@ -1500,7 +1500,7 @@ struct LayoutTests {
 			let anchorInContainer = container.sidebar.urlBarAnchorFrameInSuperview
 			let hostInContainer = container.sidebar.convert(host.frame, to: container)
 			precondition(anchorInContainer.maxY == hostInContainer.minY - SidebarHeaderView.toolbarToURLBarSpacing,
-			             "inline URL bar anchor must sit exactly 6.5pt below the 28pt traffic light/toolbar row")
+			             "inline URL bar anchor must sit exactly \(SidebarHeaderView.toolbarToURLBarSpacing)pt below the 28pt traffic light/toolbar row")
 			precondition(anchorInContainer.height == SidebarHeaderView.urlBarHeight &&
 			             anchorInContainer.minX == expectedMinX + SidebarHeaderView.urlBarHorizontalPadding,
 			             "inline URL bar anchor must preserve 36pt height and 8pt sidebar horizontal inset")

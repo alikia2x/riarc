@@ -117,7 +117,7 @@ struct SidebarFolderRowView: View {
 	}
 
 	var body: some View {
-		HStack(spacing: 9) {
+		HStack(spacing: 10) {
 			if let customIcon = node.iconName, !customIcon.isEmpty, customIcon != "folder" {
 				SidebarSpaceIconView(
 					iconName: customIcon,

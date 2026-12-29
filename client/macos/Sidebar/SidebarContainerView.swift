@@ -787,7 +787,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let spaceHeaderFrame: CGRect? = snapshot.activeSpace != nil
 			? CGRect(x: outerPad, y: spaceHeaderOriginY, width: max(1, clampedWidth - outerPad * 2), height: spaceHeaderHeight)
 			: nil
-		let tabListOriginY = spaceHeaderOriginY + spaceHeaderHeight + 2
+		let tabListOriginY = spaceHeaderOriginY + spaceHeaderHeight
 		let tabListViewportBottomY = max(tabListOriginY, sidebarHeight - 36)
 		return PostDropSectionMetrics(
 			favoritesOriginY: favoritesOriginY,
@@ -1690,7 +1690,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			}
 			SidebarSpaceHeaderView(model: previewModel)
 			SidebarTabListView(model: previewModel)
-				.padding(.top, 2)
 		}
 		.frame(width: band.width, height: band.height, alignment: .top)
 		.clipped()

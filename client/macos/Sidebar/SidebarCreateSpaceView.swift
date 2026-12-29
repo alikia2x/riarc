@@ -95,15 +95,15 @@ struct SidebarCreateSpaceView: View {
 	}
 
 	var body: some View {
-		VStack(spacing: 14) {
+		VStack(spacing: 16) {
 			FannedSpaceCardsIllustration(theme: draftTheme)
-				.frame(width: 82, height: 54)
-				.padding(.top, 22)
+				.frame(width: 92, height: 60)
+				.padding(.top, 30)
 				.accessibilityHidden(true)
 
-			VStack(spacing: 5) {
+			VStack(spacing: 6) {
 				Text("Create a Space")
-					.font(.system(size: 16.5, weight: .bold))
+					.font(.system(size: 17, weight: .bold))
 					.foregroundColor(Color(nsColor: colors.text))
 
 				Text("Separate your tabs for life,\nwork, projects, and more.")
@@ -113,23 +113,23 @@ struct SidebarCreateSpaceView: View {
 					.lineSpacing(2)
 			}
 
-			VStack(spacing: 8) {
-				HStack(spacing: 8) {
+			VStack(spacing: 9) {
+				HStack(spacing: 10) {
 					Button {
 						showingIconPicker = true
 					} label: {
 						Group {
 							if selectedIcon.isEmpty {
 								Image(systemName: "plus")
-									.font(.system(size: 10.5, weight: .medium))
+									.font(.system(size: 11, weight: .medium))
 									.foregroundColor(Color(nsColor: iconButtonHovered ? colors.text : colors.secondaryText))
-									.frame(width: 20, height: 20)
+									.frame(width: 22, height: 22)
 									.background(
-										RoundedRectangle(cornerRadius: 5, style: .continuous)
+										RoundedRectangle(cornerRadius: 6, style: .continuous)
 											.fill(iconButtonHovered ? Color(nsColor: colors.hover) : Color.clear)
 									)
 									.overlay(
-										RoundedRectangle(cornerRadius: 5, style: .continuous)
+										RoundedRectangle(cornerRadius: 6, style: .continuous)
 											.strokeBorder(
 												Color(nsColor: colors.secondaryText).opacity(iconButtonHovered ? 0.85 : 0.62),
 												style: StrokeStyle(lineWidth: 0.9, dash: [2.2, 2.0])
@@ -138,18 +138,18 @@ struct SidebarCreateSpaceView: View {
 							} else {
 								SidebarSpaceIconView(
 									iconName: selectedIcon,
-									size: 13.5,
+									size: 14,
 									weight: .semibold,
 									color: Color(nsColor: colors.text)
 								)
-								.frame(width: 20, height: 20)
+								.frame(width: 22, height: 22)
 								.background(
-									RoundedRectangle(cornerRadius: 5, style: .continuous)
+									RoundedRectangle(cornerRadius: 6, style: .continuous)
 										.fill(Color(nsColor: iconButtonHovered ? colors.selected : colors.hover))
 								)
 							}
 						}
-						.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+						.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
@@ -186,26 +186,26 @@ struct SidebarCreateSpaceView: View {
 					.frame(maxWidth: .infinity)
 					.frame(height: 20)
 				}
-				.padding(.horizontal, 10)
-				.frame(height: 36)
+				.padding(.horizontal, 11)
+				.frame(height: 38)
 				.background(
-					RoundedRectangle(cornerRadius: 10, style: .continuous)
+					RoundedRectangle(cornerRadius: 11, style: .continuous)
 						.fill(inputSurfaceFill)
 				)
 				.overlay(
-					RoundedRectangle(cornerRadius: 10, style: .continuous)
+					RoundedRectangle(cornerRadius: 11, style: .continuous)
 						.strokeBorder(inputSurfaceBorder, lineWidth: 0.75)
 				)
 
-				HStack(spacing: 8) {
+				HStack(spacing: 10) {
 					ArcProfileSmileyGlyph(
-						size: 14,
+						size: 15,
 						color: Color(nsColor: colors.secondaryText)
 					)
-					.frame(width: 20)
+					.frame(width: 22)
 
 					Text("Profile")
-						.font(.system(size: 13, weight: .semibold))
+						.font(.system(size: 13.5, weight: .semibold))
 						.foregroundColor(Color(nsColor: colors.text))
 
 					CreateSpaceProfilePill(
@@ -232,23 +232,23 @@ struct SidebarCreateSpaceView: View {
 					)
 					.frame(width: 20, height: 20)
 				}
-				.padding(.horizontal, 10)
-				.frame(height: 36)
+				.padding(.horizontal, 11)
+				.frame(height: 38)
 				.background(
-					RoundedRectangle(cornerRadius: 10, style: .continuous)
+					RoundedRectangle(cornerRadius: 11, style: .continuous)
 						.fill(Color(nsColor: colors.location))
 				)
 
 				Button {
 					showingThemePicker = true
 				} label: {
-					HStack(spacing: 8) {
+					HStack(spacing: 10) {
 						Image(systemName: "paintbrush.pointed.fill")
-							.font(.system(size: 12.5))
+							.font(.system(size: 13))
 							.foregroundColor(Color(nsColor: colors.secondaryText))
-							.frame(width: 20)
+							.frame(width: 22)
 						Text("Choose a Theme")
-							.font(.system(size: 13, weight: .semibold))
+							.font(.system(size: 13.5, weight: .semibold))
 							.foregroundColor(Color(nsColor: colors.text))
 						Spacer(minLength: 4)
 						if draftTheme.style != .default {
@@ -261,13 +261,13 @@ struct SidebarCreateSpaceView: View {
 								)
 						}
 					}
-					.padding(.horizontal, 10)
-					.frame(height: 36)
+					.padding(.horizontal, 11)
+					.frame(height: 38)
 					.background(
-						RoundedRectangle(cornerRadius: 10, style: .continuous)
+						RoundedRectangle(cornerRadius: 11, style: .continuous)
 							.fill(Color(nsColor: themeRowHovered ? colors.locationHover : colors.location))
 					)
-					.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+					.contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
@@ -282,32 +282,32 @@ struct SidebarCreateSpaceView: View {
 					)
 				}
 			}
-			.padding(.top, 4)
+			.padding(.top, 10)
 
 			Spacer(minLength: 16)
 
-			VStack(spacing: 10) {
+			VStack(spacing: 12) {
 				Button {
 					submitIfValid()
 				} label: {
 					Text("Create Space")
-						.font(.system(size: 13, weight: .semibold))
+						.font(.system(size: 13.5, weight: .semibold))
 						.foregroundColor(createButtonForeground.opacity(canSubmit ? 1.0 : 0.58))
 						.frame(maxWidth: .infinity)
-						.frame(height: 36)
+						.frame(height: 38)
 						.background(
-							RoundedRectangle(cornerRadius: 10, style: .continuous)
+							RoundedRectangle(cornerRadius: 11, style: .continuous)
 								.fill(createButtonFill)
 								.opacity(canSubmit ? (createButtonHovered ? 0.90 : 1.0) : 0.62)
 						)
 						.overlay(
-							RoundedRectangle(cornerRadius: 10, style: .continuous)
+							RoundedRectangle(cornerRadius: 11, style: .continuous)
 								.strokeBorder(
 									colors.isDark ? Color(nsColor: colors.border).opacity(0.45) : Color.clear,
 									lineWidth: colors.isDark ? 0.5 : 0
 								)
 						)
-						.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+						.contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 				}
 				.buttonStyle(.plain)
 				.disabled(!canSubmit)
@@ -320,14 +320,14 @@ struct SidebarCreateSpaceView: View {
 					model.cancelCreateSpace()
 				}
 				.buttonStyle(.plain)
-				.font(.system(size: 12.5, weight: .medium))
+				.font(.system(size: 13, weight: .medium))
 				.foregroundColor(Color(nsColor: colors.text).opacity(cancelHovered ? 0.95 : 0.72))
 				.onHover { cancelHovered = $0 }
 				.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: cancelHovered)
 			}
-			.padding(.bottom, 10)
+			.padding(.bottom, 14)
 		}
-		.padding(.horizontal, 14)
+		.padding(.horizontal, 16)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.onAppear {
 			selectedProfileID = model.snapshot.activeProfile?.id ?? model.snapshot.profiles.first?.id

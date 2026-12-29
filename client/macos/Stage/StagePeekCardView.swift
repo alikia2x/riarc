@@ -41,9 +41,9 @@ struct StagePeekActionRailView: View {
 	var onRequestClose: () -> Void
 	@State private var copiedRecently = false
 
-	static let buttonSize: CGFloat = 34
-	static let buttonSpacing: CGFloat = 10
-	static let expandedMaxWidth: CGFloat = 152
+	static let buttonSize: CGFloat = 36
+	static let buttonSpacing: CGFloat = 12
+	static let expandedMaxWidth: CGFloat = 156
 
 	var body: some View {
 		VStack(alignment: .trailing, spacing: Self.buttonSpacing) {
@@ -181,10 +181,10 @@ private struct PeekRailPillButton: View {
 
 final class StagePeekContainerView: NSView {
 	static let topBarHeight: CGFloat = 0
-	static let cardCornerRadius: CGFloat = 8
-	static let verticalMargin: CGFloat = 12
+	static let cardCornerRadius: CGFloat = 12
+	static let verticalMargin: CGFloat = 20
 	static let widthFraction: CGFloat = 0.80
-	static let railCardGap: CGFloat = 12
+	static let railCardGap: CGFloat = 14
 	static let shadowRadius: CGFloat = 22
 	static let swipeDismissThreshold: CGFloat = 110
 

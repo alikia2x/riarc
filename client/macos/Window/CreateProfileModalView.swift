@@ -56,16 +56,16 @@ struct CreateProfileModalView: View {
 	}
 
 	var body: some View {
-		ArcModalCard(width: 420, onBackdropCancel: onCancel) {
+		ArcModalCard(width: 440, onBackdropCancel: onCancel) {
 			ProfileSmileyPlusBadge(isDark: isDark)
 
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Create a new Profile")
-					.font(.system(size: 15.5, weight: .semibold))
+					.font(.system(size: 17, weight: .bold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
 				Text("Give each Space its own history, passwords, extensions, and cookies.")
-					.font(.system(size: 12.5, weight: .regular))
+					.font(.system(size: 13.5, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.lineSpacing(3)
 					.fixedSize(horizontal: false, vertical: true)
@@ -73,8 +73,8 @@ struct CreateProfileModalView: View {
 
 			VStack(alignment: .leading, spacing: 10) {
 				Text("Profile name")
-					.font(.system(size: 12.5, weight: .regular))
-					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark).opacity(0.86))
+					.font(.system(size: 13, weight: .semibold))
+					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark).opacity(0.90))
 
 				HStack(spacing: 0) {
 					ArcModalTextField(
@@ -83,23 +83,23 @@ struct CreateProfileModalView: View {
 						isDark: isDark,
 						textColor: isDark ? NSColor(white: 0.96, alpha: 1.0) : NSColor(white: 0.10, alpha: 1.0),
 						placeholderColor: isDark ? NSColor(white: 1.0, alpha: 0.36) : NSColor(white: 0.0, alpha: 0.36),
-						fontSize: 13.5,
+						fontSize: 14,
 						selectAllOnFocus: false,
 						accessibilityIdentifier: "createProfileNameField",
 						accessibilityLabel: "Profile Name",
 						onSubmit: { submitIfValid() },
 						onCancel: { onCancel() }
 					)
-					.frame(height: 22)
+					.frame(height: 24)
 				}
-				.padding(.horizontal, 12)
-				.frame(height: 40)
+				.padding(.horizontal, 14)
+				.frame(height: 44)
 				.background(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
+					RoundedRectangle(cornerRadius: 9, style: .continuous)
 						.fill(ArcModalPalette.inputBoxFill(isDark: isDark))
 				)
 				.overlay(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
+					RoundedRectangle(cornerRadius: 9, style: .continuous)
 						.strokeBorder(
 							isDuplicate
 								? Color.red.opacity(0.75)
@@ -114,17 +114,17 @@ struct CreateProfileModalView: View {
 						.foregroundColor(Color.red.opacity(0.92))
 				}
 
-				HStack(spacing: 5) {
+				HStack(spacing: 6) {
 					Image(systemName: "info.circle")
-						.font(.system(size: 11))
+						.font(.system(size: 11.5))
 						.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
 					Text("Profiles stay on this Mac and aren't synced.")
-						.font(.system(size: 11, weight: .regular))
+						.font(.system(size: 12, weight: .regular))
 						.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
 				}
 			}
 
-			HStack(spacing: 8) {
+			HStack(spacing: 10) {
 				Spacer(minLength: 0)
 
 				ArcModalButton(

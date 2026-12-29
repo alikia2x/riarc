@@ -886,6 +886,7 @@ struct StagePaneHeaderView: View {
 
 				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
 					.frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
+					.layoutPriority(0)
 
 				HStack(spacing: 0) {
 					if !model.isBlankURL {
@@ -926,7 +927,7 @@ struct StagePaneHeaderView: View {
 								.lineLimit(1)
 								.truncationMode(.tail)
 						}
-						.padding(.horizontal, 5)
+						.padding(.horizontal, 6)
 						.frame(height: StagePaneView.toolbarButtonSize)
 						.background(
 							RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -945,9 +946,11 @@ struct StagePaneHeaderView: View {
 					.accessibilityLabel(Text("Pane Address: \(model.displayLabel)"))
 				}
 				.frame(minWidth: 0)
+				.layoutPriority(1)
 
 				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
 					.frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
+					.layoutPriority(0)
 
 				HStack(spacing: StagePaneView.toolbarButtonSpacing) {
 					if let extensionsState = model.sidebarModel?.extensionsState,

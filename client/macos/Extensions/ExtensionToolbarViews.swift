@@ -375,7 +375,7 @@ private struct URLBarPinnedExtensionButton: View {
 
 struct SiteControlsExtensionsSectionView: View {
 	static let columnsCount = 4
-	static let tileHeight: CGFloat = 36
+	static let tileHeight: CGFloat = 40
 	static let tileCornerRadius: CGFloat = 10
 	static let tileSpacing: CGFloat = 8
 
@@ -397,10 +397,10 @@ struct SiteControlsExtensionsSectionView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 8) {
+		VStack(alignment: .leading, spacing: 10) {
 			HStack {
 				Text("Extensions")
-					.font(.system(size: 13, weight: .semibold))
+					.font(.system(size: 13.5, weight: .semibold))
 					.foregroundColor(.primary)
 
 				Spacer(minLength: 4)
@@ -539,7 +539,7 @@ private struct SiteControlExtensionTile: View {
 						.font(.system(size: 8.5, weight: .bold))
 						.foregroundColor(pinBadgeForeground)
 						.rotationEffect(.degrees(45))
-						.frame(width: 17, height: 17)
+						.frame(width: 18, height: 18)
 						.background(Circle().fill(pinBadgeFill))
 						.overlay(
 							Circle()

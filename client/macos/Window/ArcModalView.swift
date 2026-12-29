@@ -29,10 +29,10 @@ enum ArcModalButtonRole: Equatable {
 }
 
 enum ArcModalPalette {
-	static let cardHorizontalPadding: CGFloat = 24
-	static let cardVerticalPadding: CGFloat = 24
+	static let cardHorizontalPadding: CGFloat = 28
+	static let cardVerticalPadding: CGFloat = 28
 	static let cardCornerRadius: CGFloat = 16
-	static let defaultCardWidth: CGFloat = 420
+	static let defaultCardWidth: CGFloat = 440
 	static let presentDuration: TimeInterval = 0.18
 	static let dismissDuration: TimeInterval = 0.15
 	static let enterCardScale: CGFloat = 0.96
@@ -266,7 +266,7 @@ struct ArcModalButton: View {
 		} label: {
 			HStack(spacing: 8) {
 				Text(title)
-					.font(.system(size: 13, weight: onAccentSurface ? .semibold : .medium))
+					.font(.system(size: 13.5, weight: onAccentSurface ? .semibold : .medium))
 					.foregroundColor(foregroundColor)
 					.lineLimit(1)
 					.fixedSize(horizontal: true, vertical: false)
@@ -276,20 +276,20 @@ struct ArcModalButton: View {
 						.opacity(isEnabled ? 1.0 : 0.54)
 				}
 			}
-			.padding(.leading, 13)
-			.padding(.trailing, keycap == nil ? 13 : 9)
-			.frame(height: 36)
+			.padding(.leading, 15)
+			.padding(.trailing, keycap == nil ? 15 : 10)
+			.frame(height: 40)
 			.background(
-				RoundedRectangle(cornerRadius: 8, style: .continuous)
+				RoundedRectangle(cornerRadius: 9, style: .continuous)
 					.fill(fillColor)
 					.opacity(isEnabled ? 1.0 : 0.48)
 					.shadow(color: buttonShadowColor, radius: 1, x: 0, y: 0.75)
 			)
 			.overlay(
-				RoundedRectangle(cornerRadius: 8, style: .continuous)
+				RoundedRectangle(cornerRadius: 9, style: .continuous)
 					.strokeBorder(borderColor, lineWidth: 0.9)
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+			.contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 		}
 		.buttonStyle(ArcPressableButtonStyle())
 		.disabled(!isEnabled)
@@ -422,7 +422,7 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 						onBackdropCancel()
 					}
 
-				VStack(alignment: .leading, spacing: 18) {
+				VStack(alignment: .leading, spacing: 20) {
 					content()
 				}
 				.padding(.horizontal, ArcModalPalette.cardHorizontalPadding)
@@ -1176,17 +1176,17 @@ struct EditPinnedURLModalView: View {
 	}
 
 	var body: some View {
-		ArcModalCard(width: 420, onBackdropCancel: onCancel) {
+		ArcModalCard(width: 440, onBackdropCancel: onCancel) {
 			pinnedIconBadge
 				.padding(.bottom, 2)
 
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Edit Pinned URL")
-					.font(.system(size: 15.5, weight: .semibold))
+					.font(.system(size: 17, weight: .bold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
 				Text("This is what opens first when you click this tab or its favicon.")
-					.font(.system(size: 12.5, weight: .regular))
+					.font(.system(size: 13.5, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.lineSpacing(3)
 					.fixedSize(horizontal: false, vertical: true)
@@ -1199,23 +1199,23 @@ struct EditPinnedURLModalView: View {
 					isDark: isDark,
 					textColor: isDark ? NSColor(white: 0.96, alpha: 1.0) : NSColor(white: 0.10, alpha: 1.0),
 					placeholderColor: isDark ? NSColor(white: 1.0, alpha: 0.36) : NSColor(white: 0.0, alpha: 0.36),
-					fontSize: 13.5,
+					fontSize: 14,
 					selectAllOnFocus: true,
 					accessibilityIdentifier: "editPinnedURLField",
 					accessibilityLabel: "Pinned URL",
 					onSubmit: { submitIfValid() },
 					onCancel: onCancel
 				)
-				.frame(height: 22)
+				.frame(height: 24)
 			}
-			.padding(.horizontal, 12)
-			.frame(height: 40)
+			.padding(.horizontal, 14)
+			.frame(height: 44)
 			.background(
-				RoundedRectangle(cornerRadius: 8, style: .continuous)
+				RoundedRectangle(cornerRadius: 9, style: .continuous)
 					.fill(ArcModalPalette.inputBoxFill(isDark: isDark))
 			)
 			.overlay(
-				RoundedRectangle(cornerRadius: 8, style: .continuous)
+				RoundedRectangle(cornerRadius: 9, style: .continuous)
 					.strokeBorder(
 						showsInvalidURLHint
 							? Color.red.opacity(0.75)
@@ -1230,7 +1230,7 @@ struct EditPinnedURLModalView: View {
 					.foregroundColor(Color.red.opacity(0.92))
 			}
 
-			HStack(spacing: 8) {
+			HStack(spacing: 10) {
 				Spacer(minLength: 0)
 
 				ArcModalButton(
@@ -1259,25 +1259,25 @@ struct EditPinnedURLModalView: View {
 		if let customIcon = iconName?.trimmingCharacters(in: .whitespacesAndNewlines), !customIcon.isEmpty {
 			SidebarSpaceIconView(
 				iconName: customIcon,
-				size: 28,
+				size: 32,
 				weight: .semibold,
 				color: ArcModalPalette.primaryText(isDark: isDark)
 			)
-			.frame(width: 40, height: 40, alignment: .leading)
+			.frame(width: 44, height: 44, alignment: .leading)
 		} else if let favicon {
 			Image(nsImage: favicon)
 				.renderingMode(.original)
 				.resizable()
 				.interpolation(.high)
 				.scaledToFit()
-				.frame(width: 38, height: 38)
+				.frame(width: 44, height: 44)
 		} else {
 			ZStack {
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
+				RoundedRectangle(cornerRadius: 11, style: .continuous)
 					.fill(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06))
-					.frame(width: 38, height: 38)
+					.frame(width: 44, height: 44)
 				Image(systemName: "globe")
-					.font(.system(size: 20, weight: .medium))
+					.font(.system(size: 22, weight: .medium))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark).opacity(0.86))
 			}
 		}

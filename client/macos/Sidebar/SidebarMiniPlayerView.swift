@@ -783,9 +783,9 @@ extension SidebarViewModel {
 
 struct SidebarMiniPlayerView: View {
 	static let restingHeight: CGFloat = 33
-	static let headerHeight: CGFloat = 33
+	static let headerHeight: CGFloat = 36
 	static let topSpacing: CGFloat = 6
-	static let bottomSpacing: CGFloat = 4
+	static let bottomSpacing: CGFloat = 5
 	static let restingSlotHeight: CGFloat = restingHeight + topSpacing + bottomSpacing
 	static let cornerRadius: CGFloat = 10
 	static let horizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
@@ -939,7 +939,7 @@ struct SidebarMiniPlayerView: View {
 
 				Spacer(minLength: 4)
 
-				HStack(spacing: 14) {
+				HStack(spacing: 16) {
 					MiniPlayerControlButton(
 						symbol: "backward.end.fill",
 						label: "Previous Track",
@@ -1003,7 +1003,7 @@ struct SidebarMiniPlayerView: View {
 					model.miniPlayerToggleMute(item.itemID)
 				}
 			}
-			.padding(.horizontal, 6)
+			.padding(.horizontal, 8)
 			.frame(height: Self.restingHeight)
 		}
 		.frame(maxWidth: .infinity)
