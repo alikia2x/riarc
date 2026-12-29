@@ -364,7 +364,7 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 
 	// MARK: - Engine Events for Little Arc Tabs
 
-	func handleLittleArcEvent(_ event: ri_event) -> Bool {
+	func handleLittleArcEvent(_ event: EngineEvent) -> Bool {
 		guard event.tab != 0, let controller = littleArcStore.windowsByHandle[event.tab] else {
 			return false
 		}
@@ -384,15 +384,14 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 				isLoading: true
 			)
 			controller.updateLoadProgress(0.08)
-			if let startedURL = event.url.map({ String(cString: $0) }),
-			   !startedURL.isEmpty {
+			if let startedURL = event.url, !startedURL.isEmpty {
 				controller.updateProvisionalURL(startedURL)
 			}
 			if !sdkBridge.hasNavigationLifecycleAPI {
 				scriptTracker.cancelRequests(forTabHandle: event.tab)
 			}
 		case RI_NAVIGATION_COMMITTED:
-			let isSameDocument = SDKBridge.navigationData(from: event)?.isSameDocument ?? false
+			let isSameDocument = event.navigation?.isSameDocument ?? false
 			if !isSameDocument {
 				let pending = controller.takeAllPendingPermissions()
 				for prompt in pending {
@@ -401,12 +400,11 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 				cancelQueuedPromptsForNavigation(tabHandle: event.tab)
 				scriptTracker.cancelRequests(forTabHandle: event.tab)
 			}
-			if let committedURL = event.url.map({ String(cString: $0) }),
-			   !committedURL.isEmpty {
+			if let committedURL = event.url, !committedURL.isEmpty {
 				controller.updateCommittedURL(committedURL)
 			}
 		case RI_NAVIGATION_ABORTED:
-			let abortedURL = event.url.map { String(cString: $0) } ?? ""
+			let abortedURL = event.url ?? ""
 			if abortedURL.isEmpty || controller.provisionalURL == abortedURL {
 				controller.updateProvisionalURL(nil)
 				controller.updateNavigationState(
@@ -423,7 +421,7 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 			)
 			if !sdkBridge.hasNavigationLifecycleAPI,
 			   event.code != -3,
-			   let finishedURL = event.url.map({ String(cString: $0) }),
+			   let finishedURL = event.url,
 			   !finishedURL.isEmpty {
 				controller.updateCommittedURL(finishedURL)
 			}
@@ -434,31 +432,28 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 				}
 			}
 		case RI_TITLE_CHANGED:
-			if let rawTitle = event.text {
-				controller.updateTitle(String(cString: rawTitle))
+			if let title = event.text {
+				controller.updateTitle(title)
 			}
 		case RI_FAVICON_CHANGED:
-			guard SDKBridge.eventHasFaviconFields(event) else { return true }
-			let pageURL = SDKBridge.faviconPageURL(from: event) ?? controller.currentURL
-			let iconURL = event.url.map { String(cString: $0) }
+			guard event.hasFaviconFields else { return true }
+			let pageURL = event.trimmedFaviconPageURL ?? controller.currentURL
+			let iconURL = event.url
 			let favStore = state.profileRuntime.faviconStore(forProfileID: controller.profileID)
-			if let bytes = event.favicon_png, event.favicon_png_size > 0 {
-				let data = Data(bytes: bytes, count: event.favicon_png_size)
+			if let data = event.faviconPNG, !data.isEmpty {
 				let image = favStore?.ingest(data, pageURL: pageURL, iconURL: iconURL) ?? NSImage(data: data)
 				controller.updateFavicon(image)
 			} else {
 				controller.updateFavicon(nil)
 			}
 		case RI_THEME_COLOR_CHANGED:
-			controller.updatePageThemeColor(SDKBridge.themeColor(from: event)?.nsColor)
+			controller.updatePageThemeColor(event.themeColor?.nsColor)
 		case RI_ZOOM_CHANGED:
 			controller.updateZoomFactor(event.progress)
 		case RI_PERMISSION_REQUESTED:
-			let origin = event.url.map { String(cString: $0) }
-				?? event.text.map { String(cString: $0) }
-				?? controller.currentURL
+			let origin = event.url ?? event.text ?? controller.currentURL
 			let prompt = PendingPermissionPrompt(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				tabHandle: event.tab,
 				permissionType: event.code,
 				origin: origin
@@ -493,11 +488,11 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 		return true
 	}
 
-	func handleLittleArcPermissionCancelled(_ event: ri_event) -> Bool {
+	func handleLittleArcPermissionCancelled(_ event: EngineEvent) -> Bool {
 		guard event.tab != 0, let controller = littleArcStore.windowsByHandle[event.tab] else {
 			return false
 		}
-		_ = controller.removePermission(requestID: event.request_id)
+		_ = controller.removePermission(requestID: event.requestID)
 		return true
 	}
 

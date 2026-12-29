@@ -70,21 +70,7 @@ final class ContextSpeechController {
 	}
 }
 
-struct ResolvedContextMenuData {
-	let x: Int32
-	let y: Int32
-	let flags: UInt64
-	let linkURL: String
-	let srcURL: String
-	let selectionText: String
-	let searchProviderName: String
-	let dynamicItems: UnsafePointer<ri_context_menu_item>?
-	let dynamicItemCount: Int
-	let pageURL: String
-	let frameURL: String
-	let misspelledWord: String
-	let dictionarySuggestions: [String]
-}
+typealias ResolvedContextMenuData = EngineEventContextMenuData
 
 extension BrowserSessionCoordinator {
 	// MARK: - Context Menus
@@ -95,43 +81,36 @@ extension BrowserSessionCoordinator {
 		return String(collapsed.prefix(maxLength - 1)) + "…"
 	}
 
-	private func populateDynamicItems(_ items: UnsafePointer<ri_context_menu_item>,
-	                                  count: Int,
+	private func populateDynamicItems(_ items: [SDKDynamicMenuItem],
 	                                  into menu: NSMenu,
 	                                  receiver: ContextMenuReceiver) {
-		for index in 0..<count {
-			let entry = items[index]
+		for entry in items {
 			switch entry.type {
-			case RI_CONTEXT_ITEM_SEPARATOR:
+			case .separator:
 				menu.addItem(NSMenuItem.separator())
-			case RI_CONTEXT_ITEM_SUBMENU:
-				let title = entry.label.map { String(cString: $0) } ?? ""
-				let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-				item.isEnabled = entry.enabled != 0
-				let submenu = NSMenu(title: title)
+			case .submenu:
+				let item = NSMenuItem(title: entry.label, action: nil, keyEquivalent: "")
+				item.isEnabled = entry.enabled
+				let submenu = NSMenu(title: entry.label)
 				submenu.autoenablesItems = false
-				if let children = entry.children, entry.child_count > 0 {
-					populateDynamicItems(children, count: entry.child_count, into: submenu, receiver: receiver)
+				if !entry.children.isEmpty {
+					populateDynamicItems(entry.children, into: submenu, receiver: receiver)
 				}
 				item.submenu = submenu
 				menu.addItem(item)
 			default:
-				let title = entry.label.map { String(cString: $0) } ?? ""
-				let item = NSMenuItem(title: title,
+				let item = NSMenuItem(title: entry.label,
 				                      action: #selector(ContextMenuReceiver.handleDynamicAction(_:)),
 				                      keyEquivalent: "")
 				item.target = receiver
-				item.tag = Int(entry.command_id)
-				item.isEnabled = entry.enabled != 0
-				if entry.type == RI_CONTEXT_ITEM_CHECK || entry.type == RI_CONTEXT_ITEM_RADIO {
-					item.state = entry.checked != 0 ? .on : .off
+				item.tag = Int(entry.commandID)
+				item.isEnabled = entry.enabled
+				if entry.type == .check || entry.type == .radio {
+					item.state = entry.checked ? .on : .off
 				}
-				if let png = entry.icon_png, entry.icon_png_size > 0 {
-					let data = Data(bytes: png, count: entry.icon_png_size)
-					if let image = NSImage(data: data) {
-						image.size = NSSize(width: 16, height: 16)
-						item.image = image
-					}
+				if !entry.iconPNGData.isEmpty, let image = NSImage(data: entry.iconPNGData) {
+					image.size = NSSize(width: 16, height: 16)
+					item.image = image
 				}
 				menu.addItem(item)
 			}
@@ -172,75 +151,7 @@ extension BrowserSessionCoordinator {
 		from pointer: UnsafePointer<ri_context_menu_data>,
 		hasExtendedFields: Bool
 	) -> ResolvedContextMenuData {
-		let raw = UnsafeRawPointer(pointer)
-		func load<T>(_ keyPath: KeyPath<ri_context_menu_data, T>) -> T {
-			let offset = MemoryLayout<ri_context_menu_data>.offset(of: keyPath)!
-			return raw.load(fromByteOffset: offset, as: T.self)
-		}
-
-		let x = load(\.x)
-		let y = load(\.y)
-		let flags = load(\.flags)
-		let linkURL = load(\.link_url).map { String(cString: $0) } ?? ""
-		let srcURL = load(\.src_url).map { String(cString: $0) } ?? ""
-		let selectionText = load(\.selection_text).map { String(cString: $0) } ?? ""
-		let providerName = load(\.search_provider_name).map { String(cString: $0) } ?? ""
-		let dynamicItems = load(\.dynamic_items)
-		let dynamicItemCount = load(\.dynamic_item_count)
-
-		var pageURL = ""
-		var frameURL = ""
-		var misspelledWord = ""
-		var dictionarySuggestions: [String] = []
-
-		if hasExtendedFields {
-			let structSize = Int(load(\.struct_size))
-			let structSizeEnd = MemoryLayout<ri_context_menu_data>.offset(of: \.struct_size)! + MemoryLayout<UInt32>.size
-			if structSize >= structSizeEnd {
-				func hasField<T>(_ keyPath: KeyPath<ri_context_menu_data, T>) -> Bool {
-					let offset = MemoryLayout<ri_context_menu_data>.offset(of: keyPath)!
-					return structSize >= offset + MemoryLayout<T>.size
-				}
-				if hasField(\.page_url) {
-					pageURL = load(\.page_url).map { String(cString: $0) } ?? ""
-				}
-				if hasField(\.frame_url) {
-					frameURL = load(\.frame_url).map { String(cString: $0) } ?? ""
-				}
-				if hasField(\.misspelled_word) {
-					misspelledWord = load(\.misspelled_word).map { String(cString: $0) } ?? ""
-				}
-				if hasField(\.dictionary_suggestions),
-				   hasField(\.dictionary_suggestion_count),
-				   let suggestionsPtr = load(\.dictionary_suggestions) {
-					let count = load(\.dictionary_suggestion_count)
-					if count > 0 {
-						dictionarySuggestions.reserveCapacity(count)
-						for index in 0..<count {
-							if let rawWord = suggestionsPtr[index] {
-								dictionarySuggestions.append(String(cString: rawWord))
-							}
-						}
-					}
-				}
-			}
-		}
-
-		return ResolvedContextMenuData(
-			x: x,
-			y: y,
-			flags: flags,
-			linkURL: linkURL,
-			srcURL: srcURL,
-			selectionText: selectionText,
-			searchProviderName: providerName,
-			dynamicItems: dynamicItems,
-			dynamicItemCount: dynamicItemCount,
-			pageURL: pageURL,
-			frameURL: frameURL,
-			misspelledWord: misspelledWord,
-			dictionarySuggestions: dictionarySuggestions
-		)
+		EngineEventContextMenuData.copy(from: pointer, hasExtendedFields: hasExtendedFields)
 	}
 
 	func buildContextMenu(
@@ -499,9 +410,9 @@ extension BrowserSessionCoordinator {
 			}
 		}
 
-		if let dynamicItems = data.dynamicItems, data.dynamicItemCount > 0 {
+		if !data.dynamicItems.isEmpty {
 			menu.addItem(NSMenuItem.separator())
-			populateDynamicItems(dynamicItems, count: data.dynamicItemCount, into: menu, receiver: receiver)
+			populateDynamicItems(data.dynamicItems, into: menu, receiver: receiver)
 		}
 
 		if canInspect {
@@ -614,22 +525,43 @@ extension BrowserSessionCoordinator {
 		return (viewportView, viewportView.convert(localPoint, to: nil))
 	}
 
-	func handleContextMenu(event: ri_event) {
-		guard let contextDataPtr = event.context_menu else {
-			dismissContextMenuRequest(event.tab, requestID: event.request_id)
+	func handleContextMenu(event: EngineEvent) {
+		guard let contextData = event.contextMenu else {
+			dismissContextMenuRequest(event.tab, requestID: event.requestID)
 			return
 		}
 		guard isEligibleContextMenuTab(event.tab), window.isVisible, !isAnyOmnibarOpen else {
-			dismissContextMenuRequest(event.tab, requestID: event.request_id)
+			dismissContextMenuRequest(event.tab, requestID: event.requestID)
 			return
 		}
 
 		let tabHandle = event.tab
-		let reqID = event.request_id
-		let contextData = Self.readContextMenuData(
-			from: contextDataPtr,
-			hasExtendedFields: sdkBridge.hasSavePageAPI
-		)
+		let reqID = event.requestID
+		// Dispatch modal tracking strictly after `EngineEventQueue.isDraining` returns to `false`
+		// so lifecycle events (`RI_NAVIGATION_STARTED`, `RI_RENDERER_TERMINATED`, `cancelContextMenu`)
+		// continue draining while the menu runloop is active.
+		appCore.enqueuePostDrainModal { [weak self] in
+			self?.presentContextMenuAfterDrain(
+				tabHandle: tabHandle,
+				requestID: reqID,
+				contextData: contextData
+			)
+		}
+	}
+
+	private func presentContextMenuAfterDrain(
+		tabHandle: ri_handle,
+		requestID reqID: UInt64,
+		contextData: EngineEventContextMenuData
+	) {
+		guard !isStopped,
+		      isEligibleContextMenuTab(tabHandle),
+		      window.isVisible,
+		      !isAnyOmnibarOpen else {
+			dismissContextMenuRequest(tabHandle, requestID: reqID)
+			return
+		}
+
 		let linkURL = contextData.linkURL
 		let mediaURL = contextData.srcURL
 		let pageURL = contextData.pageURL

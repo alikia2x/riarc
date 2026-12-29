@@ -82,6 +82,40 @@ final class TestSDKHost {
 		let maxCount: UInt32
 	}
 
+	struct NavigationPolicyResponse: Equatable {
+		let requestID: UInt64
+		let decision: ri_navigation_policy_decision
+	}
+
+	struct JsDialogResponse: Equatable {
+		let requestID: UInt64
+		let accept: Bool
+		let promptText: String?
+	}
+
+	struct AuthResponse: Equatable {
+		let requestID: UInt64
+		let accept: Bool
+		let username: String?
+	}
+
+	struct PermissionResponse: Equatable {
+		let requestID: UInt64
+		let decision: ri_permission_decision
+	}
+
+	struct ExtensionPromptResponse: Equatable {
+		let requestID: UInt64
+		let decision: ri_extension_prompt_decision
+	}
+
+	struct PendingImportCallback {
+		let profile: ri_handle
+		let requestID: UInt64
+		let callback: ri_import_callback
+		let context: UnsafeMutableRawPointer?
+	}
+
 	static let defaultCapabilities: UInt64 =
 		UInt64(RI_CAP_NATIVE_VIEW)
 		| UInt64(RI_CAP_PERSISTENT_PROFILES)
@@ -156,6 +190,13 @@ final class TestSDKHost {
 	private(set) var historyCallbacks: [ri_handle: (ri_history_callback, UnsafeMutableRawPointer?)] = [:]
 	private(set) var historyQueries: [HistoryQueryCall] = []
 
+	private(set) var navigationPolicyResponses: [NavigationPolicyResponse] = []
+	private(set) var jsDialogResponses: [JsDialogResponse] = []
+	private(set) var authResponses: [AuthResponse] = []
+	private(set) var permissionResponses: [PermissionResponse] = []
+	private(set) var extensionPromptResponses: [ExtensionPromptResponse] = []
+	private(set) var pendingImportCallbacks: [PendingImportCallback] = []
+
 	init(capabilities: UInt64 = TestSDKHost.defaultCapabilities, initialHandle: ri_handle = 100) {
 		self.capabilities = capabilities
 		self.nextHandle = initialHandle
@@ -193,6 +234,12 @@ final class TestSDKHost {
 		omnibarQueries.removeAll()
 		faviconQueries.removeAll()
 		historyQueries.removeAll()
+		navigationPolicyResponses.removeAll()
+		jsDialogResponses.removeAll()
+		authResponses.removeAll()
+		permissionResponses.removeAll()
+		extensionPromptResponses.removeAll()
+		pendingImportCallbacks.removeAll()
 	}
 
 	/// Runs `body` with this host installed as the active C-trampoline target,
@@ -407,6 +454,7 @@ final class TestSDKHost {
 			if !host.allowBusyProfileClose {
 				let hasActiveResources =
 					host.tabProfiles.values.contains(handle)
+					|| host.windowProfiles.values.contains(handle)
 					|| host.omnibarProfiles.values.contains(handle)
 					|| host.faviconProfiles.values.contains(handle)
 					|| host.historyProfiles.values.contains(handle)
@@ -732,6 +780,48 @@ final class TestSDKHost {
 				return parts.count >= 2 ? parts.suffix(2).joined(separator: ".") : host
 			}
 			outSame.pointee = registrable(hostA) == registrable(hostB) ? 1 : 0
+			return RI_OK
+		}
+
+		// Request response & import callbacks
+		api.tab_respond_navigation_policy = { requestID, decision in
+			let host = TestSDKHost.requireActiveHost()
+			host.navigationPolicyResponses.append(NavigationPolicyResponse(requestID: requestID, decision: decision))
+			return RI_OK
+		}
+		api.tab_respond_js_dialog = { requestID, accept, promptPtr in
+			let host = TestSDKHost.requireActiveHost()
+			let prompt = promptPtr.map { String(cString: $0) }
+			host.jsDialogResponses.append(JsDialogResponse(requestID: requestID, accept: accept != 0, promptText: prompt))
+			return RI_OK
+		}
+		api.tab_respond_auth = { requestID, accept, userPtr, _ in
+			let host = TestSDKHost.requireActiveHost()
+			let username = userPtr.map { String(cString: $0) }
+			host.authResponses.append(AuthResponse(requestID: requestID, accept: accept != 0, username: username))
+			return RI_OK
+		}
+		api.tab_respond_permission = { requestID, decision in
+			let host = TestSDKHost.requireActiveHost()
+			host.permissionResponses.append(PermissionResponse(requestID: requestID, decision: decision))
+			return RI_OK
+		}
+		api.extension_respond_prompt = { requestID, decision in
+			let host = TestSDKHost.requireActiveHost()
+			host.extensionPromptResponses.append(ExtensionPromptResponse(requestID: requestID, decision: decision))
+			return RI_OK
+		}
+		api.tab_save_page = { tab, _, _, _ in
+			let host = TestSDKHost.requireActiveHost()
+			return host.liveTabs.contains(tab) ? RI_OK : RI_INVALID_HANDLE
+		}
+		api.profile_import_history = { profile, requestID, _, _, cb, ctx in
+			let host = TestSDKHost.requireActiveHost()
+			if let cb {
+				host.pendingImportCallbacks.append(
+					PendingImportCallback(profile: profile, requestID: requestID, callback: cb, context: ctx)
+				)
+			}
 			return RI_OK
 		}
 

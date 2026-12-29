@@ -155,34 +155,29 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 		return controller
 	}
 
-	func handleStandalonePopupEvent(_ event: ri_event) -> Bool {
+	func handleStandalonePopupEvent(_ event: EngineEvent) -> Bool {
 		guard event.tab != 0, let controller = standalonePopupWindows[event.tab] else {
 			return false
 		}
 		switch event.type {
 		case RI_TITLE_CHANGED:
-			if let rawTitle = event.text {
-				controller.updateTitle(String(cString: rawTitle))
+			if let title = event.text {
+				controller.updateTitle(title)
 			}
 		case RI_NAVIGATION_COMMITTED, RI_NAVIGATION_FINISHED:
 			if event.type == RI_NAVIGATION_COMMITTED {
-				let isSameDocument = SDKBridge.navigationData(from: event)?.isSameDocument ?? false
+				let isSameDocument = event.navigation?.isSameDocument ?? false
 				if !isSameDocument {
 					dismissPendingPermissions(forStandalonePopup: controller)
 				}
 			}
-			if let rawURL = event.url {
-				let url = String(cString: rawURL)
-				if !url.isEmpty {
-					controller.updateURL(url)
-				}
+			if let url = event.url, !url.isEmpty {
+				controller.updateURL(url)
 			}
 		case RI_PERMISSION_REQUESTED:
-			let origin = event.url.map { String(cString: $0) }
-				?? event.text.map { String(cString: $0) }
-				?? controller.currentURL
+			let origin = event.url ?? event.text ?? controller.currentURL
 			let prompt = PendingPermissionPrompt(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				tabHandle: event.tab,
 				permissionType: event.code,
 				origin: origin
@@ -265,7 +260,7 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 	) {
 		let profileID = state.activeSpace?.profileID ?? state.activeProfile?.id
 		let profileHandle = profileID.flatMap { state.profileRuntime.handle(forProfileID: $0) }
-		let windowHandle = profileID.flatMap { state.profileRuntime.windowHandle(forProfileID: $0) }
+		let windowHandle = profileID.flatMap { windowHostHandle(for: $0) }
 		let activeTab = state.activeAttachedHandle
 			?? state.activeItem.flatMap { state.tabRuntime.handle(forItemID: $0.id) }
 		let tabURL = state.activeItem?.effectiveURL

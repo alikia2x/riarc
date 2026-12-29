@@ -551,6 +551,7 @@ final class SDKBridge {
 	private let pendingImportsLock = NSLock()
 	private var pendingImports: [UInt: PendingImport] = [:]
 	private var isInvalidated = false
+	var importCompletionScheduler: ((@escaping () -> Void) -> Void)?
 
 	init(api: UnsafePointer<ri_api_v2>) {
 		self.api = api
@@ -575,8 +576,7 @@ final class SDKBridge {
 		_ api: UnsafePointer<ri_api_v2>,
 		_ keyPath: KeyPath<ri_api_v2, T>
 	) -> Bool {
-		guard let offset = MemoryLayout<ri_api_v2>.offset(of: keyPath) else { return false }
-		return Int(api.pointee.struct_size) >= offset + MemoryLayout<T>.size
+		EngineGateway.apiStructHasField(api, keyPath)
 	}
 
 	func hasAPIField<T>(_ keyPath: KeyPath<ri_api_v2, T>) -> Bool {
@@ -682,18 +682,17 @@ final class SDKBridge {
 			&& api.pointee.window_sync_tabs != nil
 	}
 
-	// Extended 64-bit capability constants matching `sdk/include/riarc.h`
-	// (Swift does not import C macros written with `UINT64_C(1) << N`).
-	static let capabilityNavigationLifecycle: UInt64 = 1 << 31
-	static let capabilityEditableState: UInt64 = 1 << 32
-	static let capabilityHTTPAuth: UInt64 = 1 << 38
-	static let capabilityJsDialogs: UInt64 = 1 << 39
-	static let capabilityColorChooser: UInt64 = 1 << 40
-	static let capabilityPictureInPicture: UInt64 = 1 << 41
-	static let capabilitySavePage: UInt64 = 1 << 42
-	static let capabilityDownloadPrefs: UInt64 = 1 << 43
-	static let capabilityPasswordPrompts: UInt64 = 1 << 44
-	static let capabilityAutofillPrompts: UInt64 = 1 << 45
+	// Extended 64-bit capability constants forwarded from `EngineCapabilities`.
+	static let capabilityNavigationLifecycle: UInt64 = EngineCapabilities.navigationLifecycle
+	static let capabilityEditableState: UInt64 = EngineCapabilities.editableState
+	static let capabilityHTTPAuth: UInt64 = EngineCapabilities.httpAuth
+	static let capabilityJsDialogs: UInt64 = EngineCapabilities.jsDialogs
+	static let capabilityColorChooser: UInt64 = EngineCapabilities.colorChooser
+	static let capabilityPictureInPicture: UInt64 = EngineCapabilities.pictureInPicture
+	static let capabilitySavePage: UInt64 = EngineCapabilities.savePage
+	static let capabilityDownloadPrefs: UInt64 = EngineCapabilities.downloadPrefs
+	static let capabilityPasswordPrompts: UInt64 = EngineCapabilities.passwordPrompts
+	static let capabilityAutofillPrompts: UInt64 = EngineCapabilities.autofillPrompts
 
 	var hasNavigationLifecycleAPI: Bool {
 		guard let reportedCapabilities else { return false }
@@ -794,6 +793,19 @@ final class SDKBridge {
 		pendingImportsLock.lock()
 		defer { pendingImportsLock.unlock() }
 		return pendingImports.removeValue(forKey: tokenID)
+	}
+
+	func deliverImportCompletion(
+		_ result: SDKImportBatchResult,
+		completion: @escaping (SDKImportBatchResult) -> Void
+	) {
+		if let scheduler = importCompletionScheduler {
+			scheduler {
+				completion(result)
+			}
+		} else {
+			completion(result)
+		}
 	}
 
 	func takePendingImports(requestID: UInt64, kind: PendingImportKind = .browserImport) -> [PendingImport] {
@@ -1073,14 +1085,14 @@ final class SDKBridge {
 
 	func registerWindow(
 		profile: ri_handle,
-		nativeWindow: NSWindow
+		nativeWindow: NSWindow?
 	) -> (handle: ri_handle, status: ri_status) {
 		guard !isInvalidated else { return (0, RI_NOT_READY) }
 		guard hasWindowHostAPI, let fn = api.pointee.window_register else {
 			return (0, RI_UNSUPPORTED)
 		}
 		var outHandle: ri_handle = 0
-		let windowPtr = Unmanaged.passUnretained(nativeWindow).toOpaque()
+		let windowPtr = nativeWindow.map { Unmanaged.passUnretained($0).toOpaque() }
 		let status = fn(profile, windowPtr, &outHandle)
 		return (status == RI_OK ? outHandle : 0, status)
 	}

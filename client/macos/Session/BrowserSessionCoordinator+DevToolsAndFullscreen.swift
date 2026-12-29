@@ -55,16 +55,16 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 	}
 
-	func handleDevToolsStateChanged(_ event: ri_event) {
+	func handleDevToolsStateChanged(_ event: EngineEvent) {
 		guard event.tab != 0 else { return }
 		let resolved: SDKDevToolsState
-		if let eventState = SDKBridge.devToolsState(from: event) {
+		if let eventState = event.devtools {
 			resolved = eventState
 		} else if sdkBridge.hasDevToolsHostingAPI, let queried = sdkBridge.devToolsState(forTab: event.tab) {
 			resolved = queried
 		} else {
 			resolved = SDKDevToolsState(
-				isOpen: event.boolean_flag != 0,
+				isOpen: event.booleanFlag != 0,
 				isDocked: false,
 				dockSide: .undocked
 			)
@@ -84,10 +84,10 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		refresh()
 	}
 
-	func handleDevToolsActivateRequested(_ event: ri_event) {
+	func handleDevToolsActivateRequested(_ event: EngineEvent) {
 		guard event.tab != 0 else { return }
 		let resolved: SDKDevToolsState?
-		if let eventState = SDKBridge.devToolsState(from: event) {
+		if let eventState = event.devtools {
 			resolved = eventState
 		} else if let cached = state.tabRuntime.devToolsState(forHandle: event.tab) {
 			resolved = cached
@@ -464,9 +464,9 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		return true
 	}
 
-	func handleFullscreenChanged(_ event: ri_event) {
+	func handleFullscreenChanged(_ event: EngineEvent) {
 		guard event.tab != 0 else { return }
-		let entering = (event.boolean_flag != 0)
+		let entering = (event.booleanFlag != 0)
 		if entering {
 			enterHTML5FullScreen(forTab: event.tab)
 		} else {

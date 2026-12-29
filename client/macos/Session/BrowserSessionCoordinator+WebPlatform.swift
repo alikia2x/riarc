@@ -89,24 +89,24 @@ extension BrowserSessionCoordinator {
 
 	// MARK: - HTTP Auth
 
-	func handleAuthRequested(_ event: ri_event) {
-		guard let challenge = SDKBridge.authChallenge(from: event) else {
-			_ = sdkBridge.respondAuth(requestID: event.request_id, accept: false)
+	func handleAuthRequested(_ event: EngineEvent) {
+		guard let challenge = event.authChallenge else {
+			_ = sdkBridge.respondAuth(requestID: event.requestID, accept: false)
 			return
 		}
 		let request = PendingAuthRequest(
-			requestID: event.request_id,
+			requestID: event.requestID,
 			tabHandle: event.tab,
 			challenge: challenge
 		)
-		pendingAuthRequests[event.request_id] = request
-		enqueueWebPlatformModal(.auth(event.request_id))
+		pendingAuthRequests[event.requestID] = request
+		enqueueWebPlatformModal(.auth(event.requestID))
 	}
 
-	func handleAuthCancelled(_ event: ri_event) {
-		let entry = QueuedWebPlatformModal.auth(event.request_id)
+	func handleAuthCancelled(_ event: EngineEvent) {
+		let entry = QueuedWebPlatformModal.auth(event.requestID)
 		removeQueuedModal(entry)
-		guard pendingAuthRequests.removeValue(forKey: event.request_id) != nil else { return }
+		guard pendingAuthRequests.removeValue(forKey: event.requestID) != nil else { return }
 		if activeWebPlatformModal == entry {
 			activeWebPlatformModal = nil
 			dismissOverlayIfActive(for: entry)
@@ -187,12 +187,12 @@ extension BrowserSessionCoordinator {
 
 	// MARK: - JavaScript Dialogs & beforeunload
 
-	func handleJsDialogRequested(_ event: ri_event) {
-		guard var dialog = SDKBridge.jsDialog(from: event) else {
-			_ = sdkBridge.respondJsDialog(requestID: event.request_id, accept: false)
+	func handleJsDialogRequested(_ event: EngineEvent) {
+		guard var dialog = event.jsDialog else {
+			_ = sdkBridge.respondJsDialog(requestID: event.requestID, accept: false)
 			return
 		}
-		let origin = event.url.map { String(cString: $0) } ?? ""
+		let origin = event.url ?? ""
 		if dialog.origin.isEmpty && !origin.isEmpty {
 			dialog = SDKJsDialog(
 				type: dialog.type,
@@ -203,18 +203,18 @@ extension BrowserSessionCoordinator {
 			)
 		}
 		let request = PendingJsDialogRequest(
-			requestID: event.request_id,
+			requestID: event.requestID,
 			tabHandle: event.tab,
 			dialog: dialog
 		)
-		pendingJsDialogs[event.request_id] = request
-		enqueueWebPlatformModal(.jsDialog(event.request_id))
+		pendingJsDialogs[event.requestID] = request
+		enqueueWebPlatformModal(.jsDialog(event.requestID))
 	}
 
-	func handleJsDialogCancelled(_ event: ri_event) {
-		let entry = QueuedWebPlatformModal.jsDialog(event.request_id)
+	func handleJsDialogCancelled(_ event: EngineEvent) {
+		let entry = QueuedWebPlatformModal.jsDialog(event.requestID)
 		removeQueuedModal(entry)
-		guard let removed = pendingJsDialogs.removeValue(forKey: event.request_id) else { return }
+		guard let removed = pendingJsDialogs.removeValue(forKey: event.requestID) else { return }
 		if activeWebPlatformModal == entry {
 			activeWebPlatformModal = nil
 			dismissOverlayIfActive(for: entry)
@@ -352,8 +352,8 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func handleBeforeUnloadCompleted(_ event: ri_event) {
-		let proceed = event.boolean_flag != 0
+	func handleBeforeUnloadCompleted(_ event: EngineEvent) {
+		let proceed = event.booleanFlag != 0
 		let handle = event.tab
 		if let closeItemID = pendingBeforeUnloadCloseItemIDs.removeValue(forKey: handle) {
 			if proceed {
@@ -383,10 +383,10 @@ extension BrowserSessionCoordinator {
 
 	// MARK: - Password & Autofill Prompts
 
-	func handlePasswordPromptRequested(_ event: ri_event) {
-		guard let prompt = SDKBridge.passwordPrompt(from: event) else {
+	func handlePasswordPromptRequested(_ event: EngineEvent) {
+		guard let prompt = event.passwordPrompt else {
 			_ = sdkBridge.respondPasswordPrompt(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				decision: RI_PASSWORD_PROMPT_DISMISS,
 				editedUsername: nil
 			)
@@ -394,7 +394,7 @@ extension BrowserSessionCoordinator {
 		}
 		guard let itemID = state.tabRuntime.itemID(forHandle: event.tab) else {
 			_ = sdkBridge.respondPasswordPrompt(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				decision: RI_PASSWORD_PROMPT_DISMISS,
 				editedUsername: nil
 			)
@@ -410,21 +410,21 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
-	func handlePasswordPromptCancelled(_ event: ri_event) {
-		removeCredentialPrompt(id: "password:\(event.request_id)", tabHandle: event.tab)
+	func handlePasswordPromptCancelled(_ event: EngineEvent) {
+		removeCredentialPrompt(id: "password:\(event.requestID)", tabHandle: event.tab)
 	}
 
-	func handleAutofillPromptRequested(_ event: ri_event) {
-		guard let prompt = SDKBridge.autofillPrompt(from: event) else {
+	func handleAutofillPromptRequested(_ event: EngineEvent) {
+		guard let prompt = event.autofillPrompt else {
 			_ = sdkBridge.respondAutofillPrompt(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				decision: RI_AUTOFILL_PROMPT_DISMISS
 			)
 			return
 		}
 		guard let itemID = state.tabRuntime.itemID(forHandle: event.tab) else {
 			_ = sdkBridge.respondAutofillPrompt(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				decision: RI_AUTOFILL_PROMPT_DISMISS
 			)
 			return
@@ -439,8 +439,8 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
-	func handleAutofillPromptCancelled(_ event: ri_event) {
-		removeCredentialPrompt(id: "autofill:\(event.request_id)", tabHandle: event.tab)
+	func handleAutofillPromptCancelled(_ event: EngineEvent) {
+		removeCredentialPrompt(id: "autofill:\(event.requestID)", tabHandle: event.tab)
 	}
 
 	private func removeCredentialPrompt(id: String, tabHandle: ri_handle) {
@@ -530,9 +530,9 @@ extension BrowserSessionCoordinator {
 
 	// MARK: - Picture-in-Picture
 
-	func handlePictureInPictureStateChanged(_ event: ri_event) {
+	func handlePictureInPictureStateChanged(_ event: EngineEvent) {
 		guard let itemID = state.tabRuntime.itemID(forHandle: event.tab) else { return }
-		let isPiP = event.boolean_flag != 0
+		let isPiP = event.booleanFlag != 0
 		var flags = tabExemptions[itemID] ?? TabExemptionFlags()
 		flags.isPictureInPicture = isPiP
 		setTabExemption(flags, for: itemID)

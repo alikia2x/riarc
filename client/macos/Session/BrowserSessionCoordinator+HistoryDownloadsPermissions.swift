@@ -969,11 +969,11 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
-	func handleSiteDataCleared(_ event: ri_event) {
+	func handleSiteDataCleared(_ event: EngineEvent) {
 		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
-		let rawOrigin = event.url.map { String(cString: $0) } ?? ""
+		let rawOrigin = event.url ?? ""
 		let normalizedOrigin = URLCleaner.normalizedOrigin(for: rawOrigin) ?? rawOrigin
-		let scope = event.boolean_flag
+		let scope = event.booleanFlag
 		let succeeded = (event.code == Int32(RI_OK.rawValue))
 
 		let key = PendingSiteClearKey(origin: normalizedOrigin, scope: scope)
@@ -1013,9 +1013,9 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func handleHistoryCleared(_ event: ri_event) {
+	func handleHistoryCleared(_ event: EngineEvent) {
 		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
-		let clearedAll = (event.boolean_flag != 0)
+		let clearedAll = (event.booleanFlag != 0)
 		let succeeded = (event.code == Int32(RI_OK.rawValue))
 
 		if clearedAll {
@@ -1026,7 +1026,7 @@ extension BrowserSessionCoordinator {
 		}
 
 		guard succeeded else { return }
-		let deletedURL = event.url.map { String(cString: $0) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		let deletedURL = event.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 		historySyncGeneration &+= 1
 		if !deletedURL.isEmpty {
 			historyViewModel.removeURLFromStream(deletedURL, profileID: profileID)

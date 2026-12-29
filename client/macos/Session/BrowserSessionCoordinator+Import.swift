@@ -98,10 +98,14 @@ extension BrowserSessionCoordinator: ImportHostAdapter {
 		if state.tabRuntime.allRuntimes.contains(where: { $0.profileID == profileID }) { return }
 
 		guard let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else { return }
-		if let windowHandle = state.profileRuntime.windowHandle(forProfileID: profileID) {
-			_ = sdkBridge.unregisterWindow(windowHandle)
-			state.profileRuntime.mutateSession(profileID) { $0.windowHandle = nil }
-		}
+		appCore.prepareForProfileClose(
+			profileID: profileID,
+			profileHandle: profileHandle,
+			onEvictWarmPool: { [weak self] _, evictedProfileID in
+				self?.evictWarmPooledHandles(forProfile: evictedProfileID)
+			}
+		)
+		state.profileRuntime.mutateSession(profileID) { $0.windowHandle = nil }
 		state.profileRuntime.faviconStore(forProfileID: profileID)?.close()
 		state.profileRuntime.mutateSession(profileID) { $0.faviconStore = nil }
 		if let omnibar = state.profileRuntime.omnibarHandle(forProfileID: profileID) {

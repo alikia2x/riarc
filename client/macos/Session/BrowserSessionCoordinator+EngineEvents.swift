@@ -94,7 +94,20 @@ extension BrowserSessionCoordinator {
 		syncDownloadPrefsToProfile(profileID: profileID, profileHandle: profileHandle)
 	}
 
-	func handleProfileReady(_ event: ri_event) {
+	func handleProfileReady(_ rawEvent: ri_event) {
+		var copy = rawEvent
+		withUnsafePointer(to: &copy) { ptr in
+			guard let event = EngineEvent(
+				rawEventPtr: ptr,
+				hasExtendedContextMenuFields: sdkBridge.hasSavePageAPI
+			) else {
+				return
+			}
+			handleProfileReady(event)
+		}
+	}
+
+	func handleProfileReady(_ event: EngineEvent) {
 		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
 		let ready = event.code == Int32(RI_OK.rawValue)
 		guard ready else {
@@ -179,20 +192,20 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func handlePopupCreated(_ event: ri_event) {
-		guard event.related_tab != 0 else { return }
+	func handlePopupCreated(_ event: EngineEvent) {
+		guard event.relatedTab != 0 else { return }
 		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) ?? state.activeSpace?.profileID else {
-			closeUncommittedHandle(event.related_tab, operation: "close popup with unknown profile")
+			closeUncommittedHandle(event.relatedTab, operation: "close popup with unknown profile")
 			return
 		}
 		let sourceItem = event.tab != 0 ? state.item(forHandle: event.tab) : nil
-		let rawURL = event.url.map { String(cString: $0) } ?? ""
+		let rawURL = event.url ?? ""
 		let title = (rawURL.isEmpty || rawURL == "about:blank") ? "" : rawURL
 		// WindowOpenDisposition::NEW_POPUP (code == 2): standalone native floating popup window
 		// (e.g. chrome.windows.create({type: 'popup'}), window.open popup, or DevTools inspector).
 		if event.code == 2 {
 			_ = presentStandalonePopupWindow(
-				handle: event.related_tab,
+				handle: event.relatedTab,
 				profileID: profileID,
 				urlString: rawURL,
 				title: title
@@ -206,7 +219,7 @@ extension BrowserSessionCoordinator {
 			sourceVisibleURL: sourceItem?.effectiveURL
 		) {
 			presentPeek(
-				handle: event.related_tab,
+				handle: event.relatedTab,
 				profileID: profileID,
 				sourceItemID: sourceItem?.id,
 				url: rawURL,
@@ -214,9 +227,9 @@ extension BrowserSessionCoordinator {
 			)
 			return
 		}
-		let inBackground = event.boolean_flag != 0 || event.code == 1
+		let inBackground = event.booleanFlag != 0 || event.code == 1
 		_ = insertTodayTab(
-			handle: event.related_tab,
+			handle: event.relatedTab,
 			profileID: profileID,
 			sourceItem: sourceItem,
 			url: rawURL.isEmpty ? nil : rawURL,
@@ -226,7 +239,7 @@ extension BrowserSessionCoordinator {
 		)
 	}
 
-	func handleNavigationPolicyRequest(_ event: ri_event) {
+	func handleNavigationPolicyRequest(_ event: EngineEvent) {
 		let decision: ri_navigation_policy_decision
 		if event.tab != 0,
 		   !state.tabRuntime.intentionalClosingHandles.contains(event.tab),
@@ -236,8 +249,8 @@ extension BrowserSessionCoordinator {
 		          !state.tabRuntime.intentionalClosingHandles.contains(event.tab),
 		          let itemID = state.tabRuntime.itemID(forHandle: event.tab),
 		          let item = state.item(for: itemID) {
-			let targetURL = event.url.map { String(cString: $0) } ?? ""
-			let sourceVisibleURL = event.text.map { String(cString: $0) }
+			let targetURL = event.url ?? ""
+			let sourceVisibleURL = event.text
 			if shouldRouteToPeekOnNavigationPolicy(
 				targetURL: targetURL,
 				sourceItem: item,
@@ -250,7 +263,7 @@ extension BrowserSessionCoordinator {
 		} else {
 			decision = RI_NAV_DECISION_CANCEL
 		}
-		let status = api.pointee.tab_respond_navigation_policy?(event.request_id, decision) ?? RI_UNSUPPORTED
+		let status = api.pointee.tab_respond_navigation_policy?(event.requestID, decision) ?? RI_UNSUPPORTED
 		if status != RI_INVALID_HANDLE && status != RI_CANCELLED {
 			report(status, operation: "respond to navigation policy")
 		}
@@ -293,11 +306,11 @@ extension BrowserSessionCoordinator {
 		updateUndockedDevToolsTitle(forTab: tabHandle, url: urlString)
 	}
 
-	private func handlePermissionCancelled(_ event: ri_event) {
+	private func handlePermissionCancelled(_ event: EngineEvent) {
 		var changed = false
 		if var peek = state.activePeek, event.tab == peek.handle {
 			let before = peek.pendingPermissions.count
-			peek.pendingPermissions.removeAll { $0.requestID == event.request_id }
+			peek.pendingPermissions.removeAll { $0.requestID == event.requestID }
 			if peek.pendingPermissions.count != before {
 				state.activePeek = peek
 				changed = true
@@ -305,12 +318,12 @@ extension BrowserSessionCoordinator {
 		} else if handleLittleArcPermissionCancelled(event) {
 			return
 		} else if let popupController = standalonePopupWindows[event.tab] {
-			_ = popupController.removePermission(requestID: event.request_id)
+			_ = popupController.removePermission(requestID: event.requestID)
 			return
 		} else if let itemID = state.tabRuntime.itemID(forHandle: event.tab) {
 			state.tabRuntime.mutateRuntime(forItemID: itemID) { runtime in
 				let before = runtime.pendingPermissions.count
-				runtime.pendingPermissions.removeAll { $0.requestID == event.request_id }
+				runtime.pendingPermissions.removeAll { $0.requestID == event.requestID }
 				if runtime.pendingPermissions.count != before {
 					changed = true
 				}
@@ -322,7 +335,14 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func receive(_ event: ri_event) {
+	func receive(_ rawEvent: ri_event) {
+		var copy = rawEvent
+		withUnsafePointer(to: &copy) { ptr in
+			appCore.engineGateway.receiveRawEvent(ptr)
+		}
+	}
+
+	func receive(_ event: EngineEvent) {
 		if event.type == RI_PROFILE_READY {
 			handleProfileReady(event)
 			return
@@ -394,7 +414,7 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		if event.type == RI_OPEN_URL_REQUESTED {
-			if let rawURL = event.url.map({ String(cString: $0) })?.trimmingCharacters(in: .whitespacesAndNewlines),
+			if let rawURL = event.url?.trimmingCharacters(in: .whitespacesAndNewlines),
 			   !rawURL.isEmpty {
 				openExternalURL(rawURL)
 			} else if showWindow {
@@ -416,12 +436,11 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		if event.type == RI_SCRIPT_RESULT {
-			let text = event.text.map { String(cString: $0) }
 			scriptTracker.handleScriptResult(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				tabHandle: event.tab,
 				code: event.code,
-				text: text
+				text: event.text
 			)
 			return
 		}
@@ -470,7 +489,7 @@ extension BrowserSessionCoordinator {
 		}
 
 		if event.type == RI_AUDIO_STATE_CHANGED {
-			let audible = (event.boolean_flag != 0)
+			let audible = (event.booleanFlag != 0)
 			var flags = tabExemptions[itemID] ?? TabExemptionFlags()
 			flags.isPlayingAudio = audible
 			setTabExemption(flags, for: itemID)
@@ -499,7 +518,7 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		if event.type == RI_THEME_COLOR_CHANGED {
-			let resolvedColor = SDKBridge.themeColor(from: event)?.nsColor
+			let resolvedColor = event.themeColor?.nsColor
 			state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.pageThemeColor = resolvedColor }
 			layout.stage.setPageThemeColor(resolvedColor, for: itemID)
 			return
@@ -513,22 +532,20 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
-		if event.type == RI_FIND_RESULT, let findData = event.find_result?.pointee {
+		if event.type == RI_FIND_RESULT, let findData = event.findResult {
 			state.tabRuntime.mutateRuntime(forItemID: itemID) { runtime in
 				if runtime.findState.isVisible || !runtime.findState.query.isEmpty {
-					runtime.findState.numberOfMatches = max(0, findData.number_of_matches)
-					runtime.findState.activeMatchOrdinal = max(0, findData.active_match_ordinal)
-					runtime.findState.isSearching = (findData.final_update == 0)
-					runtime.findState.lastRequestID = findData.request_id
+					runtime.findState.numberOfMatches = max(0, findData.numberOfMatches)
+					runtime.findState.activeMatchOrdinal = max(0, findData.activeMatchOrdinal)
+					runtime.findState.isSearching = !findData.finalUpdate
+					runtime.findState.lastRequestID = findData.requestID
 				}
 			}
 		}
 		if event.type == RI_PERMISSION_REQUESTED {
-			let origin = event.url.map { String(cString: $0) }
-				?? event.text.map { String(cString: $0) }
-				?? ""
+			let origin = event.url ?? event.text ?? ""
 			let prompt = PendingPermissionPrompt(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				tabHandle: event.tab,
 				permissionType: event.code,
 				origin: origin
@@ -549,7 +566,8 @@ extension BrowserSessionCoordinator {
 		if event.type == RI_NAVIGATION_STARTED {
 			// Provisional navigation start: update live runtime only. Never persist
 			// provisional URL to SQLite or record history until RI_NAVIGATION_COMMITTED.
-			let startedURL = event.url.map { String(cString: $0) }
+			let startedURL = event.url
+			_ = engineGateway.recordNavigationAdvance(for: event.tab)
 			state.tabRuntime.mutateRuntime(forItemID: itemID) { runtime in
 				runtime.isLoading = true
 				runtime.loadProgress = 0.0
@@ -585,11 +603,12 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		if event.type == RI_NAVIGATION_COMMITTED {
-			let navData = SDKBridge.navigationData(from: event)
-			let committedURL = event.url.map { String(cString: $0) } ?? ""
+			let navData = event.navigation
+			let committedURL = event.url ?? ""
 			let isSameDocument = navData?.isSameDocument ?? false
 			let isErrorPage = navData?.isErrorPage ?? (event.code != 0)
 			let netErrorCode = navData?.netErrorCode ?? event.code
+			_ = engineGateway.recordNavigationAdvance(for: event.tab, documentEpoch: navData?.documentEpoch)
 			state.tabRuntime.mutateRuntime(forItemID: itemID) { runtime in
 				runtime.hasObservedExplicitNavigationLifecycle = true
 				runtime.navigationGeneration &+= 1
@@ -638,7 +657,7 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		if event.type == RI_NAVIGATION_ABORTED {
-			let abortedURL = event.url.map { String(cString: $0) } ?? ""
+			let abortedURL = event.url ?? ""
 			state.tabRuntime.mutateRuntime(forItemID: itemID) { runtime in
 				runtime.hasObservedExplicitNavigationLifecycle = true
 				let matchesProvisional = abortedURL.isEmpty || runtime.provisionalURL == abortedURL
@@ -656,7 +675,7 @@ extension BrowserSessionCoordinator {
 				runtime.isLoading = false
 				runtime.loadProgress = 0.0
 				if event.type == RI_NAVIGATION_FINISHED {
-					let finishedURL = event.url.map { String(cString: $0) } ?? ""
+					let finishedURL = event.url ?? ""
 					if finishedURL.isEmpty || runtime.provisionalURL == finishedURL {
 						runtime.provisionalURL = nil
 					}
@@ -694,6 +713,7 @@ extension BrowserSessionCoordinator {
 			sdkBridge.cancelPendingCaptures(forTab: event.tab)
 			tabSleepManager.cancelProbe(for: itemID)
 			let wasIntentionalClose = state.tabRuntime.consumeIntentionalClose(event.tab)
+				|| engineGateway.consumeIntentionalClose(event.tab)
 			if !wasIntentionalClose &&
 			   event.code != Int32(RI_RENDERER_EXIT_NORMAL.rawValue) {
 				recoveryMonitor.markCrashed(itemID: itemID, reasonCode: event.code)
@@ -706,16 +726,15 @@ extension BrowserSessionCoordinator {
 			recoveryMonitor.markResponsive(itemID: itemID)
 		}
 		if event.type == RI_FAVICON_CHANGED {
-			guard SDKBridge.eventHasFaviconFields(event) else { return }
+			guard event.hasFaviconFields else { return }
 			let runtime = state.tabRuntime.runtime(forItemID: itemID)
-			let pageURL = SDKBridge.faviconPageURL(from: event)
+			let pageURL = event.trimmedFaviconPageURL
 				?? runtime?.committedURL
 				?? currentItem.effectiveURL
 				?? ""
-			let iconURL = event.url.map { String(cString: $0) }
+			let iconURL = event.url
 			let favStore = state.profileRuntime.faviconStore(forProfileID: currentItem.profileID)
-			if let bytes = event.favicon_png, event.favicon_png_size > 0 {
-				let data = Data(bytes: bytes, count: event.favicon_png_size)
+			if let data = event.faviconPNG, !data.isEmpty {
 				let image = favStore?.ingest(data, pageURL: pageURL, iconURL: iconURL) ?? NSImage(data: data)
 				state.tabRuntime.mutateRuntime(forItemID: itemID) {
 					$0.faviconRevision &+= 1
@@ -748,9 +767,8 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
-		if event.type == RI_TITLE_CHANGED, let text = event.text {
-			let newTitle = String(cString: text)
-			let rawEventURL = event.url.map { String(cString: $0) }
+		if event.type == RI_TITLE_CHANGED, let newTitle = event.text {
+			let rawEventURL = event.url
 			let hasEventURLField = (rawEventURL != nil)
 			let eventURL = rawEventURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 			let isNonBlankEventURL = !eventURL.isEmpty && eventURL != "about:blank"
@@ -812,7 +830,7 @@ extension BrowserSessionCoordinator {
 			let useLegacyFinishCommit = !sdkBridge.hasNavigationLifecycleAPI
 				&& !(runtime?.hasObservedExplicitNavigationLifecycle ?? false)
 			if useLegacyFinishCommit, event.code != -3, let url = event.url {
-				commitNavigationURL(String(cString: url), tabHandle: event.tab, item: currentItem)
+				commitNavigationURL(url, tabHandle: event.tab, item: currentItem)
 			}
 			let refreshedItem = state.item(for: itemID) ?? currentItem
 			if event.code == 0 {
@@ -821,7 +839,7 @@ extension BrowserSessionCoordinator {
 					scheduleActiveTabThumbnailCapture()
 				}
 				if useLegacyFinishCommit {
-					let visitedURL = event.url.map { String(cString: $0) } ?? refreshedItem.currentURL ?? ""
+					let visitedURL = event.url ?? refreshedItem.currentURL ?? ""
 					if Self.shouldRecordHistoryURL(visitedURL) {
 						historySyncGeneration &+= 1
 						historyViewModel.notifyHistoryMutated(profileID: refreshedItem.profileID)
@@ -835,7 +853,7 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		if event.type == RI_NAVIGATION_FINISHED, let scroll = state.tabRuntime.pendingScrollRestoreByItemID[itemID] {
-			let finishedURL = event.url.map { String(cString: $0) }
+			let finishedURL = event.url
 			let expectedURL = state.tabRuntime.provisionalURL(forHandle: event.tab)
 				?? state.item(for: itemID)?.effectiveURL
 				?? ""
@@ -869,12 +887,12 @@ extension BrowserSessionCoordinator {
 		return "window.scrollTo(\(x), \(y));"
 	}
 
-	func handleDownloadUpdated(_ event: ri_event) {
-		guard let dl = event.download?.pointee else { return }
-		let targetPath = dl.target_path.map { String(cString: $0) } ?? ""
-		let mimeType = dl.mime_type.map { String(cString: $0) } ?? ""
-		let rawFileName = dl.file_name.map { String(cString: $0) } ?? ""
-		let rawSourceURL = event.url.map { String(cString: $0) } ?? ""
+	func handleDownloadUpdated(_ event: EngineEvent) {
+		guard let dl = event.download else { return }
+		let targetPath = dl.targetPath
+		let mimeType = dl.mimeType
+		let rawFileName = dl.fileName
+		let rawSourceURL = event.url ?? ""
 		let mappedState: DownloadState
 		switch dl.state {
 		case RI_DOWNLOAD_IN_PROGRESS:
@@ -886,20 +904,20 @@ extension BrowserSessionCoordinator {
 		default:
 			mappedState = .failed
 		}
-		if state.streams.removedSDKDownloadIDs.contains(dl.download_id) {
+		if state.streams.removedSDKDownloadIDs.contains(dl.downloadID) {
 			if mappedState != .inProgress {
-				state.streams.finishRemovedSDKDownload(dl.download_id)
+				state.streams.finishRemovedSDKDownload(dl.downloadID)
 			}
 			return
 		}
-		let isPaused = (event.boolean_flag != 0)
+		let isPaused = (event.booleanFlag != 0)
 		let tabItem = event.tab != 0 ? state.item(forHandle: event.tab) : nil
 		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) ?? tabItem?.profileID else {
 			return
 		}
 
 		let timestamp = now()
-		let existingID = state.streams.downloadRecordIDsBySDKID[dl.download_id]
+		let existingID = state.streams.downloadRecordIDsBySDKID[dl.downloadID]
 		let existingRecord = existingID.flatMap { id in
 			state.streams.pendingThrottledDownloads[id]?.record
 				?? state.streams.downloads.first(where: { $0.id == id })
@@ -920,21 +938,21 @@ extension BrowserSessionCoordinator {
 
 		let record = DownloadRecord(
 			id: existingID ?? UUID(),
-			sdkDownloadID: dl.download_id,
+			sdkDownloadID: dl.downloadID,
 			profileID: profileID,
 			fileName: resolvedFileName,
 			targetPath: targetPath,
 			mimeType: mimeType,
 			sourceURL: resolvedSourceURL,
-			receivedBytes: max(0, dl.received_bytes),
-			totalBytes: dl.total_bytes,
+			receivedBytes: max(0, dl.receivedBytes),
+			totalBytes: dl.totalBytes,
 			state: mappedState,
 			isPaused: isPaused,
 			startedAt: existingRecord?.startedAt ?? timestamp,
 			updatedAt: timestamp
 		)
 
-		state.streams.downloadRecordIDsBySDKID[dl.download_id] = record.id
+		state.streams.downloadRecordIDsBySDKID[dl.downloadID] = record.id
 		state.streams.downloadProfileIDsByRecordID[record.id] = profileID
 
 		let associatedTabID: UUID?
@@ -960,7 +978,7 @@ extension BrowserSessionCoordinator {
 				|| existingRecord.sourceURL != resolvedSourceURL {
 				return true
 			}
-			if existingRecord.totalBytes <= 0 && dl.total_bytes > 0 {
+			if existingRecord.totalBytes <= 0 && dl.totalBytes > 0 {
 				return true
 			}
 			return false

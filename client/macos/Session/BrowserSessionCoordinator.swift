@@ -1,9 +1,13 @@
 import AppKit
 
 final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate, NSMenuItemValidation {
+	let appCore: AppCore
+	let primaryWindowID = WindowID()
 	let api: UnsafePointer<ri_api_v2>
 	let sdkBridge: SDKBridge
 	let store: WorkspaceStore
+	var engineGateway: EngineGateway { appCore.engineGateway }
+	var windowTabPartitioner: WindowTabPartitioner { appCore.windowTabPartitioner }
 	let state = WorkspaceSessionState()
 	let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
 	let hasCustomFaviconStoreFactory: Bool
@@ -282,7 +286,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileRuntime.handle(forProfileID: profileID) }
 	func omnibarHandle(for profileID: UUID) -> ri_handle? { state.profileRuntime.omnibarHandle(forProfileID: profileID) }
 	func historyHandle(for profileID: UUID) -> ri_handle? { state.profileRuntime.historyHandle(forProfileID: profileID) }
-	func windowHostHandle(for profileID: UUID) -> ri_handle? { state.profileRuntime.windowHandle(forProfileID: profileID) }
+	func windowHostHandle(for profileID: UUID) -> ri_handle? {
+		appCore.windowTabPartitioner.windowHandle(for: primaryWindowID, profileID: profileID)
+	}
 	func faviconStore(for profileID: UUID) -> FaviconStore? { state.profileRuntime.faviconStore(forProfileID: profileID) }
 	func faviconImage(for itemID: UUID) -> NSImage? {
 		guard let item = state.item(for: itemID) else { return nil }
@@ -317,8 +323,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		},
 		clipboard: ClipboardClient = DefaultClipboard.make()
 	) {
-		self.api = api
-		let bridge = SDKBridge(api: api)
+		let core = AppCore(api: api, store: store, preferences: preferences, now: now)
+		self.appCore = core
+		self.api = core.api
+		let bridge = core.sdkBridge
 		self.sdkBridge = bridge
 		self.store = store
 		self.showWindow = showWindow
@@ -377,7 +385,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			NSLog("RiArc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
 		}
 
-		_ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
+		_ = appCore.installEventHandler { [weak self] event in
+			self?.receive(event)
+		}
 		installDockMenuProvider()
 
 		do {
@@ -597,7 +607,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		isStopped = true
 
-		_ = api.pointee.set_event_callback?(nil, nil)
+		appCore.stopEventDeliveryAndCleanupQueue()
 		for (_, waiters) in backgroundImportProfileWaiters {
 			for waiter in waiters {
 				waiter(nil)
@@ -742,6 +752,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.isCapturingPage = false
 		state.activeSecurityInfo = nil
 
+		appCore.windowTabPartitioner.unregisterAll()
 		for session in state.profileRuntime.removeAll() {
 			lastSyncedSearchEngineByProfileID.removeValue(forKey: session.profileID)
 			inFlightSearchEngineSyncByProfileID.removeValue(forKey: session.profileID)
@@ -752,13 +763,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			if let omnibar = session.omnibarHandle {
 				_ = api.pointee.omnibar_close?(omnibar)
 			}
-			if let windowHandle = session.windowHandle {
-				_ = sdkBridge.unregisterWindow(windowHandle)
-			}
 			if session.handle != 0 {
 				_ = api.pointee.profile_close?(session.handle)
 			}
 		}
+		appCore.shutdown()
 
 		store.close()
 		window.orderOut(nil)
@@ -1318,11 +1327,6 @@ extension BrowserSessionCoordinator: TabRecoveryMonitorDelegate {
 		}
 		refresh()
 	}
-}
-
-private let receiveEvent: ri_event_callback = { context, event in
-	guard let context, let event else { return }
-	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receive(event.pointee)
 }
 
 private let receiveDockMenu: ri_dock_menu_callback = { context in

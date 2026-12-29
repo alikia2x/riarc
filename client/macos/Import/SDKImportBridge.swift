@@ -105,17 +105,17 @@ private let receiveSDKImportResult: ri_import_callback = { context, resultPtr in
 	      let pending = bridge.takePendingImport(tokenID: tokenID) else {
 		return
 	}
+	let parsedResult: SDKImportBatchResult
 	if let resultPtr, let parsed = SDKImportBatchResult(cResult: resultPtr.pointee) {
-		pending.completion(parsed)
+		parsedResult = parsed
 	} else {
-		pending.completion(
-			SDKImportBatchResult(
-				profile: token.profile,
-				requestID: token.requestID,
-				status: RI_FAILED
-			)
+		parsedResult = SDKImportBatchResult(
+			profile: token.profile,
+			requestID: token.requestID,
+			status: RI_FAILED
 		)
 	}
+	bridge.deliverImportCompletion(parsedResult, completion: pending.completion)
 }
 
 // MARK: - C String Arena

@@ -189,7 +189,7 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
-	func handlePeekEvent(_ event: ri_event) {
+	func handlePeekEvent(_ event: EngineEvent) {
 		guard var peek = state.activePeek, event.tab == peek.handle else { return }
 
 		switch event.type {
@@ -215,7 +215,7 @@ extension BrowserSessionCoordinator {
 			if !sdkBridge.hasNavigationLifecycleAPI {
 				peek.pendingPermissions.removeAll()
 			}
-			if let startedURL = event.url.map({ String(cString: $0) }),
+			if let startedURL = event.url,
 			   !startedURL.isEmpty,
 			   !(startedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
 				state.tabRuntime.peekProvisionalURL = startedURL
@@ -229,14 +229,14 @@ extension BrowserSessionCoordinator {
 			}
 			state.activePeek = peek
 		case RI_NAVIGATION_COMMITTED:
-			let navData = SDKBridge.navigationData(from: event)
+			let navData = event.navigation
 			let isSameDocument = navData?.isSameDocument ?? false
 			if !isSameDocument {
 				peek.pendingPermissions.removeAll()
 				cancelQueuedPromptsForNavigation(tabHandle: event.tab)
 				scriptTracker.cancelRequests(forTabHandle: event.tab)
 			}
-			if let committedURL = event.url.map({ String(cString: $0) }),
+			if let committedURL = event.url,
 			   !committedURL.isEmpty,
 			   !(committedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
 				peek.url = committedURL
@@ -247,7 +247,7 @@ extension BrowserSessionCoordinator {
 			}
 			state.activePeek = peek
 		case RI_NAVIGATION_ABORTED:
-			let abortedURL = event.url.map { String(cString: $0) } ?? ""
+			let abortedURL = event.url ?? ""
 			if abortedURL.isEmpty || state.tabRuntime.peekProvisionalURL == abortedURL {
 				state.tabRuntime.peekProvisionalURL = nil
 				peek.isLoading = false
@@ -259,7 +259,7 @@ extension BrowserSessionCoordinator {
 			peek.loadProgress = 0.0
 			if !sdkBridge.hasNavigationLifecycleAPI,
 			   event.code != -3,
-			   let finishedURL = event.url.map({ String(cString: $0) }),
+			   let finishedURL = event.url,
 			   !finishedURL.isEmpty,
 			   !(finishedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
 				peek.url = finishedURL
@@ -276,34 +276,30 @@ extension BrowserSessionCoordinator {
 			}
 			state.activePeek = peek
 		case RI_TITLE_CHANGED:
-			if let textPtr = event.text {
-				let title = String(cString: textPtr)
+			if let title = event.text {
 				if !title.isEmpty && !(title == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
 					peek.title = title
 					state.activePeek = peek
 				}
 			}
 		case RI_FAVICON_CHANGED:
-			guard SDKBridge.eventHasFaviconFields(event) else { return }
-			let pageURL = SDKBridge.faviconPageURL(from: event) ?? peek.url
-			let iconURL = event.url.map { String(cString: $0) }
+			guard event.hasFaviconFields else { return }
+			let pageURL = event.trimmedFaviconPageURL ?? peek.url
+			let iconURL = event.url
 			let favStore = state.profileRuntime.faviconStore(forProfileID: peek.profileID)
-			if let bytes = event.favicon_png, event.favicon_png_size > 0 {
-				let data = Data(bytes: bytes, count: event.favicon_png_size)
+			if let data = event.faviconPNG, !data.isEmpty {
 				peek.favicon = favStore?.ingest(data, pageURL: pageURL, iconURL: iconURL) ?? NSImage(data: data)
 			} else {
 				peek.favicon = nil
 			}
 			state.activePeek = peek
 		case RI_THEME_COLOR_CHANGED:
-			peek.pageThemeColor = SDKBridge.themeColor(from: event)?.nsColor
+			peek.pageThemeColor = event.themeColor?.nsColor
 			state.activePeek = peek
 		case RI_PERMISSION_REQUESTED:
-			let origin = event.url.map { String(cString: $0) }
-				?? event.text.map { String(cString: $0) }
-				?? ""
+			let origin = event.url ?? event.text ?? ""
 			let prompt = PendingPermissionPrompt(
-				requestID: event.request_id,
+				requestID: event.requestID,
 				tabHandle: event.tab,
 				permissionType: event.code,
 				origin: origin

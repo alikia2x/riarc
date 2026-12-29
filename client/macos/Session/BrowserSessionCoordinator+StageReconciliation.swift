@@ -258,6 +258,16 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
+	func evictWarmPooledHandles(forProfile profileID: UUID) {
+		let matching = state.tabRuntime.warmPooledHandles.filter { handle in
+			state.tabRuntime.runtime(forHandle: handle)?.profileID == profileID
+		}
+		for handle in matching {
+			_ = state.tabRuntime.removeWarmPooledHandle(handle)
+			_ = api.pointee.tab_detach?(handle)
+		}
+	}
+
 	// MARK: - Live Tab Instantiation, Leak Guards & Single Cleanup Path
 
 	/// Always closes an uncommitted Chromium tab handle when persistence or
@@ -407,22 +417,66 @@ extension BrowserSessionCoordinator {
 		)
 	}
 
-	// MARK: - Headless Browser Window Host Sync
+	// MARK: - Headless Browser Window Host Sync (via WindowTabPartitioner)
 
 	func registerWindowHostIfNeeded(forProfile profileID: UUID) {
 		guard sdkBridge.hasWindowHostAPI,
-		      state.profileRuntime.windowHandle(forProfileID: profileID) == nil,
 		      state.isProfileReady(profileID),
 		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else {
 			return
 		}
-		let result = sdkBridge.registerWindow(profile: profileHandle, nativeWindow: window)
-		if result.status == RI_OK, result.handle != 0 {
-			state.profileRuntime.mutateSession(profileID) {
-				$0.windowHandle = result.handle
+		let isActiveSpaceProfile = (state.activeSpace?.profileID == profileID)
+		let (orderedTabs, activeTab) = resolvedWindowHostTabList(forProfile: profileID)
+
+		if isActiveSpaceProfile {
+			// Replace any detached background host for this profile with the primary ArcWindow host.
+			let existingWindows = appCore.windowTabPartitioner.registeredWindowIDs(forProfile: profileID)
+			for existingID in existingWindows where existingID != primaryWindowID {
+				appCore.windowTabPartitioner.unregisterWindow(existingID)
 			}
-			syncWindowHostActiveState()
-			syncWindowHostTabs(forProfile: profileID)
+			let previousProfileID = appCore.windowTabPartitioner.activeProfileID(for: primaryWindowID)
+			let windowIsActive = !isStopped && (window.isKeyWindow || window.isMainWindow || !showWindow)
+			let result = appCore.activateWindowHost(
+				windowID: primaryWindowID,
+				profileID: profileID,
+				profileHandle: profileHandle,
+				nativeWindow: window,
+				isWindowActive: windowIsActive,
+				orderedTabs: orderedTabs,
+				activeTab: activeTab,
+				onEvictWarmPool: { [weak self] _, evictedProfileID in
+					self?.evictWarmPooledHandles(forProfile: evictedProfileID)
+				}
+			)
+			if let previousProfileID, previousProfileID != profileID {
+				state.profileRuntime.mutateSession(previousProfileID) { $0.windowHandle = nil }
+			}
+			if result.status == RI_OK, let handle = result.handle {
+				state.profileRuntime.mutateSession(profileID) { $0.windowHandle = handle }
+			} else if result.status != RI_UNSUPPORTED {
+				report(result.status, operation: "register headless window host")
+			}
+			return
+		}
+
+		// Background profile not displayed in `primaryWindowID`: bind an inactive
+		// windowless host (`nativeWindow: nil`) under its own `WindowID` so
+		// `primaryWindowID` strictly holds at most 1 host and `IsActive()` stays false.
+		guard appCore.windowTabPartitioner.windowHandle(forProfile: profileID) == nil else {
+			return
+		}
+		let backgroundWindowID = WindowID(profileID)
+		let result = appCore.activateWindowHost(
+			windowID: backgroundWindowID,
+			profileID: profileID,
+			profileHandle: profileHandle,
+			nativeWindow: nil,
+			isWindowActive: false,
+			orderedTabs: orderedTabs,
+			activeTab: activeTab
+		)
+		if result.status == RI_OK, let handle = result.handle {
+			state.profileRuntime.mutateSession(profileID) { $0.windowHandle = handle }
 		} else if result.status != RI_UNSUPPORTED {
 			report(result.status, operation: "register headless window host")
 		}
@@ -432,21 +486,36 @@ extension BrowserSessionCoordinator {
 		guard sdkBridge.hasWindowHostAPI else { return }
 		let activeProfileID = state.activeSpace?.profileID
 		let windowIsActive = !isStopped && (window.isKeyWindow || window.isMainWindow || !showWindow)
-		for session in state.profileRuntime.allSessions {
-			guard let windowHandle = session.windowHandle else { continue }
-			let isActive = windowIsActive && (session.profileID == activeProfileID)
-			let status = sdkBridge.setWindowActive(windowHandle, active: isActive)
-			if status != RI_OK && status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
-				report(status, operation: "set headless window active")
+
+		if let activeProfileID {
+			if state.isProfileReady(activeProfileID),
+			   appCore.windowTabPartitioner.windowHandle(for: primaryWindowID, profileID: activeProfileID) == nil {
+				registerWindowHostIfNeeded(forProfile: activeProfileID)
+				return
 			}
+			if let previousProfileID = appCore.windowTabPartitioner.activeProfileID(for: primaryWindowID),
+			   previousProfileID != activeProfileID {
+				appCore.windowTabPartitioner.unregisterWindow(
+					primaryWindowID,
+					onEvictWarmPool: { [weak self] _, evictedProfileID in
+						self?.evictWarmPooledHandles(forProfile: evictedProfileID)
+					}
+				)
+				state.profileRuntime.mutateSession(previousProfileID) { $0.windowHandle = nil }
+			}
+		}
+
+		let status = appCore.syncWindowHostActiveState(
+			windowID: primaryWindowID,
+			activeProfileID: activeProfileID,
+			isWindowActive: windowIsActive
+		)
+		if status != RI_OK && status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
+			report(status, operation: "set headless window active")
 		}
 	}
 
-	func syncWindowHostTabs(forProfile profileID: UUID) {
-		guard sdkBridge.hasWindowHostAPI,
-		      let windowHandle = state.profileRuntime.windowHandle(forProfileID: profileID) else {
-			return
-		}
+	private func resolvedWindowHostTabList(forProfile profileID: UUID) -> (tabs: [ri_handle], activeTab: ri_handle) {
 		let orderedTabs = state.orderedLiveTabHandles(forProfile: profileID)
 		let activeTab: ri_handle
 		if let activeItem = state.activeItem,
@@ -459,7 +528,21 @@ extension BrowserSessionCoordinator {
 		} else {
 			activeTab = orderedTabs.first ?? 0
 		}
-		let status = sdkBridge.syncWindowTabs(windowHandle, tabs: orderedTabs, activeTab: activeTab)
+		return (orderedTabs, activeTab)
+	}
+
+	func syncWindowHostTabs(forProfile profileID: UUID) {
+		guard sdkBridge.hasWindowHostAPI,
+		      appCore.windowTabPartitioner.windowHandle(for: primaryWindowID, profileID: profileID) != nil else {
+			return
+		}
+		let (orderedTabs, activeTab) = resolvedWindowHostTabList(forProfile: profileID)
+		let status = appCore.syncWindowHostTabs(
+			windowID: primaryWindowID,
+			profileID: profileID,
+			tabs: orderedTabs,
+			activeTab: activeTab
+		)
 		if status != RI_OK && status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
 			report(status, operation: "sync headless window tabs")
 		}
@@ -467,8 +550,8 @@ extension BrowserSessionCoordinator {
 
 	func syncAllWindowHostTabs() {
 		guard sdkBridge.hasWindowHostAPI else { return }
-		for session in state.profileRuntime.allSessions where session.windowHandle != nil {
-			syncWindowHostTabs(forProfile: session.profileID)
+		if let activeProfileID = appCore.windowTabPartitioner.activeProfileID(for: primaryWindowID) {
+			syncWindowHostTabs(forProfile: activeProfileID)
 		}
 	}
 

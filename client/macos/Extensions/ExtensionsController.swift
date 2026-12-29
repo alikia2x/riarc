@@ -589,7 +589,20 @@ final class ExtensionsController {
 
 	// MARK: - SDK Event Handling
 
-	func handleEvent(_ event: ri_event) -> Bool {
+	func handleEvent(_ rawEvent: ri_event) -> Bool {
+		var copy = rawEvent
+		return withUnsafePointer(to: &copy) { ptr in
+			guard let event = EngineEvent(
+				rawEventPtr: ptr,
+				hasExtendedContextMenuFields: sdkBridge.hasSavePageAPI
+			) else {
+				return false
+			}
+			return handleEvent(event)
+		}
+	}
+
+	func handleEvent(_ event: EngineEvent) -> Bool {
 		switch event.type {
 		case RI_EXTENSIONS_CHANGED:
 			handleExtensionsChanged(event)
@@ -620,7 +633,7 @@ final class ExtensionsController {
 		}
 	}
 
-	private func handleExtensionsChanged(_ event: ri_event) {
+	private func handleExtensionsChanged(_ event: EngineEvent) {
 		guard let profileID = delegate?.extensionsControllerProfileID(forHandle: event.profile) else {
 			return
 		}
@@ -638,8 +651,8 @@ final class ExtensionsController {
 		)
 	}
 
-	private func handlePopupOpened(_ event: ri_event) {
-		guard let popupEvent = SDKBridge.extensionPopupData(from: event),
+	private func handlePopupOpened(_ event: EngineEvent) {
+		guard let popupEvent = event.extensionPopup,
 		      popupEvent.popupHandle != 0 else {
 			return
 		}
@@ -658,16 +671,16 @@ final class ExtensionsController {
 		delegate?.extensionsControllerPresentPopup(event: popupEvent, anchorScreenRect: anchorRect)
 	}
 
-	private func handlePopupResized(_ event: ri_event) {
-		guard let popupEvent = SDKBridge.extensionPopupData(from: event),
+	private func handlePopupResized(_ event: EngineEvent) {
+		guard let popupEvent = event.extensionPopup,
 		      popupEvent.popupHandle != 0 else {
 			return
 		}
 		delegate?.extensionsControllerResizePopup(event: popupEvent)
 	}
 
-	private func handlePopupClosed(_ event: ri_event) {
-		let popupHandle = SDKBridge.extensionPopupData(from: event)?.popupHandle ?? event.related_tab
+	private func handlePopupClosed(_ event: EngineEvent) {
+		let popupHandle = event.extensionPopup?.popupHandle ?? event.relatedTab
 		guard popupHandle != 0 else { return }
 		if let active = delegate?.extensionsControllerActivePopupHandle(), active.handle == popupHandle {
 			viewState.updateActivePopup(extensionID: nil, tabHandle: 0)
@@ -675,9 +688,9 @@ final class ExtensionsController {
 		delegate?.extensionsControllerClosePopup(popupHandle: popupHandle, initiatedBySDK: true)
 	}
 
-	private func handlePromptRequested(_ event: ri_event) {
-		guard let request = SDKBridge.extensionPromptRequest(from: event) else {
-			_ = sdkBridge.respondExtensionPrompt(requestID: event.request_id, decision: .cancel)
+	private func handlePromptRequested(_ event: EngineEvent) {
+		guard let request = event.extensionPrompt else {
+			_ = sdkBridge.respondExtensionPrompt(requestID: event.requestID, decision: .cancel)
 			return
 		}
 		if presentedPrompt == nil && delegate?.extensionsControllerCanPresentPrompt() != false {
@@ -688,8 +701,8 @@ final class ExtensionsController {
 		}
 	}
 
-	private func handlePromptCancelled(_ event: ri_event) {
-		let requestID = event.request_id
+	private func handlePromptCancelled(_ event: EngineEvent) {
+		let requestID = event.requestID
 		if presentedPrompt?.requestID == requestID {
 			presentedPrompt = nil
 			delegate?.extensionsControllerDismissPrompt(requestID: requestID)
@@ -724,9 +737,9 @@ final class ExtensionsController {
 		delegate?.extensionsControllerPresentPrompt(next)
 	}
 
-	private func handleInstallCompleted(_ event: ri_event) {
-		let extID = event.text.map { String(cString: $0) } ?? ""
-		let extName = event.url.map { String(cString: $0) } ?? extID
+	private func handleInstallCompleted(_ event: EngineEvent) {
+		let extID = event.text ?? ""
+		let extName = event.url ?? extID
 		if !extID.isEmpty && preferences.pinNewExtensionsToToolbar && event.profile != 0 {
 			_ = sdkBridge.setExtensionPinned(profile: event.profile, extensionID: extID, pinned: true)
 		}
@@ -748,8 +761,8 @@ final class ExtensionsController {
 		}
 	}
 
-	private func handleInstallFailed(_ event: ri_event) {
-		let message = event.text.map { String(cString: $0) } ?? "Extension installation failed."
+	private func handleInstallFailed(_ event: EngineEvent) {
+		let message = event.text ?? "Extension installation failed."
 		if let profileID = delegate?.extensionsControllerProfileID(forHandle: event.profile) {
 			delegate?.extensionsControllerDidFailInstall(message: message, profileID: profileID)
 		}
