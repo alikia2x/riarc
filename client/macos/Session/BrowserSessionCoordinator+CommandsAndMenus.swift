@@ -1682,6 +1682,16 @@ extension BrowserSessionCoordinator {
 		openItemInSplitView(itemID)
 	}
 
+	func sidebarOpenInPeek(_ itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      let url = item.effectiveURL ?? item.anchorURL,
+		      !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+			return
+		}
+		_ = openURLInPeek(url: url, profileID: item.profileID, sourceItemID: item.id)
+	}
+
 	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?) {
 		moveItemToSpace(itemID, spaceID: spaceID, section: section, parentFolderID: parentFolderID)
 	}

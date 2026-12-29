@@ -126,9 +126,6 @@ struct SidebarView: View {
 		.onPreferenceChange(FolderRowFramePreferenceKey.self) { frames in
 			model.updateFolderRowFrames(frames)
 		}
-		.onPreferenceChange(SpaceHeaderFramePreferenceKey.self) { frame in
-			model.updateSpaceHeaderFrame(frame)
-		}
 		.onPreferenceChange(SidebarTabListContentOriginPreferenceKey.self) { minY in
 			model.updateTabListScrollOffset(minY)
 		}
@@ -237,8 +234,8 @@ struct SidebarSpaceSlideViewport: View {
 			ZStack(alignment: .top) {
 				if let slide = activeSlide, slide.profileChanged {
 					VStack(spacing: 0) {
-						SidebarFavoritesGridView(model: slide.outgoingModel, availableWidth: width)
-						SidebarSpaceHeaderView(model: slide.outgoingModel, isOutgoingTransition: true)
+						FavoritesCollectionViewHost(model: slide.outgoingModel, availableWidth: width)
+						SpaceHeaderViewHost(model: slide.outgoingModel, isOutgoingTransition: true)
 						SidebarTabListView(model: slide.outgoingModel)
 							.padding(.top, 2)
 					}
@@ -250,12 +247,11 @@ struct SidebarSpaceSlideViewport: View {
 					.allowsHitTesting(false)
 					.accessibilityHidden(true)
 					.transformPreference(FolderRowFramePreferenceKey.self) { $0 = [:] }
-					.transformPreference(SpaceHeaderFramePreferenceKey.self) { $0 = nil }
 					.transformPreference(SidebarTabListContentOriginPreferenceKey.self) { $0 = nil }
 				}
 
 				VStack(spacing: 0) {
-					SidebarFavoritesGridView(model: model, availableWidth: width)
+					FavoritesCollectionViewHost(model: model, availableWidth: width)
 						.compositingGroup()
 						.offset(x: (activeSlide?.profileChanged == true) ? offsets.incoming : 0)
 						.id(activeProfileID)
@@ -264,7 +260,7 @@ struct SidebarSpaceSlideViewport: View {
 					ZStack(alignment: .top) {
 						if let slide = activeSlide, !slide.profileChanged {
 							VStack(spacing: 0) {
-								SidebarSpaceHeaderView(model: slide.outgoingModel, isOutgoingTransition: true)
+								SpaceHeaderViewHost(model: slide.outgoingModel, isOutgoingTransition: true)
 								SidebarTabListView(model: slide.outgoingModel)
 									.padding(.top, 2)
 							}
@@ -276,12 +272,11 @@ struct SidebarSpaceSlideViewport: View {
 							.allowsHitTesting(false)
 							.accessibilityHidden(true)
 							.transformPreference(FolderRowFramePreferenceKey.self) { $0 = [:] }
-							.transformPreference(SpaceHeaderFramePreferenceKey.self) { $0 = nil }
 							.transformPreference(SidebarTabListContentOriginPreferenceKey.self) { $0 = nil }
 						}
 
 						VStack(spacing: 0) {
-							SidebarSpaceHeaderView(model: model)
+							SpaceHeaderViewHost(model: model)
 							SidebarTabListView(model: model)
 								.padding(.top, 2)
 						}

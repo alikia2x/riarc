@@ -90,6 +90,51 @@ struct FavoriteTileAccentPalette: Equatable, Sendable {
 		return colors
 	}
 
+	func resolvedBorderCGColors(isDarkSurface: Bool) -> [CGColor] {
+		let stops = resolvedBorderStops(isDarkSurface: isDarkSurface)
+		guard stops.count == Self.sectorCount else {
+			if isDarkSurface {
+				return [
+					NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.36).cgColor,
+					NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.22).cgColor,
+					NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.18).cgColor,
+					NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.28).cgColor,
+					NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.36).cgColor
+				]
+			}
+			return [
+				NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.16).cgColor,
+				NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.10).cgColor,
+				NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.09).cgColor,
+				NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.13).cgColor,
+				NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.16).cgColor
+			]
+		}
+		let alpha = isDarkSurface ? 0.94 : 0.82
+		var colors = stops.map { $0.nsColor(alpha: alpha).cgColor }
+		colors.append(stops[0].nsColor(alpha: alpha).cgColor)
+		return colors
+	}
+
+	func resolvedInteriorCornerNSColors(
+		isDarkSurface: Bool
+	) -> (topLeading: NSColor, topTrailing: NSColor, bottomTrailing: NSColor, bottomLeading: NSColor)? {
+		guard isChromatic else { return nil }
+		let alpha = isDarkSurface ? 0.25 : 0.14
+		func tintColor(for stop: FavoriteTileRGBColor) -> NSColor {
+			let hsl = BrowserAppearance.rgbToHSL(r: stop.r, g: stop.g, b: stop.b)
+			let sat = min(0.58, max(0.28, hsl.saturation * 0.64))
+			let lightness = isDarkSurface ? 0.70 : 0.74
+			return Self.hslToRGB(hue: hsl.hue, saturation: sat, lightness: lightness).nsColor(alpha: alpha)
+		}
+		return (
+			topLeading: tintColor(for: ringColors[5]),
+			topTrailing: tintColor(for: ringColors[7]),
+			bottomTrailing: tintColor(for: ringColors[1]),
+			bottomLeading: tintColor(for: ringColors[3])
+		)
+	}
+
 	func resolvedInteriorCornerColors(
 		isDarkSurface: Bool
 	) -> (topLeading: Color, topTrailing: Color, bottomTrailing: Color, bottomLeading: Color)? {

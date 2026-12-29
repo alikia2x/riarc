@@ -94,6 +94,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarRequestEditPinnedURL(_ itemID: UUID)
 	func sidebarDuplicateItem(_ itemID: UUID)
 	func sidebarOpenInSplitView(_ itemID: UUID)
+	func sidebarOpenInPeek(_ itemID: UUID)
 	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?)
 	func sidebarMoveFavorite(_ itemID: UUID, toProfile profileID: UUID)
 	func sidebarTurnFolderIntoSpace(_ folderID: UUID)
@@ -211,6 +212,7 @@ extension SidebarActionDelegate {
 	func sidebarRequestEditPinnedURL(_ itemID: UUID) {}
 	func sidebarDuplicateItem(_ itemID: UUID) {}
 	func sidebarOpenInSplitView(_ itemID: UUID) {}
+	func sidebarOpenInPeek(_ itemID: UUID) {}
 	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?) {}
 	func sidebarMoveFavorite(_ itemID: UUID, toProfile profileID: UUID) {}
 	func sidebarTurnFolderIntoSpace(_ folderID: UUID) {}
@@ -675,6 +677,7 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var cachedOtherSameProfileSpaces: [SidebarSpaceItem] = []
 	private(set) var cachedParentFolderIDByItemID: [UUID: UUID] = [:]
 	private(set) var cachedFolderIDsWithLinks: Set<UUID> = []
+	private(set) var favoriteTileFramesInSidebar: [UUID: CGRect] = [:]
 	private(set) var folderRowFramesInSidebar: [UUID: CGRect] = [:]
 	private(set) var spaceHeaderFrameInSidebar: CGRect?
 	private(set) var spaceSwitcherButtonFramesInSidebar: [UUID: CGRect] = [:]
@@ -1854,6 +1857,12 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarOpenInSplitView(itemID)
 	}
 
+	func openInPeek(_ itemID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarOpenInPeek(itemID)
+	}
+
 	func moveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID? = nil) {
 		finishDrag()
 		dismissFolderPreview()
@@ -2058,6 +2067,10 @@ final class SidebarViewModel: ObservableObject {
 				}
 			}
 		}
+	}
+
+	func updateFavoriteTileFrames(_ frames: [UUID: CGRect]) {
+		favoriteTileFramesInSidebar = frames
 	}
 
 	func updateSpaceHeaderFrame(_ frame: CGRect?) {

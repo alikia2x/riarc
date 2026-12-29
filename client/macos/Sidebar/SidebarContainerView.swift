@@ -1678,9 +1678,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		previewModel.delegate = actionDelegate
 		let previewView = VStack(spacing: 0) {
 			if includeFavorites {
-				SidebarFavoritesGridView(model: previewModel, availableWidth: band.width)
+				FavoritesCollectionViewHost(model: previewModel, availableWidth: band.width)
 			}
-			SidebarSpaceHeaderView(model: previewModel)
+			SpaceHeaderViewHost(model: previewModel, isOutgoingTransition: true)
 			SidebarTabListView(model: previewModel)
 				.padding(.top, 2)
 		}

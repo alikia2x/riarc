@@ -183,7 +183,8 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		if let editor = window.firstResponder as? NSTextView,
-		   let field = (editor.delegate as AnyObject?) as? SidebarInlineRenameTextField.InlineRenameNSTextField,
+		   let field = (editor.delegate as AnyObject?) as? NSTextField,
+		   (field is SidebarInlineRenameTextField.InlineRenameNSTextField || field is OmnibarNSTextField),
 		   field.isDescendant(of: layout.sidebar) {
 			window.makeFirstResponder(nil)
 		}
