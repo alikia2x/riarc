@@ -60,6 +60,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var pointer = SidebarPointerTracker()
 	private struct CachedSwipeBandImage {
 		let spaceID: UUID
+		let includeFavorites: Bool
 		let width: Int
 		let height: Int
 		let scaleHundredths: Int
@@ -81,12 +82,14 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var swipeCacheRevision: UInt64 = 0
 	private var adjacentSwipeImageCache: [UUID: CachedSwipeBandImage] = [:]
 	private var swipeWarmupWorkItem: DispatchWorkItem?
+	private var lastSwipeLayoutBoundsSize: NSSize = .zero
 	private var lastShadowPathBounds: NSRect = .zero
 	private var lastShadowPathDocked: Bool?
 	private var lastAppliedThemeForChrome: SpaceTheme?
 	private var lastAppliedDockedForChrome: Bool?
 	private var lastAppliedAppearanceNameForChrome: NSAppearance.Name?
 	private(set) var liveSwipeTranslationX: CGFloat = 0
+	var allowsOffscreenSwipeAnimationForTesting = false
 
 	var isSwipeIncomingLayerVisible: Bool {
 		!swipeIncomingLayer.isHidden
@@ -98,6 +101,22 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	var hasSwipeContentMask: Bool {
 		content.layer?.mask != nil
+	}
+
+	var swipeClipLayerFrame: CGRect {
+		swipeClipLayer.frame
+	}
+
+	var swipeOutgoingLayerFrame: CGRect {
+		swipeOutgoingLayer.frame
+	}
+
+	var swipeIncomingLayerFrame: CGRect {
+		swipeIncomingLayer.frame
+	}
+
+	func expectedSwipeViewportBandRect(includingFavorites: Bool) -> NSRect {
+		swipeViewportBandRect(includingFavorites: includingFavorites)
 	}
 	private var scrollMonitor: Any?
 	private var lastMonitoredScrollTimestamp: TimeInterval?
@@ -960,16 +979,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private func swipeViewportBandRect(includingFavorites: Bool = true) -> NSRect {
 		let miniPlayerReserve: CGFloat = (model.miniPlayerItem != nil) ? SidebarMiniPlayerView.restingSlotHeight : 0
 		let bottom = SidebarSpaceSwitcherView.height + miniPlayerReserve
-		let favoritesReserve: CGFloat
-		if !includingFavorites && !model.favorites.isEmpty {
-			let contentWidth = max(1, bounds.width - SidebarFavoritesGridView.horizontalPadding * 2)
-			favoritesReserve = SidebarFavoritesGridView.gridHeight(
-				for: model.favorites.count,
-				containerWidth: contentWidth
-			) + SidebarFavoritesGridView.bottomPadding
-		} else {
-			favoritesReserve = 0
-		}
+		let favoritesReserve: CGFloat = includingFavorites
+			? 0
+			: SidebarFavoritesGridView.preferredHeight(for: model, totalWidth: bounds.width)
 		let top = max(bottom, bounds.height - SidebarHeaderView.height - favoritesReserve)
 		return NSRect(x: 0, y: bottom, width: bounds.width, height: max(0, top - bottom))
 	}
@@ -977,9 +989,19 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private func shouldIncludeFavoritesInSwipeBand(for targetSpace: SidebarSpaceItem?) -> Bool {
 		guard let targetSpace,
 		      let currentProfileID = model.snapshot.activeProfile?.id ?? model.snapshot.activeSpace?.profileID else {
-			return true
+			return false
 		}
 		return targetSpace.profileID != currentProfileID
+	}
+
+	private func swipeBandRectInContent(_ band: NSRect) -> NSRect {
+		content.convert(band, from: self)
+	}
+
+	private func configureSwipeSlideLayerGeometry(_ slideLayer: CALayer, bandSize: CGSize, scale: CGFloat) {
+		slideLayer.bounds = CGRect(origin: .zero, size: bandSize)
+		slideLayer.position = CGPoint(x: bandSize.width * 0.5, y: bandSize.height * 0.5)
+		slideLayer.contentsScale = scale
 	}
 
 	private func scheduleAdjacentSwipeWarmup() {
@@ -1015,8 +1037,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var allowsLiveSwipeLayerAnimation: Bool {
 		let band = swipeViewportBandRect()
 		return window?.isVisible == true
-			&& NSApp?.activationPolicy() != .prohibited
-			&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+			&& (allowsOffscreenSwipeAnimationForTesting || NSApp?.activationPolicy() != .prohibited)
+			&& !DesignTokens.Motion.reduceMotion
 			&& band.width > 1
 			&& band.height > 1
 	}
@@ -1027,27 +1049,59 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if content.needsLayout {
 			content.layoutSubtreeIfNeeded()
 		}
-		guard let rep = content.bitmapImageRepForCachingDisplay(in: resolvedBand) else { return nil }
-		content.cacheDisplay(in: resolvedBand, to: rep)
+		let bandInContent = swipeBandRectInContent(resolvedBand)
+		guard bandInContent.width > 1, bandInContent.height > 1 else { return nil }
+		let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+		let pixelWidth = max(1, Int((bandInContent.width * scale).rounded()))
+		let pixelHeight = max(1, Int((bandInContent.height * scale).rounded()))
+		let bitmapRep: NSBitmapImageRep?
+		if let scaledRep = NSBitmapImageRep(
+			bitmapDataPlanes: nil,
+			pixelsWide: pixelWidth,
+			pixelsHigh: pixelHeight,
+			bitsPerSample: 8,
+			samplesPerPixel: 4,
+			hasAlpha: true,
+			isPlanar: false,
+			colorSpaceName: .deviceRGB,
+			bytesPerRow: 0,
+			bitsPerPixel: 0
+		) {
+			scaledRep.size = bandInContent.size
+			bitmapRep = scaledRep
+		} else {
+			bitmapRep = content.bitmapImageRepForCachingDisplay(in: bandInContent)
+		}
+		guard let rep = bitmapRep else { return nil }
+		content.cacheDisplay(in: bandInContent, to: rep)
 		return rep.cgImage
 	}
 
 	private func applyContentViewportMask(hidingBand band: NSRect) {
 		guard let contentLayer = content.layer else { return }
+		let bandInContentLayer: CGRect
+		if let selfLayer = layer {
+			bandInContentLayer = contentLayer.convert(band, from: selfLayer)
+		} else {
+			bandInContentLayer = swipeBandRectInContent(band)
+		}
+		let clampedMinY = max(0, min(contentLayer.bounds.height, bandInContentLayer.minY))
+		let clampedMaxY = max(clampedMinY, min(contentLayer.bounds.height, bandInContentLayer.maxY))
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		swipeContentMaskLayer.frame = contentLayer.bounds
 		let path = CGMutablePath()
-		// Keep bottom Space switcher and top header visible while Space body glides.
-		if band.minY > 0 {
-			path.addRect(CGRect(x: 0, y: 0, width: contentLayer.bounds.width, height: band.minY))
+		// Keep stationary header/URL bar (plus Favorites on intra-profile swipes) and
+		// bottom switcher/mini-player visible while the sliding band renders in swipeClipLayer.
+		if clampedMinY > 0 {
+			path.addRect(CGRect(x: 0, y: 0, width: contentLayer.bounds.width, height: clampedMinY))
 		}
-		if contentLayer.bounds.height > band.maxY {
+		if contentLayer.bounds.height > clampedMaxY {
 			path.addRect(CGRect(
 				x: 0,
-				y: band.maxY,
+				y: clampedMaxY,
 				width: contentLayer.bounds.width,
-				height: contentLayer.bounds.height - band.maxY
+				height: contentLayer.bounds.height - clampedMaxY
 			))
 		}
 		swipeContentMaskLayer.path = path
@@ -1195,10 +1249,11 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		guard band.width > 1, band.height > 1 else { return nil }
 		let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
 		let scaleHundredths = Int((scale * 100).rounded())
-		let widthKey = Int(ceil(band.width))
-		let heightKey = Int(ceil(band.height))
+		let widthKey = Int((band.width * 2).rounded())
+		let heightKey = Int((band.height * 2).rounded())
 		let appearanceName = effectiveAppearance.name.rawValue
 		if let cached = adjacentSwipeImageCache[targetSpace.id],
+		   cached.includeFavorites == includeFavorites,
 		   cached.width == widthKey,
 		   cached.height == heightKey,
 		   cached.scaleHundredths == scaleHundredths,
@@ -1230,8 +1285,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if #available(macOS 13.3, *) { hosting.safeAreaRegions = [] }
 		hosting.layoutSubtreeIfNeeded()
 
-		let pixelWidth = max(1, Int(ceil(band.width * scale)))
-		let pixelHeight = max(1, Int(ceil(band.height * scale)))
+		let pixelWidth = max(1, Int((band.width * scale).rounded()))
+		let pixelHeight = max(1, Int((band.height * scale).rounded()))
 		let bitmapRep: NSBitmapImageRep?
 		if let scaledRep = NSBitmapImageRep(
 			bitmapDataPlanes: nil,
@@ -1259,6 +1314,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 		adjacentSwipeImageCache[targetSpace.id] = CachedSwipeBandImage(
 			spaceID: targetSpace.id,
+			includeFavorites: includeFavorites,
 			width: widthKey,
 			height: heightKey,
 			scaleHundredths: scaleHundredths,
@@ -1292,26 +1348,33 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		guard allowsLiveSwipeLayerAnimation else { return }
 		let includeFavorites = shouldIncludeFavoritesInSwipeBand(for: targetSpace)
 		let band = swipeViewportBandRect(includingFavorites: includeFavorites)
+		guard band.width > 1, band.height > 1 else { return }
+		let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		if swipeClipLayer.isHidden || (directionChanged && swipeClipLayer.frame != band) {
+		let bandChanged = swipeClipLayer.frame != band
+		if swipeClipLayer.isHidden || bandChanged {
+			lastSwipeLayoutBoundsSize = bounds.size
 			swipeClipLayer.frame = band
-			swipeOutgoingLayer.frame = CGRect(origin: .zero, size: band.size)
-			swipeOutgoingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+			configureSwipeSlideLayerGeometry(swipeOutgoingLayer, bandSize: band.size, scale: scale)
+			swipeOutgoingLayer.transform = CATransform3DIdentity
 			if content.layer?.mask != nil {
 				content.layer?.mask = nil
 			}
 			swipeOutgoingLayer.contents = captureViewportBandImage(band: band)
 			applyContentViewportMask(hidingBand: band)
 			swipeClipLayer.isHidden = false
+			if bandChanged {
+				swipePreviewIncomingImage = nil
+			}
 		}
 		swipeOutgoingLayer.transform = CATransform3DMakeTranslation(offsetX, 0, 0)
 
 		if let direction, let targetSpace {
 			if swipePreviewIncomingImage == nil {
 				swipePreviewIncomingImage = captureAdjacentSpaceBandImage(for: targetSpace)
-				swipeIncomingLayer.frame = CGRect(origin: .zero, size: band.size)
-				swipeIncomingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+				configureSwipeSlideLayerGeometry(swipeIncomingLayer, bandSize: band.size, scale: scale)
 				swipeIncomingLayer.contents = swipePreviewIncomingImage
 			}
 			let incomingOffsetX = offsetX + ((direction == .next) ? band.width : -band.width)
@@ -1320,6 +1383,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		} else {
 			swipeIncomingLayer.isHidden = true
 			swipeIncomingLayer.contents = nil
+			swipeIncomingLayer.transform = CATransform3DIdentity
 		}
 		CATransaction.commit()
 	}
@@ -1376,8 +1440,13 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		velocityX: CGFloat
 	) {
 		let shouldAnimate = allowsLiveSwipeLayerAnimation && !swipeClipLayer.isHidden
-		let band = swipeClipLayer.frame.width > 1 ? swipeClipLayer.frame : swipeViewportBandRect()
+		let targetSpace = model.snapshot.spaces.first(where: { $0.id == targetSpaceID })
+		let includeFavorites = shouldIncludeFavoritesInSwipeBand(for: targetSpace)
+		let band = swipeClipLayer.frame.width > 1
+			? swipeClipLayer.frame
+			: swipeViewportBandRect(includingFavorites: includeFavorites)
 		let width = max(1, band.width)
+		let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
 		let cachedIncomingImage = (swipePreviewTargetSpaceID == targetSpaceID) ? swipePreviewIncomingImage : nil
 
 		// Synchronize Space switch through SidebarActionDelegate.
@@ -1426,8 +1495,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			self.finishLiveSwipeVisualCleanup()
 		}
 		CATransaction.setDisableActions(true)
-		swipeIncomingLayer.frame = CGRect(origin: .zero, size: band.size)
-		swipeIncomingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+		configureSwipeSlideLayerGeometry(swipeIncomingLayer, bandSize: band.size, scale: scale)
 		swipeIncomingLayer.contents = incomingImage
 		swipeIncomingLayer.isHidden = false
 		swipeOutgoingLayer.transform = CATransform3DMakeTranslation(outgoingTargetX, 0, 0)
@@ -1447,6 +1515,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		hasNotifiedSpaceSwipeActive = false
 		isAnimatingSwipeTransition = false
 		liveSwipeTranslationX = 0
+		lastSwipeLayoutBoundsSize = .zero
 		swipePreviewDirection = nil
 		swipePreviewTargetSpaceID = nil
 		swipePreviewIncomingImage = nil
@@ -1508,6 +1577,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			CATransaction.commit()
 		}
 		updateSidebarShadowPathIfNeeded()
+		if !swipeClipLayer.isHidden && lastSwipeLayoutBoundsSize != .zero && lastSwipeLayoutBoundsSize != bounds.size {
+			cancelLiveSpaceSwipe(resetController: true)
+		}
 		if content.frame != bounds { content.frame = bounds }
 		let spaceBarFrame = NSRect(x: 0, y: 0, width: bounds.width, height: SpaceBarView.height)
 		if spaceBarView.frame != spaceBarFrame {

@@ -312,6 +312,58 @@ final class RealWindowTestDriver {
 		return event
 	}
 
+	func makeScrollWheelEvent(
+		deltaX: CGFloat,
+		deltaY: CGFloat,
+		phase: NSEvent.Phase,
+		momentumPhase: NSEvent.Phase = [],
+		timestamp: TimeInterval,
+		isContinuous: Bool = true
+	) -> NSEvent {
+		let cgScrollPhase: Int64
+		switch phase {
+		case .began: cgScrollPhase = 1
+		case .changed: cgScrollPhase = 2
+		case .ended: cgScrollPhase = 4
+		case .cancelled: cgScrollPhase = 8
+		case .mayBegin: cgScrollPhase = 128
+		default: cgScrollPhase = 0
+		}
+		let cgMomentumPhase: Int64
+		switch momentumPhase {
+		case .began: cgMomentumPhase = 1
+		case .changed: cgMomentumPhase = 2
+		case .ended, .cancelled: cgMomentumPhase = 3
+		default: cgMomentumPhase = 0
+		}
+		guard let cgEvent = CGEvent(
+			scrollWheelEvent2Source: nil,
+			units: .pixel,
+			wheelCount: 2,
+			wheel1: Int32(deltaY.rounded()),
+			wheel2: Int32(deltaX.rounded()),
+			wheel3: 0
+		) else {
+			fatalError("Failed to synthesize CGEvent scrollWheel")
+		}
+		cgEvent.setIntegerValueField(.scrollWheelEventIsContinuous, value: isContinuous ? 1 : 0)
+		cgEvent.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: Double(deltaY))
+		cgEvent.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: Double(deltaX))
+		cgEvent.setIntegerValueField(.scrollWheelEventScrollPhase, value: cgScrollPhase)
+		cgEvent.setIntegerValueField(.scrollWheelEventMomentumPhase, value: cgMomentumPhase)
+		cgEvent.timestamp = UInt64(max(0, timestamp) * 1_000_000_000)
+		guard let event = NSEvent(cgEvent: cgEvent) else {
+			fatalError("Failed to bridge CGEvent scrollWheel to NSEvent")
+		}
+		precondition(
+			event.phase == phase
+				&& event.hasPreciseScrollingDeltas == isContinuous
+				&& abs(event.scrollingDeltaX - deltaX) <= 1.0,
+			"Synthesized scrollWheel NSEvent mismatch: phase=\(event.phase.rawValue) (expected \(phase.rawValue)), dx=\(event.scrollingDeltaX) (expected \(deltaX)), precise=\(event.hasPreciseScrollingDeltas)"
+		)
+		return event
+	}
+
 	@discardableResult
 	func moveMouse(toWindowPoint windowPoint: NSPoint, modifiers: NSEvent.ModifierFlags = []) -> NSView? {
 		let hit = hitTest(windowPoint: windowPoint)

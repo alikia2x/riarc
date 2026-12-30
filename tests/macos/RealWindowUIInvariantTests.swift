@@ -31,12 +31,18 @@ private final class RealUISidebarActionSpy: SidebarActionDelegate {
 	var reorderedSpaceIDs: [[UUID]] = []
 	var selectedItemIDs: [UUID] = []
 	var closedItemIDs: [UUID] = []
+	var selectedSpaceIDs: [UUID] = []
+	var onSelectSpace: ((UUID) -> Void)?
 
 	func sidebarPerform(_ command: BrowserCommand) {}
 	func sidebarSelectItem(_ itemID: UUID) { selectedItemIDs.append(itemID) }
 	func sidebarCloseItem(_ itemID: UUID) { closedItemIDs.append(itemID) }
 	func sidebarTogglePinnedSectionCollapsed(_ spaceID: UUID) { toggledPinnedCollapseSpaceIDs.append(spaceID) }
 	func sidebarReorderSpaces(_ orderedIDs: [UUID]) { reorderedSpaceIDs.append(orderedIDs) }
+	func sidebarSelectSpace(_ spaceID: UUID) {
+		selectedSpaceIDs.append(spaceID)
+		onSelectSpace?(spaceID)
+	}
 }
 
 // MARK: - Real-Window UI Interaction & Rendered-Frame Invariant Suite
@@ -59,6 +65,7 @@ enum RealWindowUIInvariantTests {
 		testInvariant14_ExpandedFolderNeverWidensOutlineOrClipsRowPills()
 		testInvariant15_FolderHoverPreviewAppearanceDwellCorridorAndPopOutAnimation()
 		testInvariant16_InlineURLBarAndCommandBarSystemFrostedGlass()
+		testInvariant17_TrackpadSwipeZeroVerticalOffsetAndBandIsolation()
 	}
 
 	// MARK: - Fixtures
@@ -2727,5 +2734,506 @@ enum RealWindowUIInvariantTests {
 			"Light-mode Command Bar selected row pill must carry opaque Space indigo accent"
 		)
 		layout.commandBar.dismiss()
+	}
+
+	// MARK: - Invariant 17: Trackpad Swipe Zero Vertical Offset & Band Isolation
+
+	static func testInvariant17_TrackpadSwipeZeroVerticalOffsetAndBandIsolation() {
+		let previousReduceMotion = ArcMotion.reduceMotionOverride
+		ArcMotion.reduceMotionOverride = false
+		defer { ArcMotion.reduceMotionOverride = previousReduceMotion }
+
+		let sidebarSize = NSSize(width: 260, height: 620)
+		let driver = RealWindowTestDriver(size: sidebarSize)
+		defer { driver.teardown() }
+		driver.window.appearance = NSAppearance(named: .darkAqua)
+
+		let host = NSView(frame: NSRect(origin: .zero, size: sidebarSize))
+		host.wantsLayer = true
+		host.layer?.backgroundColor = NSColor(srgbRed: 0.13, green: 0.13, blue: 0.14, alpha: 1.0).cgColor
+
+		let sidebar = SidebarContainerView(frame: host.bounds)
+		sidebar.allowsOffscreenSwipeAnimationForTesting = true
+		let spy = RealUISidebarActionSpy()
+		sidebar.actionDelegate = spy
+		host.addSubview(sidebar)
+		driver.mount(host)
+
+		let profileA = ProfileRecord(id: UUID(), engineKey: "main", name: "Personal")
+		let profileB = ProfileRecord(id: UUID(), engineKey: "work", name: "Work")
+		let spaceDev = SpaceRecord(id: UUID(), profileID: profileA.id, name: "Dev", iconName: "terminal", theme: .default, sortOrder: 0)
+		let spaceNotes = SpaceRecord(id: UUID(), profileID: profileA.id, name: "Notes", iconName: "book", theme: .default, sortOrder: 1)
+		let spaceWork = SpaceRecord(id: UUID(), profileID: profileB.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 2)
+
+		let spaceItems = [
+			SidebarSpaceItem(id: spaceDev.id, profileID: profileA.id, profileName: profileA.name, name: spaceDev.name, iconName: spaceDev.iconName, theme: spaceDev.theme, isActive: true),
+			SidebarSpaceItem(id: spaceNotes.id, profileID: profileA.id, profileName: profileA.name, name: spaceNotes.name, iconName: spaceNotes.iconName, theme: spaceNotes.theme, isActive: false),
+			SidebarSpaceItem(id: spaceWork.id, profileID: profileB.id, profileName: profileB.name, name: spaceWork.name, iconName: spaceWork.iconName, theme: spaceWork.theme, isActive: false)
+		]
+
+		func makeFavIcon(color: NSColor) -> NSImage {
+			NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+				color.setFill()
+				NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4).fill()
+				return true
+			}
+		}
+
+		let favColorsA: [NSColor] = [.systemBlue, .systemGreen, .systemPurple, .systemOrange, .systemRed, .systemTeal]
+		let favoritesA: [SidebarFavoriteItem] = favColorsA.enumerated().map { idx, col in
+			SidebarFavoriteItem(
+				id: UUID(),
+				title: "FavA\(idx + 1)",
+				urlString: "https://fava\(idx + 1).example/",
+				favicon: makeFavIcon(color: col),
+				isLive: idx == 0
+			)
+		}
+		let favColorsB: [NSColor] = [.systemYellow, .systemPink, .systemIndigo]
+		let favoritesB: [SidebarFavoriteItem] = favColorsB.enumerated().map { idx, col in
+			SidebarFavoriteItem(
+				id: UUID(),
+				title: "FavB\(idx + 1)",
+				urlString: "https://favb\(idx + 1).example/",
+				favicon: makeFavIcon(color: col),
+				isLive: false
+			)
+		}
+
+		let devFolder1 = SidebarTreeNode(id: UUID(), kind: .folder, title: "Utils", isCollapsed: true, depth: 0, section: .pinned)
+		let devFolder2 = SidebarTreeNode(id: UUID(), kind: .folder, title: "VPS", isCollapsed: true, depth: 0, section: .pinned)
+		let devPinnedTab = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "project-cvsa/cvsa: Unified Platform",
+			urlString: "https://github.com/project-cvsa/cvsa", favicon: makeFavIcon(color: .white), isLive: true, depth: 0, section: .pinned
+		)
+		let devTodayTab = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Release Checklist",
+			urlString: "https://linear.app/riarc", favicon: makeFavIcon(color: .systemCyan), isLive: true, depth: 0, section: .today
+		)
+		let extraDevTodayTabs: [SidebarTreeNode] = (1...12).map { idx in
+			SidebarTreeNode(
+				id: UUID(), kind: .tab, title: "Active Sprint Tab \(idx)",
+				urlString: "https://dev.example/tab/\(idx)", favicon: makeFavIcon(color: .systemIndigo), isLive: false, depth: 0, section: .today
+			)
+		}
+
+		let notesPinnedTab = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Architecture Notes",
+			urlString: "https://notes.example/arch", favicon: makeFavIcon(color: .systemMint), isLive: false, depth: 0, section: .pinned
+		)
+		let notesTodayTab = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Daily Journal",
+			urlString: "https://notes.example/journal", favicon: makeFavIcon(color: .systemYellow), isLive: false, depth: 0, section: .today
+		)
+
+		let workPinnedTab = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Q4 Roadmap",
+			urlString: "https://work.example/roadmap", favicon: makeFavIcon(color: .systemOrange), isLive: false, depth: 0, section: .pinned
+		)
+		let workTodayTab = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Incident Dashboard",
+			urlString: "https://work.example/dash", favicon: makeFavIcon(color: .systemRed), isLive: false, depth: 0, section: .today
+		)
+
+		func makeWorkspaceItem(
+			id: UUID,
+			profileID: UUID,
+			spaceID: UUID?,
+			section: SidebarSection,
+			kind: SidebarItemKind,
+			title: String,
+			url: String?,
+			sortOrder: Int
+		) -> SidebarItemRecord {
+			SidebarItemRecord(
+				id: id,
+				profileID: profileID,
+				spaceID: spaceID,
+				parentFolderID: nil,
+				section: section,
+				kind: kind,
+				title: title,
+				anchorURL: url,
+				currentURL: url,
+				sortOrder: sortOrder
+			)
+		}
+
+		var allWorkspaceItems: [SidebarItemRecord] = []
+		for (idx, fav) in favoritesA.enumerated() {
+			allWorkspaceItems.append(makeWorkspaceItem(id: fav.id, profileID: profileA.id, spaceID: nil, section: .favorite, kind: .tab, title: fav.title, url: fav.urlString, sortOrder: idx))
+		}
+		for (idx, fav) in favoritesB.enumerated() {
+			allWorkspaceItems.append(makeWorkspaceItem(id: fav.id, profileID: profileB.id, spaceID: nil, section: .favorite, kind: .tab, title: fav.title, url: fav.urlString, sortOrder: idx))
+		}
+		allWorkspaceItems.append(makeWorkspaceItem(id: devFolder1.id, profileID: profileA.id, spaceID: spaceDev.id, section: .pinned, kind: .folder, title: devFolder1.title, url: nil, sortOrder: 0))
+		allWorkspaceItems.append(makeWorkspaceItem(id: devFolder2.id, profileID: profileA.id, spaceID: spaceDev.id, section: .pinned, kind: .folder, title: devFolder2.title, url: nil, sortOrder: 1))
+		allWorkspaceItems.append(makeWorkspaceItem(id: devPinnedTab.id, profileID: profileA.id, spaceID: spaceDev.id, section: .pinned, kind: .tab, title: devPinnedTab.title, url: devPinnedTab.urlString, sortOrder: 2))
+		allWorkspaceItems.append(makeWorkspaceItem(id: devTodayTab.id, profileID: profileA.id, spaceID: spaceDev.id, section: .today, kind: .tab, title: devTodayTab.title, url: devTodayTab.urlString, sortOrder: 0))
+		for (idx, tab) in extraDevTodayTabs.enumerated() {
+			allWorkspaceItems.append(makeWorkspaceItem(id: tab.id, profileID: profileA.id, spaceID: spaceDev.id, section: .today, kind: .tab, title: tab.title, url: tab.urlString, sortOrder: idx + 1))
+		}
+		allWorkspaceItems.append(makeWorkspaceItem(id: notesPinnedTab.id, profileID: profileA.id, spaceID: spaceNotes.id, section: .pinned, kind: .tab, title: notesPinnedTab.title, url: notesPinnedTab.urlString, sortOrder: 0))
+		allWorkspaceItems.append(makeWorkspaceItem(id: notesTodayTab.id, profileID: profileA.id, spaceID: spaceNotes.id, section: .today, kind: .tab, title: notesTodayTab.title, url: notesTodayTab.urlString, sortOrder: 0))
+		allWorkspaceItems.append(makeWorkspaceItem(id: workPinnedTab.id, profileID: profileB.id, spaceID: spaceWork.id, section: .pinned, kind: .tab, title: workPinnedTab.title, url: workPinnedTab.urlString, sortOrder: 0))
+		allWorkspaceItems.append(makeWorkspaceItem(id: workTodayTab.id, profileID: profileB.id, spaceID: spaceWork.id, section: .today, kind: .tab, title: workTodayTab.title, url: workTodayTab.urlString, sortOrder: 0))
+
+		func snapshotForSpace(_ active: SpaceRecord) -> SidebarSnapshot {
+			let isProfileB = active.profileID == profileB.id
+			let activeProfile = isProfileB ? profileB : profileA
+			let favs = isProfileB ? favoritesB : favoritesA
+			let pinned: [SidebarTreeNode]
+			let today: [SidebarTreeNode]
+			if active.id == spaceDev.id {
+				pinned = [devFolder1, devFolder2, devPinnedTab]
+				today = [devTodayTab] + extraDevTodayTabs
+			} else if active.id == spaceNotes.id {
+				pinned = [notesPinnedTab]
+				today = [notesTodayTab]
+			} else {
+				pinned = [workPinnedTab]
+				today = [workTodayTab]
+			}
+			let updatedSpaces = spaceItems.map { item in
+				SidebarSpaceItem(
+					id: item.id,
+					profileID: item.profileID,
+					profileName: item.profileName,
+					name: item.name,
+					iconName: item.iconName,
+					theme: item.theme,
+					isActive: item.id == active.id
+				)
+			}
+			return SidebarSnapshot(
+				activeItemID: pinned.first?.id,
+				hasActiveLiveTab: true,
+				activeSpace: active,
+				activeProfile: activeProfile,
+				spaces: updatedSpaces,
+				profiles: [profileA, profileB],
+				activeSpaceID: active.id,
+				activeTheme: active.theme,
+				favorites: favs,
+				pinnedNodes: pinned,
+				todayNodes: today,
+				workspaceItems: allWorkspaceItems,
+				locationURL: "https://github.com/project-cvsa/cvsa",
+				animated: false
+			)
+		}
+
+		spy.onSelectSpace = { [weak sidebar] targetID in
+			guard let sidebar else { return }
+			let targetRecord: SpaceRecord = (targetID == spaceDev.id)
+				? spaceDev
+				: (targetID == spaceNotes.id ? spaceNotes : spaceWork)
+			sidebar.update(snapshotForSpace(targetRecord))
+		}
+
+		sidebar.update(snapshotForSpace(spaceDev))
+		driver.flushLayoutAndDisplay()
+		precondition(
+			waitUntil {
+				guard let grid = RealWindowTestDriver.findSubview(ofType: FavoritesCollectionView.self, in: sidebar),
+				      let outline = RealWindowTestDriver.findSubview(ofType: SidebarOutlineView.self, in: sidebar) else {
+					return false
+				}
+				return grid.tileViewsByID.count == 6 && outline.numberOfRows >= 4
+			},
+			"SidebarContainerView must mount 6 Favorites and Space tabs before swipe invariant check"
+		)
+		driver.flushLayoutAndDisplay()
+
+		let height = sidebar.bounds.height
+		let width = sidebar.bounds.width
+		let favHeightA = FavoritesCollectionView.preferredHeight(for: sidebar.model, totalWidth: width)
+		precondition(favHeightA > 80, "Profile A with 6 favorites must have non-zero 2-row favorites height (got \(favHeightA))")
+
+		// Stationary geometry rects in SidebarContainerView's non-flipped coordinates (y=0 at bottom).
+		// Inset seam-touching edges by 0.5pt (1px at 2x) because pixelDiffFraction samples inclusive maxY.
+		let topToolbarRect = NSRect(x: 0, y: height - SidebarHeaderView.urlBarTopOffset + 0.5, width: width, height: SidebarHeaderView.urlBarTopOffset - 0.5)
+		let urlBarRect = NSRect(x: 0, y: height - SidebarHeaderView.height + 0.5, width: width, height: SidebarHeaderView.height - SidebarHeaderView.urlBarTopOffset - 0.5)
+		let favoritesRectA = NSRect(x: 0, y: height - SidebarHeaderView.height - favHeightA + 0.5, width: width, height: favHeightA - FavoritesCollectionView.bottomPadding - 0.5)
+		let spaceBarRect = NSRect(x: 0, y: 0, width: width, height: SpaceBarView.height - 0.5)
+
+		var timestamp: TimeInterval = 500.0
+		func sendSwipe(deltaX: CGFloat, deltaY: CGFloat = 0, phase: NSEvent.Phase, momentumPhase: NSEvent.Phase = []) {
+			timestamp += 0.016
+			let event = driver.makeScrollWheelEvent(
+				deltaX: deltaX,
+				deltaY: deltaY,
+				phase: phase,
+				momentumPhase: momentumPhase,
+				timestamp: timestamp
+			)
+			sidebar.scrollWheel(with: event)
+			CATransaction.flush()
+		}
+
+		func captureSidebarFrame() -> NSBitmapImageRep {
+			CATransaction.flush()
+			return RealWindowTestDriver.captureAnimatedLayerBitmap(of: host, at: 0, scale: 2.0)
+		}
+
+		func assertStationaryChrome(
+			baseline: NSBitmapImageRep,
+			current: NSBitmapImageRep,
+			favoritesMustStayStationary: Bool,
+			label: String
+		) {
+			let toolbarDiff = RealWindowTestDriver.pixelDiffFraction(
+				between: baseline, and: current, rectInView: topToolbarRect,
+				viewBounds: sidebar.bounds, isFlipped: false, channelThreshold: 0.01, step: 1
+			)
+			let urlDiff = RealWindowTestDriver.pixelDiffFraction(
+				between: baseline, and: current, rectInView: urlBarRect,
+				viewBounds: sidebar.bounds, isFlipped: false, channelThreshold: 0.01, step: 1
+			)
+			let spaceBarDiff = RealWindowTestDriver.pixelDiffFraction(
+				between: baseline, and: current, rectInView: spaceBarRect,
+				viewBounds: sidebar.bounds, isFlipped: false, channelThreshold: 0.01, step: 1
+			)
+			precondition(toolbarDiff == 0, "\(label): top toolbar pixels shifted (diff=\(toolbarDiff))")
+			precondition(urlDiff == 0, "\(label): URL bar pixels shifted (diff=\(urlDiff))")
+			precondition(spaceBarDiff == 0, "\(label): bottom Space Bar pixels shifted (diff=\(spaceBarDiff))")
+
+			let favDiff = RealWindowTestDriver.pixelDiffFraction(
+				between: baseline, and: current, rectInView: favoritesRectA,
+				viewBounds: sidebar.bounds, isFlipped: false, channelThreshold: 0.01, step: 1
+			)
+			if favoritesMustStayStationary {
+				precondition(favDiff == 0, "\(label): Favorites pixels must remain 100% stationary (diff=\(favDiff))")
+			} else {
+				precondition(favDiff > 0.05, "\(label): Favorites pixels must slide horizontally on cross-profile swipe (diff=\(favDiff))")
+			}
+		}
+
+		// =========================================================================
+		// Part 1: Intra-profile swipe (Dev -> Notes, both Profile A) + rubber-band
+		// =========================================================================
+		let intraBaseline = captureSidebarFrame()
+		let expectedIntraBand = sidebar.expectedSwipeViewportBandRect(includingFavorites: false)
+		let expectedCrossBand = sidebar.expectedSwipeViewportBandRect(includingFavorites: true)
+		precondition(
+			abs((height - expectedIntraBand.maxY) - (SidebarHeaderView.height + favHeightA)) <= 0.5,
+			"Intra-profile band top must align exactly below SidebarHeader + Favorites"
+		)
+		precondition(
+			abs((height - expectedCrossBand.maxY) - SidebarHeaderView.height) <= 0.5,
+			"Cross-profile band top must align exactly below SidebarHeader"
+		)
+
+		// Begin intra-profile swipe left to dx = -40pt.
+		sendSwipe(deltaX: 0, phase: .began)
+		sendSwipe(deltaX: -40, phase: .changed)
+		precondition(sidebar.isSwipeClipLayerVisible, "Intra-profile swipe must show swipeClipLayer")
+		precondition(sidebar.hasSwipeContentMask, "Intra-profile swipe must install swipeContentMaskLayer")
+		precondition(
+			abs(sidebar.swipeClipLayerFrame.minY - expectedIntraBand.minY) <= 0.5
+				&& abs(sidebar.swipeClipLayerFrame.height - expectedIntraBand.height) <= 0.5,
+			"Intra-profile swipeClipLayer frame vertical drift: got \(sidebar.swipeClipLayerFrame), expected \(expectedIntraBand)"
+		)
+		precondition(
+			abs(sidebar.swipeOutgoingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.height - expectedIntraBand.height) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minX - (-40)) <= 0.5,
+			"Intra-profile outgoingLayer frame misaligned at dx=-40: \(sidebar.swipeOutgoingLayerFrame)"
+		)
+		precondition(
+			sidebar.isSwipeIncomingLayerVisible
+				&& abs(sidebar.swipeIncomingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.height - expectedIntraBand.height) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.minX - (width - 40)) <= 0.5,
+			"Intra-profile incomingLayer frame misaligned at dx=-40: \(sidebar.swipeIncomingLayerFrame)"
+		)
+		let intraDxNeg40 = captureSidebarFrame()
+		assertStationaryChrome(baseline: intraBaseline, current: intraDxNeg40, favoritesMustStayStationary: true, label: "Intra(dx=-40)")
+		let intraBandDiff40 = RealWindowTestDriver.pixelDiffFraction(
+			between: intraBaseline, and: intraDxNeg40, rectInView: expectedIntraBand.insetBy(dx: 0, dy: 2),
+			viewBounds: sidebar.bounds, isFlipped: false, channelThreshold: 0.02, step: 2
+		)
+		precondition(intraBandDiff40 > 0.02, "Intra-profile swipe band must visually translate at dx=-40 (diff=\(intraBandDiff40))")
+
+		// Continue swipe to dx = -120pt.
+		sendSwipe(deltaX: -80, phase: .changed)
+		precondition(
+			abs(sidebar.swipeClipLayerFrame.minY - expectedIntraBand.minY) <= 0.5
+				&& abs(sidebar.swipeClipLayerFrame.height - expectedIntraBand.height) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minX - (-120)) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.minX - (width - 120)) <= 0.5,
+			"Intra-profile layers misaligned at dx=-120: clip=\(sidebar.swipeClipLayerFrame) out=\(sidebar.swipeOutgoingLayerFrame) in=\(sidebar.swipeIncomingLayerFrame)"
+		)
+		let intraDxNeg120 = captureSidebarFrame()
+		assertStationaryChrome(baseline: intraBaseline, current: intraDxNeg120, favoritesMustStayStationary: true, label: "Intra(dx=-120)")
+
+		// Reverse mid-gesture to +40pt (rubber-band at first Space `Dev`: no previous Space).
+		sendSwipe(deltaX: 160, phase: .changed)
+		let expectedRubberBand = SidebarSpaceSlideViewport.rubberBandOffset(for: 40, dimension: width)
+		precondition(
+			abs(sidebar.swipeClipLayerFrame.minY - expectedIntraBand.minY) <= 0.5
+				&& abs(sidebar.swipeClipLayerFrame.height - expectedIntraBand.height) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minX - expectedRubberBand) <= 0.5
+				&& !sidebar.isSwipeIncomingLayerVisible,
+			"First-Space rubber-band (+40pt) must keep Favorites excluded and zero vertical drift: clip=\(sidebar.swipeClipLayerFrame) out=\(sidebar.swipeOutgoingLayerFrame)"
+		)
+		let intraRubberBand = captureSidebarFrame()
+		assertStationaryChrome(baseline: intraBaseline, current: intraRubberBand, favoritesMustStayStationary: true, label: "Intra(rubber-band +40)")
+
+		// Return to exact 0pt while swipeClipLayer is still mounted to verify 0pt vertical/horizontal jump
+		// between captured outgoingLayer and live resting content, then release near +-0.5pt (.consumedIdle).
+		sendSwipe(deltaX: -40, phase: .changed)
+		precondition(
+			abs(sidebar.swipeOutgoingLayerFrame.minX) <= 0.5 && abs(sidebar.swipeOutgoingLayerFrame.minY) <= 0.5,
+			"At dx=0 before release, outgoingLayer must align at (0,0) (got \(sidebar.swipeOutgoingLayerFrame))"
+		)
+		let intraAtZeroWhileSwiping = captureSidebarFrame()
+		let bandDiffAtZero = RealWindowTestDriver.pixelDiffFraction(
+			between: intraBaseline, and: intraAtZeroWhileSwiping, rectInView: expectedIntraBand.insetBy(dx: 0, dy: 2),
+			viewBounds: sidebar.bounds, isFlipped: false, channelThreshold: 0.04, step: 1
+		)
+		precondition(
+			bandDiffAtZero < 0.01,
+			"Captured outgoingLayer at dx=0 must align pixel-for-pixel with live resting band (diff=\(bandDiffAtZero))"
+		)
+
+		sendSwipe(deltaX: 0, phase: .ended)
+		precondition(!sidebar.isSwipeClipLayerVisible, "Cancel near 0pt must hide swipeClipLayer")
+		precondition(!sidebar.isSwipeIncomingLayerVisible, "Cancel near 0pt must hide swipeIncomingLayer")
+		precondition(!sidebar.hasSwipeContentMask, "Cancel near 0pt must remove swipeContentMaskLayer")
+
+		let afterCancelFrame = captureSidebarFrame()
+		let fullDiffAfterCancel = RealWindowTestDriver.pixelDiffFraction(
+			between: intraBaseline, and: afterCancelFrame, rectInView: sidebar.bounds,
+			viewBounds: sidebar.bounds, isFlipped: false, channelThreshold: 0.01, step: 1
+		)
+		precondition(
+			fullDiffAfterCancel == 0,
+			"Resting sidebar pixels after cancel must match pre-swipe identically (diff=\(fullDiffAfterCancel))"
+		)
+
+		// Commit intra-profile swipe from Dev -> Notes and verify cleanup & Space selection.
+		sendSwipe(deltaX: 0, phase: .began)
+		sendSwipe(deltaX: -120, phase: .changed)
+		sendSwipe(deltaX: 0, phase: .ended)
+		precondition(spy.selectedSpaceIDs.last == spaceNotes.id, "Committing left swipe from Dev must select Notes")
+		precondition(
+			waitUntil(maxDuration: 0.65, step: 0.01) { !sidebar.isSwipeClipLayerVisible && !sidebar.hasSwipeContentMask },
+			"Committed intra-profile swipe animation must settle and remove all swipe layers/masks"
+		)
+		driver.flushLayoutAndDisplay()
+
+		// =========================================================================
+		// Part 2: Cross-profile swipe (Notes [Profile A] -> Work [Profile B])
+		//         AND mid-gesture reversal back to Dev [Profile A] (+40pt)
+		// =========================================================================
+		timestamp += 0.25
+		let crossBaseline = captureSidebarFrame()
+
+		// Swipe left toward Work (Profile B): cross-profile -> Favorites MUST slide with Space body,
+		// while Top Toolbar, URL Bar, and Bottom Space Bar stay 100% stationary!
+		sendSwipe(deltaX: 0, phase: .began)
+		sendSwipe(deltaX: -40, phase: .changed)
+		precondition(sidebar.isSwipeClipLayerVisible && sidebar.hasSwipeContentMask, "Cross-profile swipe must activate swipe layers")
+		precondition(
+			abs(sidebar.swipeClipLayerFrame.minY - expectedCrossBand.minY) <= 0.5
+				&& abs(sidebar.swipeClipLayerFrame.height - expectedCrossBand.height) <= 0.5,
+			"Cross-profile swipeClipLayer frame vertical drift: got \(sidebar.swipeClipLayerFrame), expected \(expectedCrossBand)"
+		)
+		precondition(
+			abs(sidebar.swipeOutgoingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.height - expectedCrossBand.height) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minX - (-40)) <= 0.5,
+			"Cross-profile outgoingLayer frame misaligned at dx=-40: \(sidebar.swipeOutgoingLayerFrame)"
+		)
+		precondition(
+			sidebar.isSwipeIncomingLayerVisible
+				&& abs(sidebar.swipeIncomingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.height - expectedCrossBand.height) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.minX - (width - 40)) <= 0.5,
+			"Cross-profile incomingLayer frame misaligned at dx=-40: \(sidebar.swipeIncomingLayerFrame)"
+		)
+		let crossDxNeg40 = captureSidebarFrame()
+		assertStationaryChrome(baseline: crossBaseline, current: crossDxNeg40, favoritesMustStayStationary: false, label: "Cross(dx=-40)")
+
+		// Continue cross-profile swipe to dx = -120pt.
+		sendSwipe(deltaX: -80, phase: .changed)
+		precondition(
+			abs(sidebar.swipeClipLayerFrame.minY - expectedCrossBand.minY) <= 0.5
+				&& abs(sidebar.swipeClipLayerFrame.height - expectedCrossBand.height) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minX - (-120)) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.minX - (width - 120)) <= 0.5,
+			"Cross-profile layers misaligned at dx=-120: clip=\(sidebar.swipeClipLayerFrame) out=\(sidebar.swipeOutgoingLayerFrame) in=\(sidebar.swipeIncomingLayerFrame)"
+		)
+		let crossDxNeg120 = captureSidebarFrame()
+		assertStationaryChrome(baseline: crossBaseline, current: crossDxNeg120, favoritesMustStayStationary: false, label: "Cross(dx=-120)")
+
+		// Mid-gesture reversal from Cross-profile (dx=-120 -> Work) to Intra-profile (dx=+40 -> Dev):
+		// band MUST shrink cleanly to exclude Favorites, unmasking Favorites back to 100% stationary!
+		sendSwipe(deltaX: 160, phase: .changed)
+		precondition(
+			abs(sidebar.swipeClipLayerFrame.minY - expectedIntraBand.minY) <= 0.5
+				&& abs(sidebar.swipeClipLayerFrame.height - expectedIntraBand.height) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minX - 40) <= 0.5
+				&& sidebar.isSwipeIncomingLayerVisible
+				&& abs(sidebar.swipeIncomingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.minX - (40 - width)) <= 0.5,
+			"Mid-gesture reversal to intra-profile (+40pt) corrupted layer geometry: clip=\(sidebar.swipeClipLayerFrame) out=\(sidebar.swipeOutgoingLayerFrame) in=\(sidebar.swipeIncomingLayerFrame)"
+		)
+		let reversedIntraPlus40 = captureSidebarFrame()
+		assertStationaryChrome(baseline: crossBaseline, current: reversedIntraPlus40, favoritesMustStayStationary: true, label: "Reversed->Intra(dx=+40)")
+
+		// Swipe back left and commit Cross-profile switch (Notes -> Work).
+		sendSwipe(deltaX: -160, phase: .changed)
+		precondition(
+			abs(sidebar.swipeClipLayerFrame.minY - expectedCrossBand.minY) <= 0.5
+				&& abs(sidebar.swipeClipLayerFrame.height - expectedCrossBand.height) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minX - (-120)) <= 0.5
+				&& abs(sidebar.swipeIncomingLayerFrame.minX - (width - 120)) <= 0.5,
+			"Re-entering cross-profile swipe must align layers cleanly with zero transform corruption"
+		)
+		sendSwipe(deltaX: 0, phase: .ended)
+		precondition(spy.selectedSpaceIDs.last == spaceWork.id, "Committing cross-profile swipe must select Work")
+		precondition(
+			waitUntil(maxDuration: 0.65, step: 0.01) { !sidebar.isSwipeClipLayerVisible && !sidebar.hasSwipeContentMask },
+			"Committed cross-profile swipe animation must settle and remove all swipe layers/masks"
+		)
+
+		// Part 3: Starting a horizontal swipe over ForwardingScrollView (Tab List) forwards cleanly
+		// into SidebarContainerView with zero vertical drift and clean cancellation.
+		timestamp += 0.25
+		sidebar.update(snapshotForSpace(spaceDev))
+		driver.flushLayoutAndDisplay()
+		guard let scrollView = RealWindowTestDriver.findSubview(ofType: ForwardingScrollView.self, in: sidebar) else {
+			preconditionFailure("Expected ForwardingScrollView inside SidebarContainerView")
+		}
+		let baselineBeforeForward = captureSidebarFrame()
+		func sendForwardingSwipe(deltaX: CGFloat, phase: NSEvent.Phase) {
+			timestamp += 0.016
+			let event = driver.makeScrollWheelEvent(deltaX: deltaX, deltaY: 0, phase: phase, timestamp: timestamp)
+			scrollView.scrollWheel(with: event)
+			CATransaction.flush()
+		}
+		sendForwardingSwipe(deltaX: 0, phase: .began)
+		sendForwardingSwipe(deltaX: -40, phase: .changed)
+		precondition(
+			sidebar.isSwipeClipLayerVisible
+				&& abs(sidebar.swipeClipLayerFrame.minY - expectedIntraBand.minY) <= 0.5
+				&& abs(sidebar.swipeClipLayerFrame.height - expectedIntraBand.height) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minY) <= 0.5
+				&& abs(sidebar.swipeOutgoingLayerFrame.minX - (-40)) <= 0.5,
+			"ForwardingScrollView horizontal swipe must engage SidebarContainerView swipe band with 0pt vertical drift"
+		)
+		let forwardedFrame = captureSidebarFrame()
+		assertStationaryChrome(baseline: baselineBeforeForward, current: forwardedFrame, favoritesMustStayStationary: true, label: "ForwardingScrollView(dx=-40)")
+		sendForwardingSwipe(deltaX: 40, phase: .changed)
+		sendForwardingSwipe(deltaX: 0, phase: .ended)
+		precondition(!sidebar.isSwipeClipLayerVisible && !sidebar.hasSwipeContentMask, "Cancelled ForwardingScrollView swipe must clean up all swipe layers/masks")
 	}
 }
