@@ -30,12 +30,16 @@ final class FavoritesMenuAndPopoverController {
 			item: item,
 			model: model,
 			onChangeIcon: { [weak self, weak anchorView, weak collectionView] in
-				guard let self, let anchorView, let collectionView else { return }
-				self.presentIconPicker(for: item, anchorView: anchorView, in: collectionView)
+				DispatchQueue.main.async {
+					guard let self, let anchorView, let collectionView else { return }
+					self.presentIconPicker(for: item, anchorView: anchorView, in: collectionView)
+				}
 			},
 			onRename: { [weak self, weak anchorView, weak collectionView] in
-				guard let self, let anchorView, let collectionView else { return }
-				self.presentRenamePopover(for: item, anchorView: anchorView, in: collectionView)
+				DispatchQueue.main.async {
+					guard let self, let anchorView, let collectionView else { return }
+					self.presentRenamePopover(for: item, anchorView: anchorView, in: collectionView)
+				}
 			},
 			onEditPinnedURL: { [weak model] in
 				model?.requestEditPinnedURL(item.id)
@@ -116,6 +120,7 @@ final class FavoritesMenuAndPopoverController {
 			selectedIcon: iconBinding,
 			showsReset: !(item.iconName?.isEmpty ?? true),
 			theme: theme,
+			isDarkSurfaceOverride: isDark,
 			onSelect: { [weak self, weak collectionView] symbol in
 				self?.dismissAllPopovers()
 				collectionView?.model?.updateItemIcon(item.id, iconName: symbol)
@@ -128,6 +133,7 @@ final class FavoritesMenuAndPopoverController {
 				self?.iconPickerPresenter?.resizeCard(to: newSize, preservingTopEdge: true)
 			}
 		)
+		.preferredColorScheme(isDark ? .dark : .light)
 		.background(
 			RoundedRectangle(cornerRadius: 12, style: .continuous)
 				.fill(isDark ? Color(.sRGB, red: 0.14, green: 0.14, blue: 0.16, opacity: 0.98) : Color.white)

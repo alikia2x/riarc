@@ -32,7 +32,7 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 	var isDoneHovered: Bool = false
 	private var hoverTrackingArea: NSTrackingArea?
 
-	let pillView = NSView(frame: .zero)
+	let pillView: NSView = SpaceHeaderPillView(frame: .zero)
 	let leadingGlyphView = SpaceHeaderGlyphView(frame: .zero)
 	let titleLabel = NSTextField(labelWithString: "")
 	let inlineRenameField = OmnibarNSTextField(frame: .zero)
@@ -319,7 +319,7 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 			ellipsisButton.image = image?.withSymbolConfiguration(.init(pointSize: 12.5, weight: .semibold))
 			ellipsisButton.contentTintColor = colors.spaceHeaderText
 			let btnFill: NSColor = menuController.isMenuOpen ? colors.selected : (isEllipsisHovered ? colors.hover : .clear)
-			ellipsisButton.layer?.backgroundColor = btnFill.cgColor
+			ellipsisButton.layer?.backgroundColor = BrowserAppearance.resolveSRGB(btnFill).cgColor
 		}
 
 		let pillFill: NSColor = isDrop
@@ -354,16 +354,21 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		let pillWidth = max(0, bounds.width - outerPad * 2)
 		pillView.frame = NSRect(x: outerPad, y: 0, width: pillWidth, height: Self.rowHeight)
 
+		let hasIcon = activeSpace.map { !$0.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+		let reservesLeadingSlot = hasIcon || hasPinnedItems || !leadingGlyphView.isHidden
 		var x: CGFloat = SidebarAppearance.tabRowLeadingInset
-		if !leadingGlyphView.isHidden {
+		if reservesLeadingSlot {
 			leadingGlyphView.frame = NSRect(x: x, y: (Self.rowHeight - 16) * 0.5, width: 16, height: 16)
 			x += 16 + 11
 		}
 
+		let titleH: CGFloat = 17
+		let titleY = ((Self.rowHeight - titleH) * 0.5).rounded(.toNearestOrAwayFromZero)
 		let trailingRightInset: CGFloat = 4
 		let trailingReserved: CGFloat
 		if !doneButton.isHidden {
-			doneButton.frame = NSRect(x: max(x, pillWidth - trailingRightInset - 40), y: (Self.rowHeight - 20) * 0.5, width: 40, height: 20)
+			// Match baseline vertically with the inline rename text field.
+			doneButton.frame = NSRect(x: max(x, pillWidth - trailingRightInset - 40), y: titleY, width: 40, height: titleH)
 			trailingReserved = pillWidth - doneButton.frame.minX + 4
 		} else if !ellipsisButton.isHidden {
 			let size = Self.ellipsisButtonSize
@@ -374,8 +379,8 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		}
 
 		let textWidth = max(0, pillWidth - x - trailingReserved)
-		titleLabel.frame = NSRect(x: x, y: (Self.rowHeight - 17) * 0.5, width: textWidth, height: 17)
-		inlineRenameField.frame = NSRect(x: x, y: (Self.rowHeight - 18) * 0.5, width: textWidth, height: 18)
+		titleLabel.frame = NSRect(x: x, y: titleY, width: textWidth, height: titleH)
+		inlineRenameField.frame = NSRect(x: x, y: titleY, width: textWidth, height: titleH)
 		publishHeaderFrameIfNeeded()
 	}
 
@@ -418,4 +423,8 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.18)
 			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.14)
 	}
+}
+
+private final class SpaceHeaderPillView: NSView {
+	override var isFlipped: Bool { true }
 }

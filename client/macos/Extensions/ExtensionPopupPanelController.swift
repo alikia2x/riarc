@@ -328,7 +328,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		config.elevatesAboveParent = false
 		config.keyWithoutMain = true
 		config.ignoresMouseEvents = false
-		config.hidesOnDeactivate = false
+		config.hidesOnDeactivate = true
 		config.attachesAsChildWindow = false
 		config.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
 		config.shadowStyle = .evenOddCutout(
@@ -337,7 +337,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		)
 		config.dismissMode = .outsideCardClickOnly
 		config.dismissOnParentResignKey = false
-		config.dismissOnAppResignActive = false
+		config.dismissOnAppResignActive = true
 		config.allowChildMenuWindows = true
 		config.locksFloatingSidebarAutoHide = true
 		config.suppressesToggleAnchorClick = false

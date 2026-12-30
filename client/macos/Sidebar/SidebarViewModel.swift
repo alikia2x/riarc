@@ -1441,8 +1441,11 @@ final class SidebarViewModel: ObservableObject {
 	func updateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String? = nil) {
 		finishDrag()
 		themePreviewGeneration &+= 1
-		previewedTheme = nil
+		if snapshot.activeSpaceID == spaceID, previewedTheme != theme {
+			previewedTheme = theme
+		}
 		delegate?.sidebarUpdateSpaceTheme(spaceID, theme: theme, iconName: iconName)
+		previewedTheme = nil
 		delegate?.sidebarPreviewTheme(nil)
 	}
 
@@ -2303,6 +2306,7 @@ final class SidebarViewModel: ObservableObject {
 		let normalized = (filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
 		guard !normalized.isEmpty else { return }
 		dismissedLocalMediaPaths.insert(normalized)
+		LibraryMediaHideStore.shared.hide(filePath: normalized)
 		libraryMediaItems.removeAll { item in
 			let itemPath = (item.filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
 			return itemPath == normalized

@@ -51,6 +51,15 @@ struct ArcCollapsibleDrawerLayout: Layout, Animatable {
 }
 
 final class SidebarTableRowView: NSTableRowView {
+	override init(frame frameRect: NSRect) {
+		super.init(frame: frameRect)
+		if #available(macOS 14.0, *) { clipsToBounds = false }
+		wantsLayer = true
+		layer?.masksToBounds = false
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
 	override var isEmphasized: Bool {
 		get { false }
 		set {}
@@ -93,6 +102,10 @@ enum SidebarInsertionMarker {
 }
 
 final class SidebarInsertionLineView: NSView {
+	/// Matches `SidebarAppearance.rowSpacing` (5pt) so the indicator sits cleanly centered
+	/// on the inter-row seam between rounded pills with zero overlap and zero seam jump.
+	static let preferredHeight: CGFloat = SidebarAppearance.rowSpacing
+
 	var strokeColor: NSColor = .controlAccentColor {
 		didSet { if oldValue != strokeColor { needsDisplay = true } }
 	}
@@ -100,10 +113,19 @@ final class SidebarInsertionLineView: NSView {
 	override var isFlipped: Bool { true }
 	override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+	override init(frame frameRect: NSRect) {
+		super.init(frame: frameRect)
+		wantsLayer = true
+		layer?.masksToBounds = false
+		layer?.zPosition = 20
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
 	override func draw(_ dirtyRect: NSRect) {
 		guard bounds.width > 12 else { return }
 		let color = BrowserAppearance.resolveSRGB(strokeColor)
-		let circleSize: CGFloat = 6.5
+		let circleSize: CGFloat = min(5.0, bounds.height)
 		let startX: CGFloat = 6.0
 		let cy = bounds.midY
 		let circleRect = NSRect(x: startX, y: cy - circleSize * 0.5, width: circleSize, height: circleSize)
@@ -123,6 +145,8 @@ enum SidebarRowGlyphDrawing {
 		customIconName: String?,
 		favicon: NSImage?,
 		tint: NSColor,
+		isDarkSurface: Bool? = nil,
+		monochromeInk: NSColor? = nil,
 		in rect: NSRect,
 		ctx: CGContext
 	) {
@@ -154,12 +178,31 @@ enum SidebarRowGlyphDrawing {
 		}
 
 		if let favicon {
+			let resolvedIsDark = isDarkSurface ?? (BrowserAppearance.relativeLuminance(
+				r: Double(resolvedTint.redComponent),
+				g: Double(resolvedTint.greenComponent),
+				b: Double(resolvedTint.blueComponent)
+			) > 0.5)
+			let adaptMonochrome = FavoriteFaviconColorAnalyzer
+				.monochromeTone(for: favicon)
+				.needsTemplateAdaptation(isDarkSurface: resolvedIsDark)
 			ctx.saveGState()
 			let clipPath = CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil)
 			ctx.addPath(clipPath)
 			ctx.clip()
 			let target = aspectFitRect(for: favicon.size, inside: rect)
-			favicon.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+			if adaptMonochrome {
+				let ink = BrowserAppearance.resolveSRGB(monochromeInk ?? resolvedTint)
+				let tinted = NSImage(size: target.size, flipped: true) { drawRect in
+					favicon.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+					ink.set()
+					drawRect.fill(using: .sourceAtop)
+					return true
+				}
+				tinted.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+			} else {
+				favicon.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+			}
 			ctx.restoreGState()
 			return
 		}
@@ -210,16 +253,28 @@ final class TabRowGlyphView: NSView {
 	private var showsResetIcon = false
 	private var resetPillColor: NSColor = .clear
 	private var tint: NSColor = .secondaryLabelColor
+	private var isDarkSurface: Bool = false
+	private var monochromeInk: NSColor?
 
 	override var isFlipped: Bool { true }
 	override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-	func configure(customIconName: String?, favicon: NSImage?, showsResetIcon: Bool, resetPillColor: NSColor, tint: NSColor) {
+	func configure(
+		customIconName: String?,
+		favicon: NSImage?,
+		showsResetIcon: Bool,
+		resetPillColor: NSColor,
+		tint: NSColor,
+		isDarkSurface: Bool = false,
+		monochromeInk: NSColor? = nil
+	) {
 		self.customIconName = customIconName
 		self.favicon = favicon
 		self.showsResetIcon = showsResetIcon
 		self.resetPillColor = resetPillColor
 		self.tint = tint
+		self.isDarkSurface = isDarkSurface
+		self.monochromeInk = monochromeInk
 		needsDisplay = true
 	}
 
@@ -234,7 +289,37 @@ final class TabRowGlyphView: NSView {
 			}
 			return
 		}
-		SidebarRowGlyphDrawing.drawIcon(customIconName: customIconName, favicon: favicon, tint: tint, in: bounds, ctx: ctx)
+		SidebarRowGlyphDrawing.drawIcon(
+			customIconName: customIconName,
+			favicon: favicon,
+			tint: tint,
+			isDarkSurface: isDarkSurface,
+			monochromeInk: monochromeInk,
+			in: bounds,
+			ctx: ctx
+		)
+	}
+}
+
+extension NSTableCellView {
+	var enclosingOutlineView: NSOutlineView? {
+		var cursor = superview
+		while let view = cursor {
+			if let outline = view as? NSOutlineView { return outline }
+			cursor = view.superview
+		}
+		return nil
+	}
+
+	var isFirstRowInEnclosingOutlineView: Bool {
+		guard let outline = enclosingOutlineView else { return false }
+		return outline.row(for: self) == 0
+	}
+
+	var isLastRowInEnclosingOutlineView: Bool {
+		guard let outline = enclosingOutlineView else { return false }
+		let row = outline.row(for: self)
+		return row >= 0 && row == outline.numberOfRows - 1
 	}
 }
 

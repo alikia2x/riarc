@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import QuartzCore
+import SwiftUI
 
 // MARK: - Unified AppKit Sidebar Drag Coordinator
 
@@ -135,10 +136,12 @@ final class SidebarDragCoordinator: NSObject {
 		let localPoint = sidebar.convert(event.locationInWindow, from: nil)
 		guard sidebar.bounds.contains(localPoint),
 		      sidebar.isPointInAuxiliaryOverlay?(event.locationInWindow) != true,
+		      !isPointBlockedBySidebarOverlay(localPoint, in: sidebar),
 		      !sidebar.trafficLightHost.frame.contains(localPoint),
 		      let contentView = sidebar.window?.contentView else { return }
 		let pointInRoot = contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
 		guard let hit = contentView.hitTest(pointInRoot), hit.isDescendant(of: sidebar), !(hit is NSScroller) else { return }
+		if isHostingOverlayHitBlocked(hit, in: sidebar) { return }
 		if sidebar.findNoDragRegionInHostedContent(at: event.locationInWindow) != nil { return }
 		guard let target = sidebar.findDragSourceTargetInHostedContent(at: event.locationInWindow) else { return }
 		pendingDrag = PendingNativeDrag(
@@ -146,6 +149,50 @@ final class SidebarDragCoordinator: NSObject {
 			mouseDownLocationInWindow: event.locationInWindow,
 			sourceFrameInWindow: target.convert(target.bounds, to: nil)
 		)
+	}
+
+	private func isPointBlockedBySidebarOverlay(_ localPoint: NSPoint, in sidebar: SidebarContainerView) -> Bool {
+		let model = sidebar.model
+		if !model.isCreatingSpace && (model.isPlusPopoverPresented || sidebar.spaceBarView.plusPopoverController.isVisible) {
+			return true
+		}
+		if localPoint.y <= SpaceBarView.height {
+			return true
+		}
+		let hasDownloadsStack = !model.isCreatingSpace
+			&& model.isLibraryHoverStackPresented
+			&& !model.quickStackItems.isEmpty
+		if hasDownloadsStack {
+			let count = model.quickStackItems.count
+			let rowHeight = SidebarDownloadsStackView.thumbnailSize.height + 16
+			let stackHeight = SidebarDownloadsStackView.bottomBarOverlapHeight
+				+ 8
+				+ SidebarDownloadsStackView.topGradientPadding
+				+ CGFloat(count) * rowHeight
+				+ CGFloat(max(0, count - 1)) * SidebarDownloadsStackView.rowSpacing
+			if localPoint.y <= stackHeight {
+				return true
+			}
+		}
+		let hasMiniPlayer = !model.isCreatingSpace && model.miniPlayerItem != nil
+		if hasMiniPlayer {
+			let restingTopY = SpaceBarView.height + SidebarMiniPlayerView.restingSlotHeight
+			if localPoint.y <= restingTopY {
+				return true
+			}
+		}
+		return false
+	}
+
+	private func isHostingOverlayHitBlocked(_ hit: NSView, in sidebar: SidebarContainerView) -> Bool {
+		let model = sidebar.model
+		let hasHostedOverlay = !model.isCreatingSpace && (
+			model.isPlusPopoverPresented
+				|| (model.isLibraryHoverStackPresented && !model.quickStackItems.isEmpty)
+				|| model.miniPlayerItem != nil
+		)
+		guard hasHostedOverlay else { return false }
+		return hit is NSHostingView<SidebarView>
 	}
 
 	private func handleDragMouseDragged(_ event: NSEvent) -> NSEvent? {

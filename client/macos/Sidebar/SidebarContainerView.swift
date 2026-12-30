@@ -61,12 +61,92 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private struct CachedSwipeBandImage {
 		let spaceID: UUID
 		let includeFavorites: Bool
+		let includesThemeBackdrop: Bool
 		let width: Int
 		let height: Int
 		let scaleHundredths: Int
 		let appearanceName: String
 		let revision: UInt64
 		let image: CGImage
+	}
+
+	private final class SwipeThemeBackdropNSView: NSView {
+		private let fullSidebarSize: NSSize
+		private let bandOriginY: CGFloat
+		private let theme: SpaceTheme
+		private let targetAppearance: NSAppearance
+
+		init(
+			frame: NSRect,
+			fullSidebarSize: NSSize,
+			bandOriginY: CGFloat,
+			theme: SpaceTheme,
+			targetAppearance: NSAppearance
+		) {
+			self.fullSidebarSize = fullSidebarSize
+			self.bandOriginY = bandOriginY
+			self.theme = theme
+			self.targetAppearance = targetAppearance
+			super.init(frame: frame)
+			self.appearance = targetAppearance
+		}
+
+		required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+		override func draw(_ dirtyRect: NSRect) {
+			guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+			let isDarkChrome = BrowserAppearance.chromeUsesDarkAppearance(
+				for: theme,
+				effectiveAppearance: targetAppearance
+			)
+			let baseColor = isDarkChrome
+				? NSColor(srgbRed: 0.145, green: 0.145, blue: 0.155, alpha: 1.0)
+				: NSColor(srgbRed: 0.935, green: 0.935, blue: 0.945, alpha: 1.0)
+			ctx.setFillColor(baseColor.cgColor)
+			ctx.fill(bounds)
+
+			let backdropTint = BrowserAppearance.backdropTintColor(
+				for: theme,
+				effectiveAppearance: targetAppearance
+			)
+			ctx.setFillColor(backdropTint.cgColor)
+			ctx.fill(bounds)
+
+			let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: targetAppearance)
+			switch resolved.style {
+			case .default:
+				break
+			case .solid:
+				if let solid = resolved.solidColor {
+					ctx.setFillColor(solid.cgColor)
+					ctx.fill(bounds)
+				}
+			case .gradient:
+				let cgColors = resolved.gradientColors.map(\.cgColor)
+				if cgColors.count >= 2,
+				   let gradient = CGGradient(
+					colorsSpace: CGColorSpaceCreateDeviceRGB(),
+					colors: cgColors as CFArray,
+					locations: nil
+				   ) {
+					let fullWidth = max(bounds.width, fullSidebarSize.width)
+					let fullHeight = max(bounds.height, fullSidebarSize.height)
+					// Align gradient coordinates to full sidebar bounds so the band matches
+					// the settled Space gradient seamlessly without a jump on commit.
+					let startPoint = CGPoint(x: 0, y: fullHeight - bandOriginY)
+					let endPoint = CGPoint(x: fullWidth, y: -bandOriginY)
+					ctx.drawLinearGradient(
+						gradient,
+						start: startPoint,
+						end: endPoint,
+						options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+					)
+				} else if let first = cgColors.first {
+					ctx.setFillColor(first)
+					ctx.fill(bounds)
+				}
+			}
+		}
 	}
 
 	private var swipeController = InteractiveSpaceSwipeController()
@@ -144,6 +224,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var presentation = SidebarPresentation()
 	private var hideTimer: Timer?
 	private var presented = true
+	private(set) var isExternallyDrivingDockingSlide = false
+	private var keepDockedChromeDuringSlide = false
 	var isPointInAuxiliaryOverlay: ((NSPoint) -> Bool)?
 	private var pointerInsideSidebar: Bool?
 	private var lastPointerLocationInHost: NSPoint?
@@ -319,10 +401,14 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		updateAppearance()
 	}
 
+	private var usesDockedSurfaceChrome: Bool {
+		presentation.effectiveStageDocked || keepDockedChromeDuringSlide
+	}
+
 	private func updateAppearance() {
 		// Docked content (pinned sidebar or open Library) reveals the window's shared backdrop;
 		// floating content uses translucent within-window glass with the same Space tint.
-		let usesDockedSurface = presentation.effectiveStageDocked
+		let usesDockedSurface = usesDockedSurfaceChrome
 		if surface.isHidden != usesDockedSurface { surface.isHidden = usesDockedSurface }
 		if shade.isHidden != usesDockedSurface { shade.isHidden = usesDockedSurface }
 		let targetEffectAppearance = BrowserAppearance.visualEffectAppearance(for: activeTheme)
@@ -344,7 +430,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private func syncFloatingBorderAndShadow(for theme: SpaceTheme) {
-		let usesDockedSurface = presentation.effectiveStageDocked
+		let usesDockedSurface = usesDockedSurfaceChrome
 		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 		let colors = BrowserColors(isDark: usesLightInk)
 		shade.layer?.borderColor = (usesLightInk
@@ -1247,6 +1333,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let includeFavorites = shouldIncludeFavoritesInSwipeBand(for: targetSpace)
 		let band = swipeViewportBandRect(includingFavorites: includeFavorites)
 		guard band.width > 1, band.height > 1 else { return nil }
+		let needsThemeBackdrop = targetSpace.theme != activeTheme
 		let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
 		let scaleHundredths = Int((scale * 100).rounded())
 		let widthKey = Int((band.width * 2).rounded())
@@ -1254,6 +1341,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let appearanceName = effectiveAppearance.name.rawValue
 		if let cached = adjacentSwipeImageCache[targetSpace.id],
 		   cached.includeFavorites == includeFavorites,
+		   cached.includesThemeBackdrop == needsThemeBackdrop,
 		   cached.width == widthKey,
 		   cached.height == heightKey,
 		   cached.scaleHundredths == scaleHundredths,
@@ -1262,6 +1350,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			return cached.image
 		}
 
+		let targetAppearance = BrowserAppearance.visualEffectAppearance(for: targetSpace.theme)
+			?? effectiveAppearance
 		let previewModel = SidebarViewModel(frozenSnapshot: buildAdjacentSpaceSnapshot(for: targetSpace))
 		previewModel.hiddenSpaceHeaderIDs = model.hiddenSpaceHeaderIDs
 		previewModel.delegate = actionDelegate
@@ -1278,12 +1368,26 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 		let hosting = NSHostingView(rootView: previewView)
 		hosting.frame = NSRect(origin: .zero, size: band.size)
-		hosting.appearance = BrowserAppearance.visualEffectAppearance(for: targetSpace.theme)
-			?? content.appearance
-			?? effectiveAppearance
+		hosting.appearance = targetAppearance
 		if #available(macOS 13.0, *) { hosting.sizingOptions = [] }
 		if #available(macOS 13.3, *) { hosting.safeAreaRegions = [] }
-		hosting.layoutSubtreeIfNeeded()
+
+		let renderRoot: NSView
+		if needsThemeBackdrop {
+			let backdropContainer = SwipeThemeBackdropNSView(
+				frame: NSRect(origin: .zero, size: band.size),
+				fullSidebarSize: bounds.size,
+				bandOriginY: band.origin.y,
+				theme: targetSpace.theme,
+				targetAppearance: targetAppearance
+			)
+			backdropContainer.addSubview(hosting)
+			backdropContainer.layoutSubtreeIfNeeded()
+			renderRoot = backdropContainer
+		} else {
+			hosting.layoutSubtreeIfNeeded()
+			renderRoot = hosting
+		}
 
 		let pixelWidth = max(1, Int((band.width * scale).rounded()))
 		let pixelHeight = max(1, Int((band.height * scale).rounded()))
@@ -1300,13 +1404,13 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			bytesPerRow: 0,
 			bitsPerPixel: 0
 		) {
-			scaledRep.size = hosting.bounds.size
+			scaledRep.size = renderRoot.bounds.size
 			bitmapRep = scaledRep
 		} else {
-			bitmapRep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds)
+			bitmapRep = renderRoot.bitmapImageRepForCachingDisplay(in: renderRoot.bounds)
 		}
 		guard let rep = bitmapRep else { return nil }
-		hosting.cacheDisplay(in: hosting.bounds, to: rep)
+		renderRoot.cacheDisplay(in: renderRoot.bounds, to: rep)
 		guard let image = rep.cgImage else { return nil }
 
 		if adjacentSwipeImageCache.count >= 2 && adjacentSwipeImageCache[targetSpace.id] == nil {
@@ -1315,6 +1419,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		adjacentSwipeImageCache[targetSpace.id] = CachedSwipeBandImage(
 			spaceID: targetSpace.id,
 			includeFavorites: includeFavorites,
+			includesThemeBackdrop: needsThemeBackdrop,
 			width: widthKey,
 			height: heightKey,
 			scaleHundredths: scaleHundredths,
@@ -1545,7 +1650,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private func updateSidebarShadowPathIfNeeded() {
-		let docked = presentation.effectiveStageDocked
+		let docked = usesDockedSurfaceChrome
 		if lastShadowPathDocked == docked && lastShadowPathBounds == bounds {
 			return
 		}
@@ -1598,19 +1703,49 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 	}
 
-	func apply(_ state: SidebarPresentation, animated: Bool, driveDockingSlideExternally: Bool = false) {
+	private func syncSurfaceLayerChrome(surfaceModeChanged: Bool) {
+		if usesDockedSurfaceChrome {
+			layer?.cornerRadius = 0
+			layer?.borderWidth = 0
+			layer?.shadowOpacity = 0
+		} else {
+			layer?.cornerRadius = Self.floatingSurfaceCornerRadius
+			layer?.cornerCurve = .continuous
+			layer?.borderWidth = 0
+			layer?.shadowColor = NSColor.black.cgColor
+			layer?.shadowRadius = 18
+			layer?.shadowOffset = CGSize(width: 4, height: -2)
+		}
+		updateSidebarShadowPathIfNeeded()
+		updateAppearance()
+		if surfaceModeChanged {
+			needsLayout = true
+		}
+		layoutSpaceHeaderDropBand()
+	}
+
+	func apply(
+		_ state: SidebarPresentation,
+		animated: Bool,
+		driveDockingSlideExternally: Bool = false,
+		keepDockedChromeDuringSlide: Bool = false
+	) {
 		let floatingTransition = !presentation.effectiveStageDocked && !state.effectiveStageDocked
 		let closedLibrary = presentation.libraryPresented && !state.libraryPresented
+		let previousDockedChrome = usesDockedSurfaceChrome
 		if presentation.pinned != state.pinned {
 			pointer.reset()
 			pointerInsideSidebar = nil
 			lastPointerLocationInHost = nil
 		}
-		let surfaceModeChanged = presentation.effectiveStageDocked != state.effectiveStageDocked
-		let appearanceChanged = lastAppliedDockedForChrome != state.effectiveStageDocked
+		presentation = state
+		isExternallyDrivingDockingSlide = driveDockingSlideExternally
+		self.keepDockedChromeDuringSlide = keepDockedChromeDuringSlide && driveDockingSlideExternally
+		let nextDockedChrome = usesDockedSurfaceChrome
+		let surfaceModeChanged = previousDockedChrome != nextDockedChrome
+		let appearanceChanged = lastAppliedDockedForChrome != nextDockedChrome
 			|| lastAppliedThemeForChrome != activeTheme
 			|| lastAppliedAppearanceNameForChrome != effectiveAppearance.name
-		presentation = state
 		if closedLibrary, let lastPoint = lastPointerLocationInHost {
 			let targetMaxX = state.width + (state.effectiveStageDocked ? 0 : ArcLayoutContainerView.floatingSidebarInset)
 			pointerInsideSidebar = lastPoint.x <= targetMaxX + 16
@@ -1619,24 +1754,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			model.isSidebarPinned = state.pinned
 		}
 		if surfaceModeChanged || appearanceChanged {
-			if state.effectiveStageDocked {
-				layer?.cornerRadius = 0
-				layer?.borderWidth = 0
-				layer?.shadowOpacity = 0
-			} else {
-				layer?.cornerRadius = Self.floatingSurfaceCornerRadius
-				layer?.cornerCurve = .continuous
-				layer?.borderWidth = 0
-				layer?.shadowColor = NSColor.black.cgColor
-				layer?.shadowRadius = 18
-				layer?.shadowOffset = CGSize(width: 4, height: -2)
-			}
-			updateSidebarShadowPathIfNeeded()
-			updateAppearance()
-			if surfaceModeChanged {
-				needsLayout = true
-			}
-			layoutSpaceHeaderDropBand()
+			syncSurfaceLayerChrome(surfaceModeChanged: surfaceModeChanged)
 		} else {
 			updateSidebarShadowPathIfNeeded()
 		}
@@ -1666,6 +1784,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	func setDockingTranslationX(_ translationX: CGFloat) {
 		guard let layer else { return }
+		isExternallyDrivingDockingSlide = true
 		layer.removeAnimation(forKey: "sidebarSlide")
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
@@ -1674,13 +1793,20 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func finalizeDockingSlide() {
-		guard let layer else { return }
-		let target: CGFloat = presented ? 0 : -bounds.width - 16
-		layer.removeAnimation(forKey: "sidebarSlide")
-		CATransaction.begin()
-		CATransaction.setDisableActions(true)
-		layer.setValue(target, forKeyPath: "transform.translation.x")
-		CATransaction.commit()
+		isExternallyDrivingDockingSlide = false
+		let hadDockedChromeOverride = keepDockedChromeDuringSlide
+		keepDockedChromeDuringSlide = false
+		if let layer {
+			let target: CGFloat = presented ? 0 : -bounds.width - 16
+			layer.removeAnimation(forKey: "sidebarSlide")
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			layer.setValue(target, forKeyPath: "transform.translation.x")
+			CATransaction.commit()
+		}
+		if hadDockedChromeOverride {
+			syncSurfaceLayerChrome(surfaceModeChanged: true)
+		}
 	}
 
 	var urlBarAnchorFrameInSuperview: NSRect {
@@ -1695,6 +1821,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func updatePresentationGeometry() {
+		guard !isExternallyDrivingDockingSlide else { return }
 		if !presented {
 			CATransaction.begin()
 			CATransaction.setDisableActions(true)

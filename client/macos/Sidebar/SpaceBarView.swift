@@ -15,6 +15,7 @@ final class SpaceBarView: NSView {
 	let spacesTrackView = SpaceBarTrackView()
 	let plusButton = SpaceBarPlusButton()
 	let menuController = SpaceBarMenuAndPickerController()
+	let plusPopoverController = SidebarPlusActionPopoverController()
 
 	var slotViewsByID: [UUID: SpaceBarSlotView] = [:]
 	var orderedSpaceIDs: [UUID] = []
@@ -81,6 +82,7 @@ final class SpaceBarView: NSView {
 	deinit {
 		removeSpaceReorderEscapeMonitor()
 		menuController.dismissAllPickers(commitTheme: false, in: nil)
+		plusPopoverController.dismiss(notify: false)
 		SidebarSpaceHoverPillController.shared.hideImmediately()
 	}
 
@@ -88,9 +90,17 @@ final class SpaceBarView: NSView {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
 			menuController.dismissAllPickers(commitTheme: false, in: self)
+			plusPopoverController.dismiss(notify: false)
 			SidebarSpaceHoverPillController.shared.hideImmediately()
 			ArcTooltipController.shared.cancelOrHide(ownerID: libraryButton.tooltipOwnerID)
 			cancelSpaceReorderDrag(commit: false)
+		}
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		if window != nil {
+			syncPlusPopoverPresentation()
 		}
 	}
 
@@ -138,8 +148,10 @@ final class SpaceBarView: NSView {
 
 		model.$isPlusPopoverPresented
 			.sink { [weak self] isPresented in
-				self?.plusButton.setPresented(isPresented, animated: !DesignTokens.Motion.reduceMotion)
-				self?.syncAccessoryButtonAppearance(isPlusPresented: isPresented)
+				guard let self else { return }
+				self.plusButton.setPresented(isPresented, animated: !DesignTokens.Motion.reduceMotion)
+				self.syncAccessoryButtonAppearance(isPlusPresented: isPresented)
+				self.syncPlusPopoverPresentation(isPresented: isPresented)
 			}
 			.store(in: &cancellables)
 
@@ -171,6 +183,7 @@ final class SpaceBarView: NSView {
 		reconcileSlotViews(for: snapshotSpaces)
 		layoutSubviewsAndSlots(animatedSiblings: false)
 		syncAllAppearance()
+		syncPlusPopoverPresentation()
 	}
 
 	private func reconciledOrderedIDs(from snapshotIDs: [UUID]) -> [UUID] {
@@ -214,8 +227,12 @@ final class SpaceBarView: NSView {
 				width: Self.spaceButtonSize,
 				height: Self.spaceButtonSize
 			)
-			trackMinX = libraryButton.frame.maxX + Self.accessoryGap
-			trackMaxX = max(trackMinX, plusButton.frame.minX - Self.accessoryGap)
+			let baseTrackWidth = max(1, (plusButton.frame.minX - Self.accessoryGap) - (libraryButton.frame.maxX + Self.accessoryGap))
+			let effectiveAccessoryGap: CGFloat = (orderedSpaceIDs.count > 0 && baseTrackWidth < CGFloat(orderedSpaceIDs.count) * 8.0)
+				? 2
+				: Self.accessoryGap
+			trackMinX = libraryButton.frame.maxX + effectiveAccessoryGap
+			trackMaxX = max(trackMinX, plusButton.frame.minX - effectiveAccessoryGap)
 		} else {
 			trackMinX = Self.horizontalEdgePadding
 			trackMaxX = max(trackMinX, bounds.width - Self.horizontalEdgePadding)
@@ -234,7 +251,8 @@ final class SpaceBarView: NSView {
 			activeSpaceID: activeSpaceID,
 			availableWidth: trackWidth,
 			barHeight: Self.spaceButtonSize,
-			hoveredSpaceID: hoveredSpaceID
+			hoveredSpaceID: hoveredSpaceID,
+			draggedSpaceID: draggedSpaceID
 		)
 		currentBarLayout = layout
 		currentSlotFrames = slots
@@ -247,7 +265,7 @@ final class SpaceBarView: NSView {
 			guard let slotView = slotViewsByID[slot.spaceID] else { continue }
 			let isDragged = (draggedSpaceID == slot.spaceID)
 			let targetFrame: NSRect = isDragged
-				? NSRect(x: draggedOriginX, y: 0, width: min(Self.spaceButtonSize, trackWidth), height: Self.spaceButtonSize)
+				? NSRect(x: draggedOriginX, y: 0, width: slot.frame.width, height: Self.spaceButtonSize)
 				: slot.frame
 
 			slotView.compactAsDot = isDragged ? false : slot.compactAsDot
@@ -284,6 +302,15 @@ final class SpaceBarView: NSView {
 		}
 
 		publishSpaceButtonFramesInSidebar()
+		if let model, plusPopoverController.isVisible {
+			plusPopoverController.updateLayoutIfVisible(
+				model: model,
+				anchorButton: plusButton,
+				sidebarView: superview ?? self,
+				theme: activeTheme,
+				appearance: effectiveAppearance
+			)
+		}
 	}
 
 	private func topDownSlotRect(for slotView: SpaceBarSlotView, superviewHeight: CGFloat) -> CGRect {
@@ -367,6 +394,47 @@ final class SpaceBarView: NSView {
 	func syncAllAppearance() {
 		syncAccessoryButtonAppearance()
 		syncSlotViewsAppearance()
+		if let model, plusPopoverController.isVisible {
+			plusPopoverController.updateLayoutIfVisible(
+				model: model,
+				anchorButton: plusButton,
+				sidebarView: superview ?? self,
+				theme: activeTheme,
+				appearance: effectiveAppearance
+			)
+		}
+	}
+
+	func syncPlusPopoverPresentation(isPresented: Bool? = nil) {
+		guard let model else {
+			plusPopoverController.dismiss(notify: false)
+			return
+		}
+		let shouldShow = (isPresented ?? model.isPlusPopoverPresented)
+			&& !model.isCreatingSpace
+			&& !model.isLibraryPresented
+		guard shouldShow else {
+			plusPopoverController.dismiss(notify: false)
+			return
+		}
+		guard window != nil, !plusButton.isHiddenOrHasHiddenAncestor else { return }
+		if plusPopoverController.isVisible {
+			plusPopoverController.updateLayoutIfVisible(
+				model: model,
+				anchorButton: plusButton,
+				sidebarView: superview ?? self,
+				theme: activeTheme,
+				appearance: effectiveAppearance
+			)
+		} else {
+			plusPopoverController.present(
+				model: model,
+				anchorButton: plusButton,
+				sidebarView: superview ?? self,
+				theme: activeTheme,
+				appearance: effectiveAppearance
+			)
+		}
 	}
 
 	private func syncAccessoryButtonAppearance(isPlusPresented: Bool? = nil) {

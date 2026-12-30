@@ -10,11 +10,13 @@ enum PendingExternalRoute {
 
 final class LittleArcRuntimeStore {
 	var windowsByHandle: [ri_handle: LittleArcWindowController] = [:]
+	var lastActiveAtByHandle: [ri_handle: Date] = [:]
 	var pendingRoutesByProfileID: [UUID: [PendingExternalRoute]] = [:]
 
 	deinit {
 		let controllers = Array(windowsByHandle.values)
 		windowsByHandle.removeAll()
+		lastActiveAtByHandle.removeAll()
 		pendingRoutesByProfileID.removeAll()
 		for controller in controllers {
 			controller.dismissProgrammatically()
@@ -170,6 +172,7 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 		controller.pageHostView.fitContent()
 
 		littleArcStore.windowsByHandle[handle] = controller
+		littleArcStore.lastActiveAtByHandle[handle] = now()
 		controller.present()
 		if !focusURLInputOnOpen {
 			_ = api.pointee.tab_focus?(handle)
@@ -294,6 +297,7 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 		runtime.pendingPermissions = transferredPermissions
 
 		littleArcStore.windowsByHandle.removeValue(forKey: handle)
+		littleArcStore.lastActiveAtByHandle.removeValue(forKey: handle)
 		controller.dismissProgrammatically()
 
 		state.tabRuntime.registerLiveTab(runtime)
@@ -324,6 +328,7 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 	// MARK: - Ephemeral Teardown (Zero DB / Undo Pollution)
 
 	func closeLittleArcWindow(tabHandle: ri_handle, closeInSDK: Bool) {
+		littleArcStore.lastActiveAtByHandle.removeValue(forKey: tabHandle)
 		guard let controller = littleArcStore.windowsByHandle.removeValue(forKey: tabHandle) else {
 			return
 		}
@@ -680,10 +685,63 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 		}
 	}
 
+	@discardableResult
+	func runLittleArcAutoArchiveSweep(now overrideNow: Date? = nil) -> [ArchiveRecord] {
+		guard let threshold = preferences.littleArcAutoArchiveSchedule.timeInterval else {
+			return []
+		}
+		let currentTime = overrideNow ?? now()
+		let staleHandles = littleArcStore.windowsByHandle.compactMap { handle, controller -> ri_handle? in
+			if showWindow && controller.window?.isKeyWindow == true {
+				littleArcStore.lastActiveAtByHandle[handle] = currentTime
+				return nil
+			}
+			let lastActive = littleArcStore.lastActiveAtByHandle[handle] ?? currentTime
+			return currentTime.timeIntervalSince(lastActive) > threshold ? handle : nil
+		}
+		guard !staleHandles.isEmpty else { return [] }
+
+		var archived: [ArchiveRecord] = []
+		for handle in staleHandles {
+			guard let controller = littleArcStore.windowsByHandle[handle] else { continue }
+			let rawURL = (controller.provisionalURL ?? controller.currentURL).trimmingCharacters(in: .whitespacesAndNewlines)
+			let targetSpaceID = controller.model.targetSpaceID
+				?? state.firstSpace(forProfile: controller.profileID)?.id
+				?? state.activeSpace?.id
+			if !rawURL.isEmpty,
+			   rawURL.lowercased() != "about:blank",
+			   let targetSpaceID {
+				let title = controller.currentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+				let record = ArchiveRecord(
+					profileID: controller.profileID,
+					spaceID: targetSpaceID,
+					url: rawURL,
+					title: title.isEmpty ? rawURL : title,
+					reason: .autoArchived,
+					originalSection: .today,
+					archivedAt: currentTime
+				)
+				do {
+					try store.insertArchiveRow(record)
+					archived.append(record)
+				} catch {
+					reportStoreError(error, operation: "auto-archive little arc window")
+				}
+			}
+			closeLittleArcWindow(tabHandle: handle, closeInSDK: true)
+		}
+		if !archived.isEmpty {
+			try? reloadSnapshot(refreshing: [.archives])
+			refresh()
+		}
+		return archived
+	}
+
 	func littleArcWindowDidRequestNavigate(_ controller: LittleArcWindowController, input: String) {
 		let handle = controller.tabHandle.rawValue
 		guard littleArcStore.windowsByHandle[handle] === controller else { return }
-		let resolved = Self.resolveLittleArcInput(input, preferences: preferences)
+		littleArcStore.lastActiveAtByHandle[handle] = now()
+		let resolved = Self.resolveLittleArcInput(input, preferences: preferences, profileID: controller.profileID)
 		guard !resolved.isEmpty else { return }
 		controller.updateProvisionalURL(resolved)
 		controller.updateNavigationState(
@@ -758,7 +816,11 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 		}
 	}
 
-	static func resolveLittleArcInput(_ raw: String, preferences: BrowserPreferences) -> String {
+	static func resolveLittleArcInput(
+		_ raw: String,
+		preferences: BrowserPreferences,
+		profileID: UUID? = nil
+	) -> String {
 		let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return "" }
 		if trimmed.contains("://") {
@@ -773,6 +835,6 @@ extension BrowserSessionCoordinator: LittleArcWindowDelegate {
 				return "https://\(trimmed)"
 			}
 		}
-		return preferences.searchURL(for: trimmed) ?? "https://www.google.com/search?q=\(trimmed)"
+		return preferences.searchURL(for: trimmed, profileID: profileID) ?? "https://www.google.com/search?q=\(trimmed)"
 	}
 }

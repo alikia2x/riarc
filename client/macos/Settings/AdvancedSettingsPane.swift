@@ -82,6 +82,8 @@ struct AdvancedSettingsPane: View {
 					Spacer()
 					SettingsActionPillButton(title: "Reset Defaults", isDark: isDark) {
 						viewModel.preferences.resetAllPreferences()
+						viewModel.setAutoArchiveSchedule(.twelveHours)
+						viewModel.setTabSleepSchedule(.thirtyMinutes)
 						viewModel.actionDelegate?.settingsShortcutsDidChange(viewModel.preferences)
 					}
 				}

@@ -28,6 +28,14 @@ extension BrowserSessionCoordinator {
 		}
 		guard let targetSpace else { return }
 
+		let previousActiveItemID = state.activeItem?.id
+		let previousVisibleItemIDs: Set<UUID> = {
+			let splitIDs = state.activeSplitMembers.map(\.id)
+			if !splitIDs.isEmpty { return Set(splitIDs) }
+			if let previousActiveItemID { return [previousActiveItemID] }
+			return []
+		}()
+
 		let previousSplitGroup = state.activeSplitGroup
 		let targetSplitGroup = state.splitGroup(forItem: item.id).flatMap { group in
 			state.splitMembers(for: group.id).count >= 2 ? group : nil
@@ -50,6 +58,15 @@ extension BrowserSessionCoordinator {
 			originatingWindowID: primaryWindowID
 		) else { return }
 		tabMRUHistory.recordActivation(activation.item.id, in: activation.targetSpace.id)
+
+		let nextVisibleItemIDs: Set<UUID> = {
+			let splitIDs = state.activeSplitMembers.map(\.id)
+			if !splitIDs.isEmpty { return Set(splitIDs) }
+			return [activation.item.id]
+		}()
+		triggerAutoPictureInPictureForDepartingTabs(
+			departingItemIDs: previousVisibleItemIDs.subtracting(nextVisibleItemIDs)
+		)
 
 		if activation.didChangeSpace {
 			syncWindowHostActiveState()
@@ -1415,16 +1432,60 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
+	static let autoPictureInPictureScript = """
+	(() => {
+		if (!document.pictureInPictureEnabled || document.pictureInPictureElement) {
+			return false;
+		}
+		const videos = Array.from(document.querySelectorAll('video')).filter((v) =>
+			!v.paused && !v.ended && v.readyState >= 2 && !v.disablePictureInPicture
+		);
+		const candidate = videos[0];
+		if (!candidate || typeof candidate.requestPictureInPicture !== 'function') {
+			return false;
+		}
+		try {
+			const result = candidate.requestPictureInPicture();
+			if (result && typeof result.catch === 'function') { result.catch(() => {}); }
+			return true;
+		} catch (_) {
+			return false;
+		}
+	})();
+	"""
+
+	func triggerAutoPictureInPictureForDepartingTabs(departingItemIDs: Set<UUID>) {
+		guard preferences.autoPiPOnLeaveVideoTab, !departingItemIDs.isEmpty else { return }
+		for leavingID in departingItemIDs {
+			guard let runtime = state.tabRuntime.runtime(forItemID: leavingID),
+			      runtime.handle != 0,
+			      !runtime.isPictureInPicture else {
+				continue
+			}
+			let isMediaActive = runtime.isAudible || miniPlayerTracker.currentItem?.itemID == leavingID
+			guard isMediaActive else { continue }
+			_ = evaluateJavaScript(
+				tabHandle: runtime.handle,
+				itemID: leavingID,
+				script: Self.autoPictureInPictureScript
+			) { _ in }
+		}
+	}
+
 	@discardableResult
 	func runAutoArchiveSweep(now overrideNow: Date? = nil) -> [ArchiveRecord] {
 		let currentTime = overrideNow ?? now()
 		let staleIDs = AutoArchiveEvaluator.staleTodayTabIDs(
 			snapshot: state.snapshot,
-			schedule: state.snapshot.autoArchiveSchedule,
+			scheduleForProfile: { profileID in
+				self.preferences.autoArchiveSchedule(
+					forProfileID: profileID,
+					fallback: self.state.snapshot.autoArchiveSchedule
+				)
+			},
 			exemptionsByItemID: effectiveExemptions(),
 			now: currentTime
 		)
-		guard !staleIDs.isEmpty else { return [] }
 
 		var spaceOrder: [UUID] = []
 		var idsBySpace: [UUID: [UUID]] = [:]
@@ -1450,6 +1511,7 @@ extension BrowserSessionCoordinator {
 				)
 			)
 		}
+		archived.append(contentsOf: runLittleArcAutoArchiveSweep(now: currentTime))
 		return archived
 	}
 

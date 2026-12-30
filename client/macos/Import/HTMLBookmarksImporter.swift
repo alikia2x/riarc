@@ -1,5 +1,79 @@
 import Foundation
 
+enum BookmarkCategoryFilter {
+	private struct ContainerKey: Hashable {
+		let spaceID: UUID?
+		let section: SidebarSection
+		let parentFolderID: UUID?
+	}
+
+	static func filter(
+		items: [SidebarItemRecord],
+		provenance: [ImportProvenanceRecord],
+		selectedCategories: Set<ImportCategory>
+	) -> (items: [SidebarItemRecord], provenance: [ImportProvenanceRecord]) {
+		let hasExplicitSubcategory = selectedCategories.contains(.pinnedTabs)
+			|| selectedCategories.contains(.folders)
+			|| selectedCategories.contains(.favorites)
+			|| selectedCategories.contains(.todayTabs)
+		let fallbackUmbrella = !hasExplicitSubcategory && selectedCategories.contains(.spacesAndTabs)
+		let wantPinnedTabs = fallbackUmbrella || selectedCategories.contains(.pinnedTabs)
+		let wantFolders = fallbackUmbrella || selectedCategories.contains(.folders)
+		let wantFavorites = fallbackUmbrella || selectedCategories.contains(.favorites)
+		let wantToday = fallbackUmbrella || selectedCategories.contains(.todayTabs)
+
+		guard wantPinnedTabs || wantFolders || wantFavorites || wantToday else {
+			return ([], [])
+		}
+
+		let keptFolderIDs: Set<UUID> = wantFolders
+			? Set(items.compactMap { $0.kind == .folder ? $0.id : nil })
+			: []
+
+		var nextSortOrderByContainer: [ContainerKey: Int] = [:]
+		var filteredItems: [SidebarItemRecord] = []
+		filteredItems.reserveCapacity(items.count)
+
+		for var item in items {
+			let shouldKeep: Bool
+			switch item.kind {
+			case .folder:
+				shouldKeep = wantFolders
+			case .tab:
+				switch item.section {
+				case .favorite:
+					shouldKeep = wantFavorites
+				case .pinned:
+					shouldKeep = wantPinnedTabs
+				case .today:
+					shouldKeep = wantToday
+				}
+			}
+			guard shouldKeep else { continue }
+
+			if let parentID = item.parentFolderID, !keptFolderIDs.contains(parentID) {
+				item.parentFolderID = nil
+			}
+			let key = ContainerKey(
+				spaceID: item.spaceID,
+				section: item.section,
+				parentFolderID: item.parentFolderID
+			)
+			let sortOrder = nextSortOrderByContainer[key, default: 0]
+			nextSortOrderByContainer[key] = sortOrder + 1
+			item.sortOrder = sortOrder
+			filteredItems.append(item)
+		}
+
+		let keptIDStrings = Set(filteredItems.map { $0.id.uuidString })
+		let filteredProvenance = provenance.filter { record in
+			guard let targetID = record.targetID else { return false }
+			return keptIDStrings.contains(targetID)
+		}
+		return (filteredItems, filteredProvenance)
+	}
+}
+
 enum HTMLBookmarksImporter {
 	struct ParsedBookmarks {
 		var items: [SidebarItemRecord]
@@ -58,12 +132,17 @@ enum HTMLBookmarksImporter {
 			spaceID: space.id,
 			includeFavicons: selectedCategories.contains(.favicons)
 		)
+		let filtered = BookmarkCategoryFilter.filter(
+			items: parsed.items,
+			provenance: parsed.provenance,
+			selectedCategories: selectedCategories
+		)
 		var bundle = ImportBundle()
-		if !parsed.items.isEmpty && (selectedCategories.contains(.pinnedTabs) || selectedCategories.contains(.folders)) {
+		if !filtered.items.isEmpty {
 			bundle.spaces = [space]
-			bundle.items = parsed.items
+			bundle.items = filtered.items
 			bundle.activeSpaceID = space.id
-			bundle.provenance = parsed.provenance
+			bundle.provenance = filtered.provenance
 		}
 		if !parsed.favicons.isEmpty && selectedCategories.contains(.favicons) {
 			bundle.profilePayloads = [

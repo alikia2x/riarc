@@ -32,6 +32,7 @@ final class SidebarSplitRowCellView: NSTableCellView {
 
 	override init(frame frameRect: NSRect) {
 		super.init(frame: frameRect)
+		if #available(macOS 14.0, *) { clipsToBounds = false }
 		wantsLayer = true
 		layer?.masksToBounds = false
 
@@ -94,7 +95,8 @@ final class SidebarSplitRowCellView: NSTableCellView {
 
 		let previewIdx = splitPreviewSlotIndex
 		let effectivePaneCount = nodes.count + (previewIdx != nil ? 1 : 0)
-		orderedSlotViews = nodes.map { node in
+		let firstSlotIndent = CGFloat(self.depth) * SidebarAppearance.folderIndentWidth
+		orderedSlotViews = nodes.enumerated().map { idx, node in
 			let slot = slotViewsByID[node.id] ?? {
 				let created = SidebarSplitSlotView(itemID: node.id)
 				created.onToggleMute = { [weak self] id in self?.onToggleMute?(id) }
@@ -112,6 +114,7 @@ final class SidebarSplitRowCellView: NSTableCellView {
 				node: node,
 				groupID: groupID,
 				paneCount: effectivePaneCount,
+				leadingIndent: idx == 0 ? firstSlotIndent : 0,
 				context: context,
 				isHovered: hoveredSlotItemID == node.id,
 				isRightClickHighlighted: context.highlightedTarget == .splitSlot(groupID: groupID, itemID: node.id)
@@ -190,6 +193,25 @@ final class SidebarSplitRowCellView: NSTableCellView {
 		}
 	}
 
+	private var showsTopInsertionLine: Bool {
+		guard let ctx = context, case .before(let targetID) = ctx.dropTarget else { return false }
+		return nodes.contains { $0.id == targetID }
+	}
+
+	private var showsBottomInsertionLine: Bool {
+		guard let ctx = context else { return false }
+		if case .after(let targetID) = ctx.dropTarget {
+			return nodes.contains { $0.id == targetID }
+		}
+		if ctx.dropTarget == .endOfSection(.today, parentFolderID: nil),
+		   nodes.first?.section == .today,
+		   ctx.todayCount > 0,
+		   isLastRowInEnclosingOutlineView {
+			return true
+		}
+		return false
+	}
+
 	private func applyContainerVisuals(previewIndex: Int?) {
 		guard let ctx = context else { return }
 		CATransaction.begin()
@@ -232,9 +254,9 @@ final class SidebarSplitRowCellView: NSTableCellView {
 		let dividerColor = BrowserAppearance.resolveSRGB(colors.border).withAlphaComponent(showDividers ? 0.65 : 0.0).cgColor
 		for d in dividerViews { d.layer?.backgroundColor = dividerColor }
 
-		topInsertionLine.isHidden = !(nodes.first.map { ctx.dropTarget == .before($0.id) } ?? false)
+		topInsertionLine.isHidden = !showsTopInsertionLine
 		topInsertionLine.strokeColor = ctx.insertionStrokeColor
-		bottomInsertionLine.isHidden = !(nodes.last.map { ctx.dropTarget == .after($0.id) } ?? false)
+		bottomInsertionLine.isHidden = !showsBottomInsertionLine
 		bottomInsertionLine.strokeColor = ctx.insertionStrokeColor
 	}
 
@@ -255,12 +277,10 @@ final class SidebarSplitRowCellView: NSTableCellView {
 	override func layout() {
 		super.layout()
 		let outerPad = SidebarAppearance.outerHorizontalPadding
-		let indent = CGFloat(depth) * SidebarAppearance.folderIndentWidth
-		let leadingX = outerPad + indent
 		let halfSpace = SidebarAppearance.rowSpacing * 0.5
-		let pillW = max(0, bounds.width - outerPad * 2 - indent)
+		let pillW = max(0, bounds.width - outerPad * 2)
 		let pillH = SidebarAppearance.rowHeight
-		containerView.frame = NSRect(x: leadingX, y: halfSpace, width: pillW, height: pillH)
+		containerView.frame = NSRect(x: outerPad, y: halfSpace, width: pillW, height: pillH)
 
 		let previewIdx = splitPreviewSlotIndex
 		let count = max(1, orderedSlotViews.count + (previewIdx != nil ? 1 : 0))
@@ -280,7 +300,11 @@ final class SidebarSplitRowCellView: NSTableCellView {
 			}
 		}
 
-		topInsertionLine.frame = NSRect(x: leadingX, y: 0, width: pillW, height: 6.5)
-		bottomInsertionLine.frame = NSRect(x: leadingX, y: max(0, bounds.height - 6.5), width: pillW, height: 6.5)
+		let lineH = SidebarInsertionLineView.preferredHeight
+		let topLineY: CGFloat = isFirstRowInEnclosingOutlineView ? 0 : -lineH * 0.5
+		let bottomLineY: CGFloat = isLastRowInEnclosingOutlineView ? (bounds.height - 4.0) : (bounds.height - lineH * 0.5)
+		topInsertionLine.frame = NSRect(x: outerPad, y: topLineY, width: pillW, height: lineH)
+		bottomInsertionLine.frame = NSRect(x: outerPad, y: bottomLineY, width: pillW, height: lineH)
+		bottomInsertionLine.isHidden = !showsBottomInsertionLine
 	}
 }

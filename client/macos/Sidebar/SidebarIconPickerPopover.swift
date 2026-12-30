@@ -925,6 +925,7 @@ struct SidebarIconPickerPopover: View {
 	var showsReset: Bool = false
 	var resetLabel: String = "Reset"
 	var theme: SpaceTheme = .default
+	var isDarkSurfaceOverride: Bool? = nil
 	var onSelect: (String) -> Void
 	var onReset: (() -> Void)?
 	var onTintChange: ((String?) -> Void)?
@@ -943,6 +944,7 @@ struct SidebarIconPickerPopover: View {
 		showsReset: Bool = false,
 		resetLabel: String = "Reset",
 		theme: SpaceTheme = .default,
+		isDarkSurfaceOverride: Bool? = nil,
 		initialTab: SidebarIconPickerTab? = nil,
 		onSelect: @escaping (String) -> Void,
 		onReset: (() -> Void)? = nil,
@@ -954,6 +956,7 @@ struct SidebarIconPickerPopover: View {
 		self.showsReset = showsReset
 		self.resetLabel = resetLabel
 		self.theme = theme
+		self.isDarkSurfaceOverride = isDarkSurfaceOverride
 		self.onSelect = onSelect
 		self.onReset = onReset
 		self.onTintChange = onTintChange
@@ -964,8 +967,10 @@ struct SidebarIconPickerPopover: View {
 	}
 
 	private var isDarkSurface: Bool {
-		let sys = SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: environmentColorScheme)
-		return SidebarPopoverAppearance.isDark(for: theme, systemColorScheme: sys)
+		if let isDarkSurfaceOverride {
+			return isDarkSurfaceOverride
+		}
+		return SidebarPopoverAppearance.isDark(for: theme, systemColorScheme: environmentColorScheme)
 	}
 
 	private var trimmedQuery: String {
@@ -1205,7 +1210,7 @@ struct SidebarIconPickerPopover: View {
 
 			HStack(spacing: 7) {
 				ForEach(Array(SidebarAppearance.folderColorHexPresets.enumerated()), id: \.offset) { _, hex in
-					let isSelected = selection.wrappedValue == hex
+					let isSelected = selection.wrappedValue?.lowercased() == hex?.lowercased()
 					Button {
 						selection.wrappedValue = hex
 						onTintChange?(hex)

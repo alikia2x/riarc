@@ -295,6 +295,58 @@ final class JsDialogModalState: ObservableObject {
 	}
 }
 
+private struct ClampedScrollableMessageLayout: Layout {
+	let maxHeight: CGFloat
+
+	func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+		guard let textView = subviews.first else { return .zero }
+		let width = proposal.width ?? (400 - ArcModalPalette.cardHorizontalPadding * 2)
+		let natural = textView.sizeThatFits(ProposedViewSize(width: width, height: nil))
+		return CGSize(width: width, height: min(natural.height, maxHeight))
+	}
+
+	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+		guard subviews.count >= 2 else { return }
+		let natural = subviews[0].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+		let fitsWithoutScroll = natural.height <= maxHeight + 0.5
+		if fitsWithoutScroll {
+			subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+			subviews[1].place(at: bounds.origin, proposal: ProposedViewSize(width: 0, height: 0))
+		} else {
+			subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: 0, height: 0))
+			subviews[1].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+		}
+	}
+}
+
+struct JsDialogMessageContent: View {
+	let messageText: String
+	let isDark: Bool
+	var maxHeight: CGFloat = 260
+
+	var body: some View {
+		ClampedScrollableMessageLayout(maxHeight: maxHeight) {
+			Text(messageText)
+				.font(.system(size: 13))
+				.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+				.lineSpacing(2)
+				.fixedSize(horizontal: false, vertical: true)
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.clipped()
+
+			ScrollView(.vertical, showsIndicators: true) {
+				Text(messageText)
+					.font(.system(size: 13))
+					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+					.lineSpacing(2)
+					.fixedSize(horizontal: false, vertical: true)
+					.frame(maxWidth: .infinity, alignment: .leading)
+			}
+			.clipped()
+		}
+	}
+}
+
 struct JsDialogModalView: View {
 	@ObservedObject var state: JsDialogModalState
 	let onAccept: () -> Void
@@ -334,25 +386,7 @@ struct JsDialogModalView: View {
 					.fixedSize(horizontal: false, vertical: true)
 
 				if !messageText.isEmpty {
-					ViewThatFits(in: .vertical) {
-						Text(messageText)
-							.font(.system(size: 13))
-							.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
-							.lineSpacing(2)
-							.fixedSize(horizontal: false, vertical: true)
-							.frame(maxWidth: .infinity, alignment: .leading)
-
-						ScrollView(.vertical, showsIndicators: true) {
-							Text(messageText)
-								.font(.system(size: 13))
-								.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
-								.lineSpacing(2)
-								.fixedSize(horizontal: false, vertical: true)
-								.frame(maxWidth: .infinity, alignment: .leading)
-						}
-						.frame(height: 260)
-					}
-					.frame(maxHeight: 260)
+					JsDialogMessageContent(messageText: messageText, isDark: isDark)
 				}
 			}
 

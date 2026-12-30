@@ -149,6 +149,18 @@ extension BrowserSessionCoordinator {
 			)
 			return
 		}
+		if splitAndPeekController.shouldRouteToLittleArcOnOptionClick(
+			targetURL: rawURL,
+			modifierFlags: currentModifierFlagsProvider()
+		) {
+			closeUncommittedHandle(event.relatedTab, operation: "close transient popup routed to little arc")
+			_ = openLittleArc(
+				urlString: rawURL,
+				preferredProfileID: profileID,
+				preferredSpaceID: sourceItem?.spaceID
+			)
+			return
+		}
 		if shouldRoutePopupToPeek(
 			dispositionCode: event.code,
 			targetURL: rawURL,
@@ -187,7 +199,16 @@ extension BrowserSessionCoordinator {
 		          let itemID = state.tabRuntime.itemID(forHandle: event.tab),
 		          let item = state.item(for: itemID) {
 			let targetURL = event.url ?? ""
-			if shouldRouteToPeekOnNavigationPolicy(
+			if splitAndPeekController.shouldRouteToLittleArcOnOptionClick(
+				targetURL: targetURL,
+				modifierFlags: currentModifierFlagsProvider()
+			), openLittleArc(
+				urlString: targetURL,
+				preferredProfileID: item.profileID,
+				preferredSpaceID: item.spaceID
+			) != nil {
+				decision = RI_NAV_DECISION_CANCEL
+			} else if shouldRouteToPeekOnNavigationPolicy(
 				targetURL: targetURL,
 				sourceItem: item,
 				sourceVisibleURL: event.text

@@ -8,7 +8,7 @@ final class SpaceBarMenuAndPickerController {
 	private(set) var activePickerSpaceID: UUID?
 
 	private var iconPickerPresenter: AnchoredPanelPresenter?
-	private var themePickerPresenter: AnchoredPanelPresenter?
+	private(set) var themePickerController: SpaceThemePickerPanelController?
 	private var themePickerSpaceID: UUID?
 	private var suppressThemeCommit = false
 	private var pendingDraftTheme: SpaceTheme = .default
@@ -44,15 +44,21 @@ final class SpaceBarMenuAndPickerController {
 
 		let actions = SidebarSpaceMenuActions(
 			onChangeIcon: { [weak self, weak bar, weak anchorView] in
-				guard let self, let bar, let anchorView else { return }
-				self.presentIconPicker(for: spaceID, anchorView: anchorView, in: bar)
+				DispatchQueue.main.async {
+					guard let self, let bar, let anchorView else { return }
+					self.presentIconPicker(for: spaceID, anchorView: anchorView, in: bar)
+				}
 			},
 			onRename: { [weak bar] in
-				bar?.model?.requestRenameSpace(spaceID)
+				DispatchQueue.main.async {
+					bar?.model?.requestRenameSpace(spaceID)
+				}
 			},
 			onEditTheme: { [weak self, weak bar, weak anchorView] in
-				guard let self, let bar, let anchorView else { return }
-				self.presentThemePicker(for: spaceID, anchorView: anchorView, in: bar)
+				DispatchQueue.main.async {
+					guard let self, let bar, let anchorView else { return }
+					self.presentThemePicker(for: spaceID, anchorView: anchorView, in: bar)
+				}
 			},
 			onSelectProfile: { [weak bar] profileID in
 				bar?.model?.reassignSpaceProfile(spaceID, to: profileID)
@@ -123,6 +129,7 @@ final class SpaceBarMenuAndPickerController {
 			selectedIcon: iconBinding,
 			showsReset: !space.iconName.isEmpty,
 			theme: theme,
+			isDarkSurfaceOverride: isDark,
 			onSelect: { [weak self, weak bar] symbol in
 				self?.dismissIconPicker(in: bar)
 				bar?.model?.updateSpaceTheme(spaceID, theme: space.theme, iconName: symbol)
@@ -135,6 +142,7 @@ final class SpaceBarMenuAndPickerController {
 				self?.iconPickerPresenter?.resizeCard(to: newSize, preservingTopEdge: false)
 			}
 		)
+		.preferredColorScheme(isDark ? .dark : .light)
 		.background(
 			RoundedRectangle(cornerRadius: 12, style: .continuous)
 				.fill(isDark ? Color(.sRGB, red: 0.14, green: 0.14, blue: 0.16, opacity: 0.98) : Color.white)
@@ -186,7 +194,7 @@ final class SpaceBarMenuAndPickerController {
 	private func dismissIconPicker(in bar: SpaceBarView?) {
 		iconPickerPresenter?.hide(notify: false)
 		iconPickerPresenter = nil
-		if themePickerPresenter == nil {
+		if !(themePickerController?.isPresented ?? false) {
 			activePickerSpaceID = nil
 		}
 		bar?.syncSlotViewsAppearance()
@@ -194,7 +202,7 @@ final class SpaceBarMenuAndPickerController {
 
 	// MARK: - Theme Picker Presentation
 
-	private func presentThemePicker(
+	func presentThemePicker(
 		for spaceID: UUID,
 		anchorView: SpaceBarSlotView,
 		in bar: SpaceBarView
@@ -223,6 +231,13 @@ final class SpaceBarMenuAndPickerController {
 				if bar?.model?.snapshot.activeSpaceID == spaceID {
 					bar?.model?.previewTheme(updated)
 				}
+				if let bar {
+					let updatedDark = BrowserAppearance.chromeUsesDarkAppearance(
+						for: updated,
+						effectiveAppearance: bar.effectiveAppearance
+					)
+					self?.themePickerController?.updateShadowAppearance(isDark: updatedDark)
+				}
 			},
 			onCommit: { [weak self, weak bar] finalTheme in
 				guard let self else { return }
@@ -238,67 +253,45 @@ final class SpaceBarMenuAndPickerController {
 			}
 		)
 
-		let hosting = NSHostingView(rootView: pickerView)
-		hosting.sizingOptions = []
-		hosting.safeAreaRegions = []
-		let fitting = hosting.fittingSize
-		let panelSize = CGSize(
-			width: max(SidebarThemePickerPopover.panelWidth, fitting.width),
-			height: max(396, fitting.height)
+		let isDark = BrowserAppearance.chromeUsesDarkAppearance(
+			for: bar.activeTheme,
+			effectiveAppearance: bar.effectiveAppearance
 		)
-		let anchorInWindow = anchorView.convert(anchorView.bounds, to: nil)
-		let anchorInScreen = parentWindow.convertToScreen(anchorInWindow)
-		let sidebarInScreen = bar.superview.map { view in
-			parentWindow.convertToScreen(view.convert(view.bounds, to: nil))
-		}
-		let visibleScreen = AnchoredPlacementSolver.visibleScreenFrame(forAnchorRect: anchorInScreen, parentWindow: parentWindow)
-		let origin = FloatingThemePickerLayout.panelOrigin(
-			anchorFrameInScreen: anchorInScreen,
-			sidebarFrameInScreen: sidebarInScreen,
-			windowFrameInScreen: parentWindow.frame,
-			panelSize: panelSize,
-			visibleScreenFrame: visibleScreen
-		)
-		let cardFrame = NSRect(origin: origin, size: panelSize)
-		let isDark = BrowserAppearance.chromeUsesDarkAppearance(for: bar.activeTheme, effectiveAppearance: bar.effectiveAppearance)
-
-		let presenter = AnchoredPanelPresenter(configuration: Self.pickerPanelConfiguration(cornerRadius: 16))
-		presenter.onDismiss = { [weak self, weak bar] _ in
-			guard let self else { return }
-			let committedTheme = self.pendingDraftTheme
-			let targetSpaceID = self.themePickerSpaceID
-			let suppress = self.suppressThemeCommit
-			self.themePickerSpaceID = nil
-			self.themePickerPresenter = nil
-			if self.iconPickerPresenter == nil {
-				self.activePickerSpaceID = nil
-			}
-			self.suppressThemeCommit = false
-			bar?.syncSlotViewsAppearance()
-			if suppress {
-				bar?.model?.previewTheme(nil)
-			} else if let targetSpaceID {
-				bar?.model?.updateSpaceTheme(targetSpaceID, theme: committedTheme, iconName: nil)
-			}
-		}
-		themePickerPresenter = presenter
-		presenter.present(
-			cardContentView: hosting,
-			cardFrameInScreen: cardFrame,
+		let controller = SpaceThemePickerPanelController()
+		themePickerController = controller
+		controller.present(
+			content: pickerView,
+			anchorView: anchorView,
+			sidebarView: bar.superview,
 			parentWindow: parentWindow,
-			anchorControlView: anchorView,
-			isDark: isDark
+			isDark: isDark,
+			onDismiss: { [weak self, weak bar] reason in
+				guard let self else { return }
+				let committedTheme = self.pendingDraftTheme
+				let targetSpaceID = self.themePickerSpaceID
+				let shouldRevert = self.suppressThemeCommit || reason == .escapeKey
+				self.themePickerSpaceID = nil
+				if self.iconPickerPresenter == nil {
+					self.activePickerSpaceID = nil
+				}
+				self.suppressThemeCommit = shouldRevert
+				bar?.syncSlotViewsAppearance()
+				if shouldRevert {
+					bar?.model?.previewTheme(nil)
+				} else if let targetSpaceID {
+					bar?.model?.updateSpaceTheme(targetSpaceID, theme: committedTheme, iconName: nil)
+				}
+			}
 		)
 	}
 
 	private func dismissThemePicker(commit: Bool, in bar: SpaceBarView?) {
-		guard themePickerPresenter != nil else { return }
+		guard let controller = themePickerController, controller.isPresented else { return }
 		let targetSpaceID = themePickerSpaceID
 		let committedTheme = pendingDraftTheme
 		suppressThemeCommit = !commit
 		themePickerSpaceID = nil
-		themePickerPresenter?.hide(notify: false)
-		themePickerPresenter = nil
+		controller.dismiss(reason: .explicit, animated: false, notify: false)
 		if iconPickerPresenter == nil {
 			activePickerSpaceID = nil
 		}

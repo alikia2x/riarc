@@ -613,7 +613,7 @@ private struct TabSwitcherThumbnailView: View {
 
 	@ViewBuilder
 	private var splitPreviewContent: some View {
-		let panes = Array(item.splitPanes.prefix(3))
+		let panes = Array(item.splitPanes.prefix(SplitGroupRecord.maxPaneCount))
 		let count = max(1, panes.count)
 		let dividerColor = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
 		if item.splitOrientation == .vertical {

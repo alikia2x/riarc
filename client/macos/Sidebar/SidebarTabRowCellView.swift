@@ -74,6 +74,7 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 	override init(frame frameRect: NSRect) {
 		super.init(frame: frameRect)
+		if #available(macOS 14.0, *) { clipsToBounds = false }
 		wantsLayer = true
 		layer?.masksToBounds = false
 
@@ -321,9 +322,36 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		return !ctx.isDragged(node.id) && ctx.activeItemID == node.id && ctx.commandBarFocusTarget != .newTab
 	}
 
+	private var splitDropSlotIndex: Int? {
+		guard let node, let ctx = context, ctx.hasActiveDrag, let dropTarget = ctx.dropTarget else { return nil }
+		switch dropTarget {
+		case .splitWith(let id) where id == node.id:
+			return 1
+		case .splitAt(let targetID, let slotIndex) where targetID == node.id:
+			return slotIndex
+		default:
+			return nil
+		}
+	}
+
 	private var isSplitDropTarget: Bool {
+		splitDropSlotIndex != nil
+	}
+
+	private var isLeadingSplitDropPreview: Bool {
+		splitDropSlotIndex == 0
+	}
+
+	private var showsBottomInsertionLine: Bool {
 		guard let node, let ctx = context else { return false }
-		return ctx.dropTarget == .splitWith(node.id) && ctx.hasActiveDrag
+		if ctx.dropTarget == .after(node.id) { return true }
+		if ctx.dropTarget == .endOfSection(.today, parentFolderID: nil),
+		   node.section == .today,
+		   ctx.todayCount > 0,
+		   isLastRowInEnclosingOutlineView {
+			return true
+		}
+		return false
 	}
 
 	private var isResettableFaviconHovered: Bool {
@@ -355,7 +383,7 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		pillView.layer?.shadowColor = NSColor.black.cgColor
 		pillView.layer?.shadowOpacity = (active && !splitDrop) ? (colors.isDark ? 0.24 : 0.08) : 0
 		pillView.layer?.shadowRadius = 4
-		pillView.layer?.shadowOffset = CGSize(width: 0, height: 1)
+		pillView.layer?.shadowOffset = CGSize(width: 0, height: -1)
 
 		let contentAlpha: CGFloat = isDragged ? 0.30 : 1.0
 		faviconView.alphaValue = contentAlpha
@@ -367,7 +395,9 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		faviconView.configure(
 			customIconName: node.iconName, favicon: node.favicon, showsResetIcon: resetHovered,
 			resetPillColor: resetHovered ? colors.closeHover : .clear,
-			tint: resetHovered ? (active ? colors.activeTabText : colors.text) : (active ? colors.activeTabSecondaryText : colors.tabIcon)
+			tint: resetHovered ? (active ? colors.activeTabText : colors.text) : (active ? colors.activeTabSecondaryText : colors.tabIcon),
+			isDarkSurface: colors.isDark,
+			monochromeInk: active ? colors.activeTabText : colors.tabTitleText
 		)
 
 		let titleFont = NSFont.systemFont(ofSize: splitDrop ? SidebarAppearance.splitTabTitleFontSize : SidebarAppearance.tabTitleFontSize, weight: active ? .medium : .regular)
@@ -424,7 +454,7 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		}
 		topInsertionLine.isHidden = ctx.dropTarget != .before(node.id)
 		topInsertionLine.strokeColor = ctx.insertionStrokeColor
-		bottomInsertionLine.isHidden = ctx.dropTarget != .after(node.id)
+		bottomInsertionLine.isHidden = !showsBottomInsertionLine
 		bottomInsertionLine.strokeColor = ctx.insertionStrokeColor
 		setAccessibilityElement(true)
 		setAccessibilityRole(.button)
@@ -485,7 +515,9 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 			favicon: node.favicon,
 			showsResetIcon: false,
 			resetPillColor: .clear,
-			tint: ctx.colors.tabIcon
+			tint: ctx.colors.tabIcon,
+			isDarkSurface: ctx.colors.isDark,
+			monochromeInk: ctx.colors.tabTitleText
 		)
 	}
 
@@ -505,14 +537,24 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 		let depth = CGFloat(node?.depth ?? 0)
 		let splitDrop = isSplitDropTarget
-		let leadingX: CGFloat = splitDrop ? 9 : (SidebarAppearance.tabRowLeadingInset + depth * SidebarAppearance.folderIndentWidth)
+		let leadingSplitDrop = isLeadingSplitDropPreview
+		let leadingX: CGFloat
 		let contentMaxX: CGFloat
 		if splitDrop {
 			let halfW = max(1, (pillW - 7) * 0.5)
-			splitPreviewDivider.frame = NSRect(x: 2 + halfW + 1, y: (pillH - 18) * 0.5, width: 1, height: 18)
-			splitPreviewSlot.frame = NSRect(x: 2 + halfW + 3, y: 2, width: max(0, pillW - (2 + halfW + 3) - 2), height: max(1, pillH - 4))
-			contentMaxX = 2 + halfW - 6
+			let dividerX = 2 + halfW + 1
+			splitPreviewDivider.frame = NSRect(x: dividerX, y: (pillH - 18) * 0.5, width: 1, height: 18)
+			if leadingSplitDrop {
+				splitPreviewSlot.frame = NSRect(x: 2, y: 2, width: halfW, height: max(1, pillH - 4))
+				leadingX = dividerX + 3 + 7
+				contentMaxX = pillW - 6
+			} else {
+				splitPreviewSlot.frame = NSRect(x: dividerX + 2, y: 2, width: max(0, pillW - (dividerX + 2) - 2), height: max(1, pillH - 4))
+				leadingX = 9
+				contentMaxX = 2 + halfW - 6
+			}
 		} else {
+			leadingX = SidebarAppearance.tabRowLeadingInset + depth * SidebarAppearance.folderIndentWidth
 			var rightCursor = pillW - 6
 			if !closeButton.isHidden {
 				let frame = NSRect(x: max(leadingX, rightCursor - 24), y: (pillH - 24) * 0.5, width: 24, height: 24)
@@ -528,14 +570,21 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		faviconView.frame = NSRect(x: leadingX, y: (pillH - 16) * 0.5, width: 16, height: 16)
 		let textX = faviconView.frame.maxX + (splitDrop ? 5 : 11)
 		let textW = max(0, contentMaxX - textX)
+		let singleLineTitleY = ((pillH - 17) * 0.5).rounded(.toNearestOrAwayFromZero)
 		if !subtitleLabel.isHidden {
-			titleLabel.frame = NSRect(x: textX, y: 6, width: textW, height: 17)
-			subtitleLabel.frame = NSRect(x: textX, y: 23, width: textW, height: 14)
+			// pillView is unflipped (y=0 at bottom) so keep title above subtitle.
+			titleLabel.frame = NSRect(x: textX, y: max(0, pillH - 6 - 17), width: textW, height: 17)
+			subtitleLabel.frame = NSRect(x: textX, y: max(0, pillH - 23 - 14), width: textW, height: 14)
 		} else {
-			titleLabel.frame = NSRect(x: textX, y: (pillH - 17) * 0.5, width: textW, height: 17)
+			titleLabel.frame = NSRect(x: textX, y: singleLineTitleY, width: textW, height: 17)
 		}
-		inlineRenameField.frame = NSRect(x: textX, y: (pillH - 19) * 0.5, width: textW, height: 19)
-		topInsertionLine.frame = NSRect(x: outerPad, y: 0, width: pillW, height: 6.5)
-		bottomInsertionLine.frame = NSRect(x: outerPad, y: max(0, bounds.height - 6.5), width: pillW, height: 6.5)
+		inlineRenameField.frame = NSRect(x: textX, y: singleLineTitleY, width: textW, height: 17)
+
+		let lineH = SidebarInsertionLineView.preferredHeight
+		let topLineY: CGFloat = isFirstRowInEnclosingOutlineView ? 0 : -lineH * 0.5
+		let bottomLineY: CGFloat = isLastRowInEnclosingOutlineView ? (bounds.height - 4.0) : (bounds.height - lineH * 0.5)
+		topInsertionLine.frame = NSRect(x: outerPad, y: topLineY, width: pillW, height: lineH)
+		bottomInsertionLine.frame = NSRect(x: outerPad, y: bottomLineY, width: pillW, height: lineH)
+		bottomInsertionLine.isHidden = !showsBottomInsertionLine
 	}
 }

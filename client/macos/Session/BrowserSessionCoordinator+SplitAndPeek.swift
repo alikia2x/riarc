@@ -667,9 +667,9 @@ extension BrowserSessionCoordinator {
 		      !layout.sidebar.model.isLibraryPresented,
 		      !layout.sidebar.model.isCreatingSpace,
 		      let dragged = state.item(for: draggedItemID),
-		      dragged.kind == .tab, dragged.section != .favorite, let draggedSpaceID = dragged.spaceID,
+		      dragged.kind == .tab, dragged.section != .favorite, dragged.spaceID != nil,
 		      let active = state.activeItem,
-		      active.kind == .tab, active.section != .favorite, active.spaceID == draggedSpaceID else { return nil }
+		      active.kind == .tab, active.section != .favorite, active.spaceID != nil else { return nil }
 
 		if let group = state.activeSplitGroup {
 			let members = state.splitMembers(for: group.id)

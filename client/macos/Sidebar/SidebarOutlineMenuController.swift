@@ -90,10 +90,16 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 
 		menu.addItem(.separator())
 		addItem("Change Icon…", to: menu) { [weak self, weak anchorView] in
-			guard let self, let anchorView else { return }
-			self.iconPicker.presentTabIconPicker(for: clickedNode, anchorView: anchorView, theme: theme, appearance: appearance)
+			DispatchQueue.main.async {
+				guard let self, let anchorView else { return }
+				self.iconPicker.presentTabIconPicker(for: clickedNode, anchorView: anchorView, theme: theme, appearance: appearance)
+			}
 		}
-		addItem("Rename…", to: menu) { [weak self] in self?.onRequestInlineRename?(clickedNode.id) }
+		addItem("Rename…", to: menu) { [weak self] in
+			DispatchQueue.main.async {
+				self?.onRequestInlineRename?(clickedNode.id)
+			}
+		}
 		menu.addItem(.separator())
 		addItem("Duplicate", to: menu) { [weak model] in model?.duplicateItem(clickedNode.id) }
 		menu.addItem(buildTabMoveToSubmenu(node: clickedNode, model: model))
@@ -141,13 +147,17 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 		menu.addItem(.separator())
 
 		addItem("Change Icon…", to: menu) { [weak self, weak anchorView] in
-			guard let self, let anchorView else { return }
-			self.model?.dismissFolderPreview()
-			self.iconPicker.presentFolderIconPicker(for: node, anchorView: anchorView, theme: theme, appearance: appearance)
+			DispatchQueue.main.async {
+				guard let self, let anchorView else { return }
+				self.model?.dismissFolderPreview()
+				self.iconPicker.presentFolderIconPicker(for: node, anchorView: anchorView, theme: theme, appearance: appearance)
+			}
 		}
 		addItem("Rename…", to: menu) { [weak self] in
-			self?.model?.dismissFolderPreview()
-			self?.onRequestInlineRename?(node.id)
+			DispatchQueue.main.async {
+				self?.model?.dismissFolderPreview()
+				self?.onRequestInlineRename?(node.id)
+			}
 		}
 
 		if isPinnedFolder {
@@ -175,11 +185,21 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 		menu.delegate = self
 
 		addItem("Change Space Icon…", to: menu) { [weak self, weak anchorView] in
-			guard let self, let anchorView else { return }
-			self.iconPicker.presentSpaceIconPicker(for: space, anchorView: anchorView, theme: theme, appearance: appearance)
+			DispatchQueue.main.async {
+				guard let self, let anchorView else { return }
+				self.iconPicker.presentSpaceIconPicker(for: space, anchorView: anchorView, theme: theme, appearance: appearance)
+			}
 		}
-		addItem("Rename Space…", to: menu) { [weak model] in model?.requestRenameSpace(space.id) }
-		addItem("Edit Theme Color…", to: menu) { [weak model] in model?.requestEditActiveSpaceTheme() }
+		addItem("Rename Space…", to: menu) { [weak model] in
+			DispatchQueue.main.async {
+				model?.requestRenameSpace(space.id)
+			}
+		}
+		addItem("Edit Theme Color…", to: menu) { [weak model] in
+			DispatchQueue.main.async {
+				model?.requestEditActiveSpaceTheme()
+			}
+		}
 
 		let profileItem = NSMenuItem(title: "Set Profile", action: nil, keyEquivalent: "")
 		let profileMenu = NSMenu(title: "Set Profile")
@@ -251,10 +271,16 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 		menu.addItem(.separator())
 
 		addItem("Change Icon…", to: menu) { [weak self, weak anchorView] in
-			guard let self, let anchorView else { return }
-			self.iconPicker.presentTabIconPicker(for: node, anchorView: anchorView, theme: theme, appearance: appearance)
+			DispatchQueue.main.async {
+				guard let self, let anchorView else { return }
+				self.iconPicker.presentTabIconPicker(for: node, anchorView: anchorView, theme: theme, appearance: appearance)
+			}
 		}
-		addItem("Rename…", to: menu) { [weak self] in self?.onRequestInlineRename?(node.id) }
+		addItem("Rename…", to: menu) { [weak self] in
+			DispatchQueue.main.async {
+				self?.onRequestInlineRename?(node.id)
+			}
+		}
 		addItem(node.isMuted ? "Unmute" : "Mute", to: menu, enabled: canMute) { [weak model] in model?.toggleMute(node.id) }
 
 		if isPinned {
@@ -304,10 +330,16 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 		appendShareItem(to: menu, urlString: urlString)
 		menu.addItem(.separator())
 		addItem("Change Icon…", to: menu) { [weak self, weak anchorView] in
-			guard let self, let anchorView else { return }
-			self.iconPicker.presentTabIconPicker(for: pane, anchorView: anchorView, theme: theme, appearance: appearance)
+			DispatchQueue.main.async {
+				guard let self, let anchorView else { return }
+				self.iconPicker.presentTabIconPicker(for: pane, anchorView: anchorView, theme: theme, appearance: appearance)
+			}
 		}
-		addItem("Rename…", to: menu) { [weak self] in self?.onRequestInlineRename?(pane.id) }
+		addItem("Rename…", to: menu) { [weak self] in
+			DispatchQueue.main.async {
+				self?.onRequestInlineRename?(pane.id)
+			}
+		}
 		let canMute = pane.isLive && (pane.isAudible || pane.isMuted)
 		addItem(pane.isMuted ? "Unmute" : "Mute", to: menu, enabled: canMute) { [weak model] in model?.toggleMute(pane.id) }
 		if pane.section == .pinned { menu.addItem(buildEditPinnedSubmenu(node: pane, model: model)) }

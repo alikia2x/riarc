@@ -44,10 +44,15 @@ enum FirefoxImporter {
 					spaceID: space.id,
 					cancellation: cancellation
 				)
-				if !parsed.items.isEmpty {
+				let filtered = BookmarkCategoryFilter.filter(
+					items: parsed.items,
+					provenance: parsed.provenance,
+					selectedCategories: selectedCategories
+				)
+				if !filtered.items.isEmpty {
 					bundle.spaces.append(space)
-					bundle.items.append(contentsOf: parsed.items)
-					bundle.provenance.append(contentsOf: parsed.provenance)
+					bundle.items.append(contentsOf: filtered.items)
+					bundle.provenance.append(contentsOf: filtered.provenance)
 					if bundle.activeSpaceID == nil {
 						bundle.activeSpaceID = space.id
 					}

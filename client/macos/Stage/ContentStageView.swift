@@ -1370,11 +1370,13 @@ final class ContentStageView: NSView {
 			if peekContainerView.superview !== self {
 				addSubview(peekContainerView, positioned: .below, relativeTo: overlayHostView)
 			}
-			peekContainerView.frame = bounds
+			if peekContainerView.frame != bounds {
+				peekContainerView.frame = bounds
+			}
 			if !wasPresented {
 				peekContainerView.updateAppearance()
 				peekContainerView.presentAnimated()
-			} else {
+			} else if !peekContainerView.isExpanding {
 				peekContainerView.syncVisibilityAndLayout()
 			}
 		} else if peekContainerView.superview === self {

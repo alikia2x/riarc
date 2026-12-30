@@ -702,16 +702,6 @@ private final class StagePaneSplitOptionsNSView: NSView {
 	}
 }
 
-private struct StagePaneHeaderWidthPreferenceKey: PreferenceKey {
-	static var defaultValue: CGFloat = 420
-	static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-		let next = nextValue()
-		if next > 0 {
-			value = next
-		}
-	}
-}
-
 struct StagePaneExtensionsClusterView: View {
 	@ObservedObject var extensionsState: ExtensionsViewState
 	let isHoverRevealActive: Bool
@@ -742,27 +732,29 @@ struct StagePaneExtensionsClusterView: View {
 	}
 
 	var body: some View {
-		URLBarPinnedExtensionsView(
-			extensionsState: extensionsState,
-			availableWidth: availableWidth,
-			trailingControlsWidth: 230,
-			isHidden: !showPaneExtensions,
-			tabHandle: tabHandle.isValid ? tabHandle : nil,
-			hoverFill: headerTheme.hoverFill,
-			activeFill: headerTheme.activeFill,
-			fallbackIconColor: headerTheme.primaryInk,
-			buttonSize: ExtensionURLBarLayout.splitPaneButtonSize,
-			spacing: ExtensionURLBarLayout.splitPaneButtonSpacing,
-			cornerRadius: 6,
-			leadingPadding: StagePaneView.headerHorizontalPadding,
-			trailingPadding: StagePaneView.headerHorizontalPadding
-		)
-		.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showPaneExtensions))
-		.allowsHitTesting(showPaneExtensions)
-		.animation(
-			reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(),
-			value: showPaneExtensions
-		)
+		if showPaneExtensions {
+			URLBarPinnedExtensionsView(
+				extensionsState: extensionsState,
+				availableWidth: availableWidth,
+				trailingControlsWidth: 230,
+				isHidden: false,
+				tabHandle: tabHandle.isValid ? tabHandle : nil,
+				hoverFill: headerTheme.hoverFill,
+				activeFill: headerTheme.activeFill,
+				fallbackIconColor: headerTheme.primaryInk,
+				buttonSize: ExtensionURLBarLayout.splitPaneButtonSize,
+				spacing: ExtensionURLBarLayout.splitPaneButtonSpacing,
+				cornerRadius: 6,
+				leadingPadding: StagePaneView.headerHorizontalPadding,
+				trailingPadding: StagePaneView.headerHorizontalPadding
+			)
+			.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showPaneExtensions))
+			.allowsHitTesting(showPaneExtensions)
+			.animation(
+				reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(),
+				value: showPaneExtensions
+			)
+		}
 	}
 }
 
@@ -773,7 +765,6 @@ struct StagePaneHeaderView: View {
 	@State private var copiedRecently = false
 	@State private var siteControlsHovered = false
 	@State private var showingSiteControls = false
-	@State private var paneHeaderWidth: CGFloat = 420
 
 	private var headerTheme: StagePaneHeaderTheme {
 		model.resolvedHeaderTheme
@@ -798,78 +789,66 @@ struct StagePaneHeaderView: View {
 		return Text(result)
 	}
 
-	private var isCompactHeader: Bool {
-		paneHeaderWidth < 340
+	static func isCompactHeader(for width: CGFloat) -> Bool {
+		width < 340
 	}
 
-	private var isVeryCompactHeader: Bool {
-		paneHeaderWidth < 270
+	static func isVeryCompactHeader(for width: CGFloat) -> Bool {
+		width < 270
 	}
 
-	private var effectiveHorizontalPadding: CGFloat {
-		isCompactHeader ? 6 : StagePaneView.headerHorizontalPadding
+	static func effectiveHorizontalPadding(for width: CGFloat) -> CGFloat {
+		isCompactHeader(for: width) ? 6 : StagePaneView.headerHorizontalPadding
 	}
 
-	private var effectiveOuterSpacing: CGFloat {
-		isVeryCompactHeader ? 2 : (isCompactHeader ? 4 : 8)
+	static func effectiveOuterSpacing(for width: CGFloat) -> CGFloat {
+		isVeryCompactHeader(for: width) ? 2 : (isCompactHeader(for: width) ? 4 : 8)
 	}
 
-	private var effectiveButtonSpacing: CGFloat {
-		isVeryCompactHeader ? 2 : (isCompactHeader ? 4 : StagePaneView.toolbarButtonSpacing)
+	static func effectiveButtonSpacing(for width: CGFloat) -> CGFloat {
+		isVeryCompactHeader(for: width) ? 2 : (isCompactHeader(for: width) ? 4 : StagePaneView.toolbarButtonSpacing)
 	}
 
-	private var effectiveButtonWidth: CGFloat {
-		isVeryCompactHeader ? 22 : StagePaneView.toolbarButtonSize
+	static func effectiveButtonWidth(for width: CGFloat) -> CGFloat {
+		isVeryCompactHeader(for: width) ? 22 : StagePaneView.toolbarButtonSize
 	}
 
 	var body: some View {
-		ZStack(alignment: .bottom) {
-			HStack(spacing: effectiveOuterSpacing) {
-				HStack(spacing: effectiveButtonSpacing) {
-					if model.showsSidebarToggle {
-						StagePaneToolbarButton(
-							symbol: "sidebar.left",
-							tooltip: ArcTooltipContent.action(
-								"Show Sidebar",
-								commandID: "toggleSidebar",
-								fallbackCommand: .toggleSidebar
-							),
-							accessibilityLabel: "Show Sidebar",
-							symbolSize: 14.5,
-							symbolWeight: .regular,
-							foreground: headerTheme.primaryInk,
-							hoverFill: headerTheme.hoverFill,
-							enabled: true,
-							buttonWidth: effectiveButtonWidth
-						) {
-							model.onToggleSidebar?()
-						}
-					}
+		GeometryReader { geometry in
+			let headerWidth = geometry.size.width > 0 ? geometry.size.width : 420
+			let isCompactHeader = Self.isCompactHeader(for: headerWidth)
+			let isVeryCompactHeader = Self.isVeryCompactHeader(for: headerWidth)
+			let effectiveHorizontalPadding = Self.effectiveHorizontalPadding(for: headerWidth)
+			let effectiveOuterSpacing = Self.effectiveOuterSpacing(for: headerWidth)
+			let effectiveButtonSpacing = Self.effectiveButtonSpacing(for: headerWidth)
+			let effectiveButtonWidth = Self.effectiveButtonWidth(for: headerWidth)
 
-					SidebarNavigationHistoryButton(
-						direction: .back,
-						enabled: model.canGoBack,
-						foreground: headerTheme.primaryInk,
-						hoverFill: headerTheme.hoverFill,
-						isDarkSurface: model.colors.isDark,
-						navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
-						faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
-						faviconAsyncProvider: { url, completion in
-							if let sidebarModel = model.sidebarModel {
-								sidebarModel.requestFavicon(forURL: url, completion: completion)
-							} else {
-								completion(nil)
+			ZStack(alignment: .bottom) {
+				HStack(spacing: effectiveOuterSpacing) {
+					HStack(spacing: effectiveButtonSpacing) {
+						if model.showsSidebarToggle {
+							StagePaneToolbarButton(
+								symbol: "sidebar.left",
+								tooltip: ArcTooltipContent.action(
+									"Show Sidebar",
+									commandID: "toggleSidebar",
+									fallbackCommand: .toggleSidebar
+								),
+								accessibilityLabel: "Show Sidebar",
+								symbolSize: 14.5,
+								symbolWeight: .regular,
+								foreground: headerTheme.primaryInk,
+								hoverFill: headerTheme.hoverFill,
+								enabled: true,
+								buttonWidth: effectiveButtonWidth
+							) {
+								model.onToggleSidebar?()
 							}
-						},
-						onPrimaryClick: { model.onBack?() },
-						onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
-					)
-					.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
+						}
 
-					if !isVeryCompactHeader || model.canGoForward {
 						SidebarNavigationHistoryButton(
-							direction: .forward,
-							enabled: model.canGoForward,
+							direction: .back,
+							enabled: model.canGoBack,
 							foreground: headerTheme.primaryInk,
 							hoverFill: headerTheme.hoverFill,
 							isDarkSurface: model.colors.isDark,
@@ -882,264 +861,277 @@ struct StagePaneHeaderView: View {
 									completion(nil)
 								}
 							},
-							onPrimaryClick: { model.onForward?() },
+							onPrimaryClick: { model.onBack?() },
 							onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
 						)
 						.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
+
+						if !isVeryCompactHeader || model.canGoForward {
+							SidebarNavigationHistoryButton(
+								direction: .forward,
+								enabled: model.canGoForward,
+								foreground: headerTheme.primaryInk,
+								hoverFill: headerTheme.hoverFill,
+								isDarkSurface: model.colors.isDark,
+								navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
+								faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
+								faviconAsyncProvider: { url, completion in
+									if let sidebarModel = model.sidebarModel {
+										sidebarModel.requestFavicon(forURL: url, completion: completion)
+									} else {
+										completion(nil)
+									}
+								},
+								onPrimaryClick: { model.onForward?() },
+								onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
+							)
+							.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
+						}
+
+						if model.showsReloadButton {
+							StagePaneToolbarButton(
+								symbol: model.isLoading ? "xmark" : "arrow.clockwise",
+								tooltip: model.isLoading
+									? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
+									: ArcTooltipContent.action("Reload this page", commandID: "reload", fallbackCommand: .reload()),
+								accessibilityLabel: model.isLoading ? "Stop Loading Pane" : "Reload Pane",
+								symbolSize: 13,
+								symbolWeight: .medium,
+								foreground: headerTheme.primaryInk,
+								hoverFill: headerTheme.hoverFill,
+								enabled: true,
+								buttonWidth: effectiveButtonWidth
+							) {
+								model.onReload?()
+							}
+							.transition(.opacity)
+						}
 					}
+					.layoutPriority(2)
 
-					StagePaneToolbarButton(
-						symbol: model.isLoading ? "xmark" : "arrow.clockwise",
-						tooltip: model.isLoading
-							? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
-							: ArcTooltipContent.action("Reload this page", commandID: "reload", fallbackCommand: .reload()),
-						accessibilityLabel: model.isLoading ? "Stop Loading Pane" : "Reload Pane",
-						symbolSize: 13,
-						symbolWeight: .medium,
-						foreground: headerTheme.primaryInk,
-						hoverFill: headerTheme.hoverFill,
-						enabled: model.showsReloadButton,
-						buttonWidth: effectiveButtonWidth
-					) {
-						model.onReload?()
-					}
-					.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: model.showsReloadButton))
-					.allowsHitTesting(model.showsReloadButton)
-					.accessibilityHidden(!model.showsReloadButton)
-					.animation(
-						reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(),
-						value: model.showsReloadButton
-					)
-				}
-				.layoutPriority(1)
+					Color.clear
+						.frame(
+							minWidth: isCompactHeader ? 0 : 8,
+							idealWidth: isCompactHeader ? 0 : 8,
+							maxWidth: .infinity,
+							maxHeight: .infinity
+						)
+						.overlay(WindowTitlebarDragArea(onMouseDown: { model.onFocus?() }))
+						.layoutPriority(0)
 
-				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
-					.frame(minWidth: isCompactHeader ? 0 : 8, maxWidth: .infinity, maxHeight: .infinity)
-					.layoutPriority(0)
-
-				HStack(spacing: 0) {
-					if !model.isBlankURL && !isVeryCompactHeader {
-						StagePaneToolbarButton(
-							symbol: copiedRecently ? "checkmark" : "link",
-							tooltip: ArcTooltipContent.action(
-								"Copy URL",
-								commandID: "copyCleanURL",
-								fallbackCommand: .copyCleanURL
-							),
-							accessibilityLabel: "Copy Pane Link",
-							symbolSize: 12.5,
-							symbolWeight: .medium,
-							foreground: headerTheme.secondaryInk,
-							hoverFill: headerTheme.hoverFill,
-							enabled: true,
-							buttonWidth: 20
-						) {
-							model.onFocus?()
-							model.onCopyLink?()
-							copiedRecently = true
-							DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
-								copiedRecently = false
+					HStack(spacing: 0) {
+						if !model.isBlankURL && !isVeryCompactHeader {
+							StagePaneToolbarButton(
+								symbol: copiedRecently ? "checkmark" : "link",
+								tooltip: ArcTooltipContent.action(
+									"Copy URL",
+									commandID: "copyCleanURL",
+									fallbackCommand: .copyCleanURL
+								),
+								accessibilityLabel: "Copy Pane Link",
+								symbolSize: 12.5,
+								symbolWeight: .medium,
+								foreground: headerTheme.secondaryInk,
+								hoverFill: headerTheme.hoverFill,
+								enabled: true,
+								buttonWidth: 20
+							) {
+								model.onFocus?()
+								model.onCopyLink?()
+								copiedRecently = true
+								DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+									copiedRecently = false
+								}
 							}
 						}
-					}
 
-					Button {
-						ArcTooltipController.shared.hideImmediately()
-						model.onEditURL?()
-					} label: {
-						HStack(spacing: 5) {
-							if model.isBlankURL {
-								Image(systemName: "magnifyingglass")
-									.font(.system(size: 11.5, weight: .medium))
-									.foregroundColor(Color(nsColor: headerTheme.placeholderInk))
+						Button {
+							ArcTooltipController.shared.hideImmediately()
+							model.onEditURL?()
+						} label: {
+							HStack(spacing: 5) {
+								if model.isBlankURL {
+									Image(systemName: "magnifyingglass")
+										.font(.system(size: 11.5, weight: .medium))
+										.foregroundColor(Color(nsColor: headerTheme.placeholderInk))
+								}
+								attributedURLText
+									.lineLimit(1)
+									.truncationMode(.tail)
 							}
-							attributedURLText
-								.lineLimit(1)
-								.truncationMode(.tail)
-						}
-						.padding(.horizontal, isVeryCompactHeader ? 4 : 6)
-						.frame(height: StagePaneView.toolbarButtonSize)
-						.background(
-							RoundedRectangle(cornerRadius: 6, style: .continuous)
-								.fill(
-									(urlHovered || model.isEditingURL)
-										? Color(nsColor: headerTheme.hoverFill)
-										: Color.clear
-								)
-						)
-						.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.onHover { urlHovered = $0 }
-					.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: urlHovered)
-					.accessibilityLabel(Text("Pane Address: \(model.displayLabel)"))
-				}
-				.frame(minWidth: isCompactHeader ? 36 : 0)
-				.layoutPriority(1)
-
-				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
-					.frame(minWidth: isCompactHeader ? 0 : 8, maxWidth: .infinity, maxHeight: .infinity)
-					.layoutPriority(0)
-
-				HStack(spacing: effectiveButtonSpacing) {
-					if let extensionsState = model.sidebarModel?.extensionsState,
-					   !model.isBlankURL,
-					   !model.isEditingURL {
-						StagePaneExtensionsClusterView(
-							extensionsState: extensionsState,
-							isHoverRevealActive: model.isHoverRevealActive,
-							isFocused: model.isFocused,
-							tabHandle: model.tabHandle,
-							availableWidth: paneHeaderWidth,
-							headerTheme: headerTheme
-						)
-					}
-
-					Button {
-						ArcTooltipController.shared.hideImmediately()
-						model.onOpenSiteControls?()
-						if model.sidebarModel != nil {
-							showingSiteControls = true
-						}
-					} label: {
-						ArcSiteControlsIconView(
-							foreground: Color(nsColor: headerTheme.primaryInk),
-							width: 17,
-							height: 15
-						)
-						.scaleEffect(0.92)
-						.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
-						.background(
-							RoundedRectangle(cornerRadius: 6, style: .continuous)
-								.fill(
-									Color(
-										nsColor: showingSiteControls
-											? headerTheme.activeFill
-											: (siteControlsHovered && !model.isBlankURL ? headerTheme.hoverFill : .clear)
+							.padding(.horizontal, isVeryCompactHeader ? 4 : 6)
+							.frame(height: StagePaneView.toolbarButtonSize)
+							.background(
+								RoundedRectangle(cornerRadius: 6, style: .continuous)
+									.fill(
+										(urlHovered || model.isEditingURL)
+											? Color(nsColor: headerTheme.hoverFill)
+											: Color.clear
 									)
-								)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.onHover { urlHovered = $0 }
+						.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: urlHovered)
+						.accessibilityLabel(Text("Pane Address: \(model.displayLabel)"))
+					}
+					.frame(minWidth: 0)
+					.layoutPriority(1)
+
+					Color.clear
+						.frame(
+							minWidth: isCompactHeader ? 0 : 8,
+							idealWidth: isCompactHeader ? 0 : 8,
+							maxWidth: .infinity,
+							maxHeight: .infinity
 						)
-						.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.disabled(model.isBlankURL || !model.showsSiteControlsButton)
-					.opacity(
-						model.showsSiteControlsButton
-							? (model.isBlankURL ? 0.34 : 1.0)
-							: 0.0
-					)
-					.allowsHitTesting(model.showsSiteControlsButton)
-					.accessibilityHidden(!model.showsSiteControlsButton)
-					.onHover { siteControlsHovered = $0 }
-					.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: siteControlsHovered)
-					.animation(
-						reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(),
-						value: model.showsSiteControlsButton
-					)
-					.arcPillTooltip(
-						ArcTooltipContent(title: "Site Controls"),
-						isHovered: siteControlsHovered,
-						enabled: model.showsSiteControlsButton && !model.isBlankURL && !showingSiteControls
-					)
-					.accessibilityLabel(Text("Pane Site Controls"))
-					.background(
-						SiteControlsAnchorBridge { anchor in
-							model.siteControlsAnchorView = anchor
-						}
-					)
-					.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
-						if let sidebarModel = model.sidebarModel {
-							SidebarSiteControlsView(model: sidebarModel, isPresented: $showingSiteControls)
-								.sidebarPopoverAppearance(for: model.theme)
-						}
-					}
+						.overlay(WindowTitlebarDragArea(onMouseDown: { model.onFocus?() }))
+						.layoutPriority(0)
 
-					StagePaneSplitOptionsButton(
-						model: model,
-						foreground: headerTheme.primaryInk,
-						hoverFill: headerTheme.hoverFill,
-						activeFill: headerTheme.activeFill
-					)
-					.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
-					.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: model.showsSplitOptionsButton))
-					.allowsHitTesting(model.showsSplitOptionsButton)
-					.accessibilityHidden(!model.showsSplitOptionsButton)
-					.animation(
-						reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(),
-						value: model.showsSplitOptionsButton
-					)
+					HStack(spacing: effectiveButtonSpacing) {
+						if let extensionsState = model.sidebarModel?.extensionsState,
+						   !model.isBlankURL,
+						   !model.isEditingURL {
+							StagePaneExtensionsClusterView(
+								extensionsState: extensionsState,
+								isHoverRevealActive: model.isHoverRevealActive,
+								isFocused: model.isFocused,
+								tabHandle: model.tabHandle,
+								availableWidth: headerWidth,
+								headerTheme: headerTheme
+							)
+						}
 
-					StagePaneToolbarButton(
-						symbol: "xmark",
-						tooltip: ArcTooltipContent(title: "Remove Tab from Split View"),
-						accessibilityLabel: "Remove Tab from Split View",
-						symbolSize: 12,
-						symbolWeight: .medium,
-						foreground: headerTheme.primaryInk,
-						hoverFill: headerTheme.closeHoverFill,
-						enabled: true,
-						buttonWidth: effectiveButtonWidth
-					) {
-						model.onClose?()
+						if model.showsSiteControlsButton {
+							Button {
+								ArcTooltipController.shared.hideImmediately()
+								model.onOpenSiteControls?()
+								if model.sidebarModel != nil {
+									showingSiteControls = true
+								}
+							} label: {
+								ArcSiteControlsIconView(
+									foreground: Color(nsColor: headerTheme.primaryInk),
+									width: 17,
+									height: 15
+								)
+								.scaleEffect(0.92)
+								.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
+								.background(
+									RoundedRectangle(cornerRadius: 6, style: .continuous)
+										.fill(
+											Color(
+												nsColor: showingSiteControls
+													? headerTheme.activeFill
+													: (siteControlsHovered && !model.isBlankURL ? headerTheme.hoverFill : .clear)
+											)
+										)
+								)
+								.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+							}
+							.buttonStyle(.plain)
+							.focusable(false)
+							.disabled(model.isBlankURL)
+							.opacity(model.isBlankURL ? 0.34 : 1.0)
+							.onHover { siteControlsHovered = $0 }
+							.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: siteControlsHovered)
+							.arcPillTooltip(
+								ArcTooltipContent(title: "Site Controls"),
+								isHovered: siteControlsHovered,
+								enabled: !model.isBlankURL && !showingSiteControls
+							)
+							.accessibilityLabel(Text("Pane Site Controls"))
+							.background(
+								SiteControlsAnchorBridge { anchor in
+									model.siteControlsAnchorView = anchor
+								}
+							)
+							.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
+								if let sidebarModel = model.sidebarModel {
+									SidebarSiteControlsView(model: sidebarModel, isPresented: $showingSiteControls)
+										.sidebarPopoverAppearance(for: model.theme)
+								}
+							}
+							.transition(.opacity)
+						}
+
+						if model.showsSplitOptionsButton {
+							StagePaneSplitOptionsButton(
+								model: model,
+								foreground: headerTheme.primaryInk,
+								hoverFill: headerTheme.hoverFill,
+								activeFill: headerTheme.activeFill
+							)
+							.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
+							.transition(.opacity)
+						}
+
+						StagePaneToolbarButton(
+							symbol: "xmark",
+							tooltip: ArcTooltipContent(title: "Remove Tab from Split View"),
+							accessibilityLabel: "Remove Tab from Split View",
+							symbolSize: 12,
+							symbolWeight: .medium,
+							foreground: headerTheme.primaryInk,
+							hoverFill: headerTheme.closeHoverFill,
+							enabled: true,
+							buttonWidth: effectiveButtonWidth
+						) {
+							model.onClose?()
+						}
 					}
+					.layoutPriority(2)
 				}
-				.layoutPriority(1)
-			}
-			.padding(.horizontal, effectiveHorizontalPadding)
-			.frame(maxHeight: .infinity)
+				.animation(reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(), value: model.showsReloadButton)
+				.animation(reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(), value: model.showsSiteControlsButton)
+				.animation(reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(), value: model.showsSplitOptionsButton)
+				.padding(.horizontal, effectiveHorizontalPadding)
+				.frame(width: geometry.size.width > 0 ? geometry.size.width : nil, height: StagePaneView.toolbarHeight)
 
-			Rectangle()
-				.fill(Color(nsColor: headerTheme.borderColor))
-				.frame(height: 0.5)
+				Rectangle()
+					.fill(Color(nsColor: headerTheme.borderColor))
+					.frame(height: 0.5)
+			}
+			.frame(width: geometry.size.width > 0 ? geometry.size.width : nil, height: StagePaneView.toolbarHeight)
+			.clipped()
+			.overlay {
+				let verticalStripHeight = max(0, (StagePaneView.toolbarHeight - StagePaneView.toolbarButtonSize) * 0.5)
+				VStack(spacing: 0) {
+					WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+						.frame(height: verticalStripHeight)
+					HStack(spacing: 0) {
+						WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+							.frame(width: effectiveHorizontalPadding)
+						Spacer(minLength: 0)
+						WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+							.frame(width: effectiveHorizontalPadding)
+					}
+					.frame(maxHeight: .infinity)
+					WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+						.frame(height: max(0, verticalStripHeight - 0.5))
+				}
+				.padding(.bottom, 0.5)
+			}
+			.background(Color(nsColor: headerTheme.backgroundColor))
+			.contentShape(Rectangle())
+			.onHover { hovering in
+				model.isHeaderHovered = hovering
+			}
+			.onTapGesture {
+				model.onFocus?()
+			}
+			.onValueChange(of: showingSiteControls) { presented in
+				model.isSiteControlsPresented = presented
+			}
+			.onValueChange(of: model.isFocused) { focused in
+				if !focused {
+					showingSiteControls = false
+				}
+			}
 		}
 		.frame(height: StagePaneView.toolbarHeight)
-		.overlay {
-			let verticalStripHeight = max(0, (StagePaneView.toolbarHeight - StagePaneView.toolbarButtonSize) * 0.5)
-			VStack(spacing: 0) {
-				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
-					.frame(height: verticalStripHeight)
-				HStack(spacing: 0) {
-					WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
-						.frame(width: StagePaneView.headerHorizontalPadding)
-					Spacer(minLength: 0)
-					WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
-						.frame(width: StagePaneView.headerHorizontalPadding)
-				}
-				.frame(maxHeight: .infinity)
-				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
-					.frame(height: max(0, verticalStripHeight - 0.5))
-			}
-			.padding(.bottom, 0.5)
-		}
-		.background(
-			GeometryReader { geometry in
-				Color.clear
-					.preference(key: StagePaneHeaderWidthPreferenceKey.self, value: geometry.size.width)
-			}
-		)
-		.onPreferenceChange(StagePaneHeaderWidthPreferenceKey.self) { width in
-			if width > 0 && abs(paneHeaderWidth - width) > 0.5 {
-				paneHeaderWidth = width
-			}
-		}
-		.background(Color(nsColor: headerTheme.backgroundColor))
-		.contentShape(Rectangle())
-		.onHover { hovering in
-			model.isHeaderHovered = hovering
-		}
-		.onTapGesture {
-			model.onFocus?()
-		}
-		.onValueChange(of: showingSiteControls) { presented in
-			model.isSiteControlsPresented = presented
-		}
-		.onValueChange(of: model.isFocused) { focused in
-			if !focused {
-				showingSiteControls = false
-			}
-		}
 	}
 }
 
@@ -1556,19 +1548,32 @@ final class StageSplitDividerView: NSView {
 		updateAppearance()
 	}
 
+	static func pillColor(
+		for theme: SpaceTheme,
+		effectiveAppearance: NSAppearance?,
+		isDragging: Bool
+	) -> NSColor {
+		let usesLightInk = BrowserAppearance.usesLightBezelInk(
+			for: theme,
+			effectiveAppearance: effectiveAppearance
+		)
+		if usesLightInk {
+			return NSColor(white: 1.0, alpha: isDragging ? 0.80 : 0.62)
+		}
+		return NSColor(white: 0.0, alpha: isDragging ? 0.58 : 0.42)
+	}
+
 	private func updateAppearance() {
 		let isActive = isDragging || isHovered
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		pillLayer.isHidden = !isActive
 		if isActive {
-			let colors = BrowserAppearance.colors(for: effectiveAppearance)
-			if activeTheme.style == .default {
-				pillLayer.backgroundColor = colors.mutedText.withAlphaComponent(0.55).cgColor
-			} else {
-				let accent = colors.focusRingColor(for: activeTheme)
-				pillLayer.backgroundColor = accent.withAlphaComponent(0.55).cgColor
-			}
+			pillLayer.backgroundColor = Self.pillColor(
+				for: activeTheme,
+				effectiveAppearance: effectiveAppearance,
+				isDragging: isDragging
+			).cgColor
 		} else {
 			pillLayer.backgroundColor = NSColor.clear.cgColor
 		}

@@ -234,7 +234,7 @@ final class SidebarSpaceHoverPillController {
 		)
 		let measured = hostingController.sizeThatFits(in: proposal)
 		return NSSize(
-			width: max(60, measured.width.rounded(.up)),
+			width: min(SidebarSpaceHoverPillLayout.maxPanelWidth, max(60, measured.width.rounded(.up))),
 			height: max(36, measured.height.rounded(.up))
 		)
 	}
@@ -369,12 +369,13 @@ struct SidebarSpaceHoverPillCardView: View {
 					}
 				}
 				.fixedSize()
+				.layoutPriority(1)
 			}
 		}
 		.padding(.leading, 12)
 		.padding(.trailing, model.shortcutKeycaps.isEmpty ? 10 : 7)
 		.padding(.vertical, 5)
-		.fixedSize(horizontal: true, vertical: true)
+		.fixedSize(horizontal: false, vertical: true)
 		.background(
 			Capsule(style: .continuous)
 				.fill(surfaceFill)

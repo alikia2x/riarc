@@ -74,6 +74,11 @@ extension SidebarHistoryStreamContentView {
 				HistoryFilterPopoverContent(
 					filterState: filterState,
 					profileName: profileLabel,
+					profiles: sidebarModel.snapshot.profiles,
+					selectedProfileID: historyModel.activeProfileID ?? sidebarModel.snapshot.activeProfile?.id,
+					onSelectProfile: { profileID in
+						historyModel.selectProfile(profileID)
+					},
 					canClearHistory: historyModel.canClearHistory,
 					colors: colors,
 					onRequestClearAll: {

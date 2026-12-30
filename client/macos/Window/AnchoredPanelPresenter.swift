@@ -597,7 +597,7 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 
 	func handlePanelDidResignKey() {
 		updateKeyStatePin(isKey: false)
-		guard isVisible, !isDismissing, !isPinnedByInspector else { return }
+		guard isVisible, !isDismissing, !isPresentingKeyPanel, !isPinnedByInspector else { return }
 		if configuration.allowChildMenuWindows {
 			if menuTrackingDepth > 0 { return }
 			if let keyWin = NSApp?.keyWindow, isExemptChildOrMenuWindow(keyWin) { return }

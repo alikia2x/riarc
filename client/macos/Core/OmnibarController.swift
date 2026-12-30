@@ -210,7 +210,8 @@ final class OmnibarController {
 		suppressInlineAutocomplete: Bool,
 		suggestions: [CommandBarSuggestion],
 		hasOmnibarHandle: Bool,
-		isProfileReady: Bool
+		isProfileReady: Bool,
+		profileID: UUID? = nil
 	) -> OmnibarSubmitDecision {
 		let effectiveNewTab = (disposition == .newTab) ? true : newTab
 		let openInSplit = (disposition == .splitView) && canOpenInSplit
@@ -243,7 +244,7 @@ final class OmnibarController {
 				let isRejectedURLCandidate: Bool = {
 					guard !isExtensionOmnibox, rejectedInline, !trimmed.isEmpty, !isSearchCandidate else { return false }
 					if OmnibarRanking.isDirectURLInput(trimmed),
-					   let directURL = OmnibarRanking.fallbackNavigationURL(for: trimmed, preferences: preferences),
+					   let directURL = OmnibarRanking.fallbackNavigationURL(for: trimmed, preferences: preferences, profileID: profileID),
 					   let directCanonical = FaviconStore.canonicalURL(directURL),
 					   let candidateCanonical = FaviconStore.canonicalURL(candidateURL),
 					   directCanonical == candidateCanonical {
@@ -258,8 +259,8 @@ final class OmnibarController {
 
 				if isRejectedURLCandidate {
 					if !OmnibarRanking.isDirectURLInput(trimmed),
-					   preferences.usesCustomSearchURLRouting,
-					   let configuredURL = preferences.searchURL(for: trimmed) {
+					   preferences.usesCustomSearchURLRouting(forProfileID: profileID),
+					   let configuredURL = preferences.searchURL(for: trimmed, profileID: profileID) {
 						return .navigateURL(url: configuredURL, title: trimmed, newTab: effectiveNewTab, openInSplit: false)
 					}
 					if !OmnibarRanking.isDirectURLInput(trimmed),
@@ -281,10 +282,10 @@ final class OmnibarController {
 					break
 				}
 
-				if isSearchCandidate, preferences.usesCustomSearchURLRouting {
+				if isSearchCandidate, preferences.usesCustomSearchURLRouting(forProfileID: profileID) {
 					let queryText = candidateTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 						? trimmed : candidateTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-					if let configuredURL = preferences.searchURL(for: queryText) {
+					if let configuredURL = preferences.searchURL(for: queryText, profileID: profileID) {
 						return .navigateURL(url: configuredURL, title: queryText, newTab: effectiveNewTab, openInSplit: false)
 					}
 				}
@@ -304,7 +305,7 @@ final class OmnibarController {
 			return .waitForOmnibar(newTab: effectiveNewTab)
 		}
 
-		guard let fallbackURL = OmnibarRanking.fallbackNavigationURL(for: trimmed, preferences: preferences) else {
+		guard let fallbackURL = OmnibarRanking.fallbackNavigationURL(for: trimmed, preferences: preferences, profileID: profileID) else {
 			return .ignore
 		}
 		return .navigateURL(url: fallbackURL, title: trimmed, newTab: effectiveNewTab, openInSplit: openInSplit)

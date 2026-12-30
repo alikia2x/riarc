@@ -14,15 +14,14 @@ enum FavoriteGridSlot: Identifiable {
 	}
 }
 
-// MARK: - Strict Max-3-Column Favorites Layout Math & NSDraggingDestination
+// MARK: - Original Arc AppTray Favorites Layout Math & NSDraggingDestination
 
 extension FavoritesCollectionView {
-	static let gridColumnCount = 3
+	static let gridColumnCount = 4
+	static let minTileWidth: CGFloat = 47.0
 	static let horizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let bottomPadding: CGFloat = 8
 	static let emptyDropZoneHeight: CGFloat = 96
-	static let oneColumnMaxWidth: CGFloat = 120
-	static let twoColumnMaxWidth: CGFloat = 210
 	static let dragStartThreshold: CGFloat = 4.0
 
 	static func preferredHeight(for model: SidebarViewModel, totalWidth: CGFloat) -> CGFloat {
@@ -66,17 +65,17 @@ extension FavoritesCollectionView {
 	}
 
 	static func columnCount(for containerWidth: CGFloat) -> Int {
-		if containerWidth < oneColumnMaxWidth { return 1 }
-		if containerWidth < twoColumnMaxWidth { return 2 }
-		return gridColumnCount
+		let spacing = SidebarAppearance.favoriteGridSpacing
+		let widthCapacity = Int(floor((max(0, containerWidth) + spacing) / (minTileWidth + spacing)))
+		return max(1, min(gridColumnCount, widthCapacity))
 	}
 
 	static func columnCount(for itemCount: Int, containerWidth: CGFloat) -> Int {
 		guard itemCount > 0 else { return 1 }
 		let widthCapacity = columnCount(for: containerWidth)
-		if widthCapacity <= 1 || itemCount == 1 { return 1 }
-		let minRows = (itemCount + widthCapacity - 1) / widthCapacity
-		return max(1, min(gridColumnCount, (itemCount + minRows - 1) / minRows))
+		let maxCols = max(1, min(min(gridColumnCount, itemCount), widthCapacity))
+		let minRows = max(1, (itemCount + maxCols - 1) / maxCols)
+		return max(1, (itemCount + minRows - 1) / minRows)
 	}
 
 	static func dropTarget(

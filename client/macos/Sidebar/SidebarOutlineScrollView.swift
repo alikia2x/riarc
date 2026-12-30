@@ -133,7 +133,16 @@ final class ForwardingScrollView: NSScrollView {
 	}
 
 	override func scrollWheel(with event: NSEvent) {
-		if let handler = onHorizontalSwipeEvent, handler(event) {
+		if let handler = onHorizontalSwipeEvent {
+			if handler(event) {
+				return
+			}
+			// Authoritative swipe handler already evaluated this event; do not feed a
+			// duplicate axisLockController that can retain stale state after monitor-swallowed swipes.
+			if axisLockController.axisLock != .undecided || axisLockController.isTrackingHorizontal {
+				axisLockController.reset()
+			}
+			super.scrollWheel(with: event)
 			return
 		}
 		if !event.hasPreciseScrollingDeltas {

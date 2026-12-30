@@ -423,6 +423,11 @@ struct LayoutTests {
 		TestSuiteEntry(name: "Phase3BServicesTests", run: Phase3BServicesTests.runAll),
 		TestSuiteEntry(name: "Phase3CMultiWindowTests", run: Phase3CMultiWindowTests.runAll),
 		TestSuiteEntry(name: "Phase4APersistenceTests", run: Phase4APersistenceTests.runAll),
+		TestSuiteEntry(name: "ChromeAndURLBarInvariantTests", run: ChromeAndURLBarInvariantTests.runAll),
+		TestSuiteEntry(name: "SidebarCoreInvariantTests", run: SidebarCoreInvariantTests.runAll),
+		TestSuiteEntry(name: "DragAndSpaceBarInvariantTests", run: DragAndSpaceBarInvariantTests.runAll),
+		TestSuiteEntry(name: "PopoversAndStageInvariantTests", run: PopoversAndStageInvariantTests.runAll),
+		TestSuiteEntry(name: "LibraryAndSettingsInvariantTests", run: LibraryAndSettingsInvariantTests.runAll),
 		TestSuiteEntry(
 			name: "real-ui-invariants",
 			aliases: ["RealWindowUIInvariantTests"],
@@ -499,6 +504,7 @@ struct LayoutTests {
 		ArcTooltipController.shared.resetForTesting()
 		MainMenuController.resetShared()
 		LocalFileMetadataCache.shared.removeAll()
+		LibraryMediaHideStore.shared.unhideAll()
 		RunLoop.main.run(until: Date())
 	}
 

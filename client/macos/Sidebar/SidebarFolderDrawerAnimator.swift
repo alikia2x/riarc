@@ -43,10 +43,11 @@ final class SidebarFolderDrawerAnimator {
 	private(set) var generation: UInt64 = 0
 	private(set) var isAnimating: Bool = false
 	private(set) var lastCollapseRegime: CollapseRegime?
+	var allowsOffscreenAnimationForTesting: Bool = false
 	private var animatedRows: [WeakBox<NSTableRowView>] = []
 	private var hiddenChildRows: [WeakBox<NSTableRowView>] = []
 	private weak var activeOutlineView: NSOutlineView?
-	private weak var activeClipView: FolderDrawerClipView?
+	private(set) weak var activeClipView: FolderDrawerClipView?
 	private var pendingCollapseCommit: (() -> Void)?
 
 	static func collapseRegime(remainingScrollBelow: CGFloat, drawerHeight: CGFloat) -> CollapseRegime {
@@ -83,10 +84,10 @@ final class SidebarFolderDrawerAnimator {
 		cancelAndSnapToFinalState()
 
 		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		let outlineAllowsOffscreen = (outlineView as? SidebarOutlineView)?.allowsOffscreenAnimationForTesting == true
 		let canAnimate = animated
 			&& !reduceMotion
-			&& outlineView.window?.isVisible == true
-			&& NSApp?.activationPolicy() != .prohibited
+			&& (outlineView.window?.isVisible == true || allowsOffscreenAnimationForTesting || outlineAllowsOffscreen)
 		guard canAnimate else {
 			CATransaction.begin()
 			CATransaction.setDisableActions(true)
@@ -177,15 +178,16 @@ final class SidebarFolderDrawerAnimator {
 		let regime = Self.collapseRegime(remainingScrollBelow: remainingScrollBelow, drawerHeight: drawerHeight)
 		lastCollapseRegime = regime
 
-		let snapshotRect = NSRect(x: 0, y: folderRect.maxY, width: outlineView.bounds.width, height: visibleHeight)
-		guard let image = snapshotVisibleChildren(in: snapshotRect, of: outlineView) else {
-			commitCollapse()
-			return
-		}
 		let scale = outlineView.window?.backingScaleFactor ?? 2.0
 
 		switch regime {
 		case .scrollable:
+			let snapshotRect = NSRect(x: 0, y: folderRect.maxY, width: outlineView.bounds.width, height: visibleHeight)
+			guard let image = snapshotVisibleChildren(in: snapshotRect, of: outlineView) else {
+				commitCollapse()
+				return
+			}
+
 			// Regime A: commit collapse & materialize newly exposed bottom rows FIRST.
 			CATransaction.begin()
 			CATransaction.setDisableActions(true)
@@ -217,10 +219,32 @@ final class SidebarFolderDrawerAnimator {
 			)
 
 		case .nearScrollBottom:
-			// Regime B: commit collapse and clamp scroll origin FIRST so invisible child rows
-			// cannot absorb clicks mid-animation, then animate both upper rows (-scrollShift -> 0)
-			// and lower rows (drawerHeight - scrollShift -> 0) so every row starts at its exact
-			// pre-collapse visual position and lands at identity with zero end-of-animation jump.
+			// Regime B: snapshot the FULL drawerHeight (including off-viewport child rows when
+			// visibleHeight < drawerHeight) so the bottom of the collapsing children stays glued
+			// 1:1 to the top of lowerRows with zero blank void at every intermediate frame.
+			let fullDrawerHeight = drawerHeight
+			let fullImage: CGImage?
+			if fullDrawerHeight <= visibleHeight + 0.5 {
+				let snapshotRect = NSRect(x: 0, y: folderRect.maxY, width: outlineView.bounds.width, height: fullDrawerHeight)
+				fullImage = snapshotVisibleChildren(in: snapshotRect, of: outlineView)
+			} else {
+				fullImage = snapshotFullDrawerChildren(
+					childRows: childRows,
+					folderBottomY: folderRect.maxY,
+					drawerHeight: fullDrawerHeight,
+					in: outlineView
+				)
+			}
+			guard let image = fullImage else {
+				commitCollapse()
+				return
+			}
+
+			// Commit collapse and clamp scroll origin FIRST so invisible child rows cannot absorb
+			// clicks mid-animation, then animate upper rows (-scrollShift -> 0), clipView frame
+			// (-scrollShift -> 0), clipView content (0 -> -drawerHeight), and lower rows
+			// (drawerHeight - scrollShift -> 0) so every row starts at its exact pre-collapse
+			// visual position and meets with 0.0pt gap at every progress p in [0, 1].
 			let scrollView = outlineView.enclosingScrollView
 			let oldScrollY = scrollView?.contentView.bounds.origin.y ?? 0
 
@@ -242,7 +266,7 @@ final class SidebarFolderDrawerAnimator {
 			CATransaction.commit()
 
 			let scrollShift = max(0, oldScrollY - newScrollY)
-			let lowerFromY = drawerHeight - scrollShift
+			let lowerFromY = fullDrawerHeight - scrollShift
 			let upperFromY = -scrollShift
 
 			let resolvedFolderRow = outlineView.row(forItem: item)
@@ -254,7 +278,7 @@ final class SidebarFolderDrawerAnimator {
 			isAnimating = true
 
 			let postFolderRect = outlineView.rect(ofRow: resolvedFolderRow)
-			let postClipRect = NSRect(x: 0, y: postFolderRect.maxY, width: outlineView.bounds.width, height: visibleHeight)
+			let postClipRect = NSRect(x: 0, y: postFolderRect.maxY, width: outlineView.bounds.width, height: fullDrawerHeight)
 			let clipView = FolderDrawerClipView(frame: postClipRect, image: image, scale: scale)
 			outlineView.addSubview(clipView)
 			activeClipView = clipView
@@ -270,7 +294,7 @@ final class SidebarFolderDrawerAnimator {
 			}
 			CATransaction.setDisableActions(true)
 			clipView.layer?.transform = CATransform3DIdentity
-			clipView.contentLayer.transform = CATransform3DMakeTranslation(0, -visibleHeight, 0)
+			clipView.contentLayer.transform = CATransform3DMakeTranslation(0, -fullDrawerHeight, 0)
 			for row in upperRows {
 				row.wantsLayer = true
 				row.layer?.transform = CATransform3DIdentity
@@ -289,7 +313,7 @@ final class SidebarFolderDrawerAnimator {
 					row.layer?.add(upperSpring, forKey: "folderDrawerSlide")
 				}
 			}
-			clipView.contentLayer.add(Self.drawerSpringAnimation(from: 0, to: -visibleHeight), forKey: "folderDrawerClip")
+			clipView.contentLayer.add(Self.drawerSpringAnimation(from: 0, to: -fullDrawerHeight), forKey: "folderDrawerClip")
 			if abs(lowerFromY) > 0.25 {
 				let lowerSpring = Self.drawerSpringAnimation(from: lowerFromY, to: 0)
 				for row in lowerRows {
@@ -464,5 +488,62 @@ final class SidebarFolderDrawerAnimator {
 		guard let rep = outlineView.bitmapImageRepForCachingDisplay(in: rect) else { return nil }
 		outlineView.cacheDisplay(in: rect, to: rep)
 		return rep.cgImage
+	}
+
+	private func snapshotFullDrawerChildren(
+		childRows: Range<Int>,
+		folderBottomY: CGFloat,
+		drawerHeight: CGFloat,
+		in outlineView: NSOutlineView
+	) -> CGImage? {
+		let width = outlineView.bounds.width
+		guard width > 1, drawerHeight > 1, drawerHeight <= 4096 else {
+			return snapshotVisibleChildren(
+				in: NSRect(x: 0, y: folderBottomY, width: width, height: min(drawerHeight, max(1, outlineView.visibleRect.maxY - folderBottomY))),
+				of: outlineView
+			)
+		}
+		let scale = max(1.0, outlineView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+		let pixW = max(1, Int(ceil(width * scale)))
+		let pixH = max(1, Int(ceil(drawerHeight * scale)))
+		guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+		      let cgCtx = CGContext(
+		      	data: nil,
+		      	width: pixW,
+		      	height: pixH,
+		      	bitsPerComponent: 8,
+		      	bytesPerRow: pixW * 4,
+		      	space: colorSpace,
+		      	bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+		      ) else {
+			return nil
+		}
+		cgCtx.scaleBy(x: scale, y: scale)
+
+		for row in childRows {
+			let rowRect = outlineView.rect(ofRow: row)
+			guard rowRect.width > 1, rowRect.height > 1 else { continue }
+			guard let rowView = outlineView.rowView(atRow: row, makeIfNecessary: true) else { continue }
+			if outlineView.view(atColumn: 0, row: row, makeIfNecessary: true) != nil {
+				rowView.frame = rowRect
+				rowView.layoutSubtreeIfNeeded()
+			}
+			guard let rowRep = rowView.bitmapImageRepForCachingDisplay(in: rowView.bounds) else { continue }
+			rowView.cacheDisplay(in: rowView.bounds, to: rowRep)
+			guard let rowCG = rowRep.cgImage else { continue }
+
+			// Composite in point coordinates (cgCtx is already scaled by `scale`, y=0 at bottom):
+			let offsetFromTop = rowRect.minY - folderBottomY
+			let cgY = drawerHeight - offsetFromTop - rowRect.height
+			let destRect = CGRect(
+				x: rowRect.minX,
+				y: cgY,
+				width: rowRect.width,
+				height: rowRect.height
+			)
+			cgCtx.draw(rowCG, in: destRect)
+		}
+
+		return cgCtx.makeImage()
 	}
 }

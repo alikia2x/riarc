@@ -61,6 +61,7 @@ final class ArcFolderIconNSView: NSView {
 		}
 	}
 	var colors: BrowserColors = BrowserColors(isDark: false) { didSet { updateLayerAppearance() } }
+	var theme: SpaceTheme = .default { didSet { updateLayerAppearance() } }
 	var customIconName: String? { didSet { updateIconMode() } }
 	var tintColor: NSColor? { didSet { updateLayerAppearance() } }
 
@@ -82,6 +83,7 @@ final class ArcFolderIconNSView: NSView {
 
 	override init(frame frameRect: NSRect) {
 		super.init(frame: frameRect)
+		if #available(macOS 14.0, *) { clipsToBounds = false }
 		wantsLayer = true
 		layer?.masksToBounds = false
 		configureLayers()
@@ -233,6 +235,16 @@ final class ArcFolderIconNSView: NSView {
 		updateLayerTransforms(animated: false)
 	}
 
+	private func darkSurfaceBaseColor() -> NSColor {
+		if theme.style != .default, let first = theme.colors.first {
+			let base = NSColor(srgbRed: first.red, green: first.green, blue: first.blue, alpha: 1.0)
+			// Keep front pocket harmonized with colorful dark Space gradients while staying
+			// deep enough to preserve clear separation against the lighter back plate.
+			return base.blended(withFraction: 0.28, of: NSColor(white: 0.08, alpha: 1.0)) ?? base
+		}
+		return NSColor(srgbRed: 0.16, green: 0.16, blue: 0.175, alpha: 1.0)
+	}
+
 	private func updateLayerAppearance() {
 		let stroke: NSColor
 		let backFill: NSColor
@@ -241,9 +253,10 @@ final class ArcFolderIconNSView: NSView {
 		if let tintColor {
 			stroke = BrowserAppearance.resolveSRGB(tintColor)
 			if colors.isDark {
-				backFill = BrowserAppearance.resolveSRGB(tintColor.withAlphaComponent(0.55))
+				let darkBase = darkSurfaceBaseColor()
+				backFill = BrowserAppearance.resolveSRGB(tintColor.withAlphaComponent(0.50))
 				frontFill = BrowserAppearance.resolveSRGB(
-					(tintColor.blended(withFraction: 0.86, of: .black) ?? NSColor(white: 0.05, alpha: 1.0))
+					(tintColor.blended(withFraction: 0.62, of: darkBase) ?? darkBase).withAlphaComponent(0.94)
 				)
 			} else {
 				backFill = BrowserAppearance.resolveSRGB(tintColor.withAlphaComponent(0.22))
@@ -252,9 +265,12 @@ final class ArcFolderIconNSView: NSView {
 				)
 			}
 		} else if colors.isDark {
-			stroke = BrowserAppearance.resolveSRGB(NSColor(white: 0.945, alpha: 1.0))
-			backFill = BrowserAppearance.resolveSRGB(NSColor(white: 0.62, alpha: 1.0))
-			frontFill = BrowserAppearance.resolveSRGB(NSColor(white: 0.05, alpha: 1.0))
+			let darkBase = darkSurfaceBaseColor()
+			stroke = BrowserAppearance.resolveSRGB(NSColor(white: 0.92, alpha: 0.92))
+			backFill = BrowserAppearance.resolveSRGB(
+				(darkBase.blended(withFraction: 0.40, of: .white) ?? NSColor(white: 0.46, alpha: 1.0)).withAlphaComponent(0.92)
+			)
+			frontFill = BrowserAppearance.resolveSRGB(darkBase.withAlphaComponent(0.94))
 		} else {
 			stroke = BrowserAppearance.resolveSRGB(NSColor(white: 0.0, alpha: 0.56))
 			backFill = BrowserAppearance.resolveSRGB(NSColor(white: 0.0, alpha: 0.13))
@@ -341,7 +357,7 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 	var onCancelRename: ((UUID) -> Void)?
 	var onRestoreWebFocus: (() -> Void)?
 
-	private let pillView = NSView(frame: .zero)
+	private let pillView = FolderRowPillView(frame: .zero)
 	private let folderIconView = ArcFolderIconNSView(frame: .zero)
 	private let titleLabel = NSTextField(labelWithString: "")
 	let inlineRenameField = OmnibarNSTextField(frame: .zero)
@@ -353,6 +369,7 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 	override init(frame frameRect: NSRect) {
 		super.init(frame: frameRect)
+		if #available(macOS 14.0, *) { clipsToBounds = false }
 		wantsLayer = true
 		layer?.masksToBounds = false
 
@@ -556,11 +573,18 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		if isDragged {
 			fill = colors.isDark ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.04)
 		} else if isDropInto {
-			fill = colors.isDark ? NSColor(white: 1, alpha: 0.26) : NSColor(white: 0, alpha: 0.14)
+			fill = colors.isDark ? NSColor(white: 1, alpha: 0.18) : NSColor(white: 0, alpha: 0.09)
 		} else {
 			fill = effectiveHover ? colors.hover : .clear
 		}
 		pillView.layer?.backgroundColor = BrowserAppearance.resolveSRGB(fill).cgColor
+		pillView.layer?.borderWidth = isDropInto ? 1.5 : 0
+		if isDropInto {
+			let ringColor = ctx.insertionStrokeColor.withAlphaComponent(colors.isDark ? 0.90 : 0.85)
+			pillView.layer?.borderColor = BrowserAppearance.resolveSRGB(ringColor).cgColor
+		} else {
+			pillView.layer?.borderColor = nil
+		}
 
 		let contentAlpha: CGFloat = isDragged ? 0.30 : 1.0
 		folderIconView.alphaValue = contentAlpha
@@ -573,6 +597,7 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 			folderIconView.isOpen = !node.isCollapsed
 		}
 		folderIconView.colors = colors
+		folderIconView.theme = ctx.theme
 		folderIconView.customIconName = node.iconName
 		folderIconView.tintColor = SidebarAppearance.color(fromHex: node.colorTintHex)
 
@@ -599,6 +624,8 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		CATransaction.setDisableActions(true)
 		defer { CATransaction.commit() }
 		pillView.layer?.backgroundColor = NSColor.clear.cgColor
+		pillView.layer?.borderWidth = 0
+		pillView.layer?.borderColor = nil
 		topInsertionLine.isHidden = true
 		bottomInsertionLine.isHidden = true
 	}
@@ -623,10 +650,18 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		let trailingMaxX = pillW - 10
 		let textX = SidebarAppearance.tabRowLeadingInset + 16 + 11 + indent
 		let textW = max(0, trailingMaxX - textX)
-		titleLabel.frame = NSRect(x: textX, y: (pillH - 17) * 0.5, width: textW, height: 17)
-		inlineRenameField.frame = NSRect(x: textX, y: (pillH - 19) * 0.5, width: textW, height: 19)
+		let titleY = ((pillH - 17) * 0.5).rounded(.toNearestOrAwayFromZero)
+		titleLabel.frame = NSRect(x: textX, y: titleY, width: textW, height: 17)
+		inlineRenameField.frame = NSRect(x: textX, y: titleY, width: textW, height: 17)
 
-		topInsertionLine.frame = NSRect(x: outerPad, y: 0, width: pillW, height: 6.5)
-		bottomInsertionLine.frame = NSRect(x: outerPad, y: max(0, bounds.height - 6.5), width: pillW, height: 6.5)
+		let lineH = SidebarInsertionLineView.preferredHeight
+		let topLineY: CGFloat = isFirstRowInEnclosingOutlineView ? 0 : -lineH * 0.5
+		let bottomLineY: CGFloat = isLastRowInEnclosingOutlineView ? (bounds.height - 4.0) : (bounds.height - lineH * 0.5)
+		topInsertionLine.frame = NSRect(x: outerPad, y: topLineY, width: pillW, height: lineH)
+		bottomInsertionLine.frame = NSRect(x: outerPad, y: bottomLineY, width: pillW, height: lineH)
 	}
+}
+
+private final class FolderRowPillView: NSView {
+	override var isFlipped: Bool { true }
 }

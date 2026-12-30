@@ -56,7 +56,7 @@ extension StageFullHistoryView {
 						)
 					}
 				}
-				.padding(.top, 20)
+				.padding(.top, SidebarLibraryView.trafficLightTopClearance)
 
 				if let activeSite = filterState.activeSiteBadge {
 					let matchingCount = HistoryBrowserEngine.entriesForDomain(activeSite, in: historyModel.entries).count

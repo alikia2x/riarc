@@ -480,9 +480,11 @@ final class AppUpdaterController: ObservableObject {
 
 		let channel = preferences.updateChannel
 		guard let feedURL = configuration.feedURL(for: channel) else {
-			let checkedAt = now()
-			lastCheckedAt = checkedAt
-			state = .upToDate(checkedAt: checkedAt)
+			if userInitiated {
+				state = .failed(message: "Update checks are not configured for this build.")
+			} else {
+				state = .idle
+			}
 			return
 		}
 

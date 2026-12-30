@@ -751,13 +751,17 @@ struct LittleArcMoveMenuPopover: View {
 								RoundedRectangle(cornerRadius: 6, style: .continuous)
 									.fill(dotColor.opacity(isDark ? 0.28 : 0.16))
 									.frame(width: 24, height: 24)
-								if space.iconName.count == 1 || space.iconName.unicodeScalars.first?.properties.isEmojiPresentation == true {
-									Text(space.iconName)
-										.font(.system(size: 12))
-								} else {
-									Image(systemName: space.iconName.isEmpty ? "circle.fill" : space.iconName)
-										.font(.system(size: 11.5, weight: .semibold))
+								if space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+									Image(systemName: "circle.fill")
+										.font(.system(size: 10, weight: .semibold))
 										.foregroundColor(dotColor)
+								} else {
+									SidebarSpaceIconView(
+										iconName: space.iconName,
+										size: 13,
+										weight: .semibold,
+										color: dotColor
+									)
 								}
 							}
 

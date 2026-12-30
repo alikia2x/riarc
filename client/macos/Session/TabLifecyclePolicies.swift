@@ -7,11 +7,25 @@ enum AutoArchiveEvaluator {
 		exemptionsByItemID: [UUID: TabExemptionFlags],
 		now: Date
 	) -> [UUID] {
-		guard let threshold = schedule.timeInterval else {
-			return []
-		}
-		return snapshot.items.compactMap { item in
+		staleTodayTabIDs(
+			snapshot: snapshot,
+			scheduleForProfile: { _ in schedule },
+			exemptionsByItemID: exemptionsByItemID,
+			now: now
+		)
+	}
+
+	static func staleTodayTabIDs(
+		snapshot: WorkspaceSnapshot,
+		scheduleForProfile: (UUID) -> AutoArchiveSchedule,
+		exemptionsByItemID: [UUID: TabExemptionFlags],
+		now: Date
+	) -> [UUID] {
+		snapshot.items.compactMap { item in
 			guard item.section == .today, item.kind == .tab else {
+				return nil
+			}
+			guard let threshold = scheduleForProfile(item.profileID).timeInterval else {
 				return nil
 			}
 			if exemptionsByItemID[item.id]?.isProtected == true {

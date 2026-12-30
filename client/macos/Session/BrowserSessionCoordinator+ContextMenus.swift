@@ -644,33 +644,34 @@ extension BrowserSessionCoordinator {
 		openInPeek: Bool = false,
 		openInSplit: Bool = false
 	) {
-		if action == RI_CONTEXT_ACTION_SEARCH_WEB,
-		   preferences.usesCustomSearchURLRouting,
-		   let searchURL = preferences.searchURL(for: selectionText) {
-			dismissContextMenuRequest(tabHandle, requestID: requestID)
+		if action == RI_CONTEXT_ACTION_SEARCH_WEB {
 			let sourceItem = state.item(forHandle: tabHandle)
 			let profileID = sourceItem?.profileID
 				?? (tabHandle == state.activePeekTabHandle ? state.activePeek?.profileID : nil)
 				?? state.activeSpace?.profileID
-			if let profileID,
-			   state.isProfileReady(profileID),
-			   let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
-				var outTab: ri_handle = 0
-				let status = searchURL.withCString { api.pointee.tab_create?(profileHandle, $0, &outTab) ?? RI_FAILED }
-				report(status, operation: "search selected text in new tab")
-				if status == RI_OK, outTab != 0 {
-					_ = insertTodayTab(
-						handle: outTab,
-						profileID: profileID,
-						sourceItem: sourceItem,
-						url: searchURL,
-						title: Self.truncatedSelectionTitle(selectionText),
-						insertAtTopByDefault: false,
-						inBackground: false
-					)
+			if preferences.usesCustomSearchURLRouting(forProfileID: profileID),
+			   let searchURL = preferences.searchURL(for: selectionText, profileID: profileID) {
+				dismissContextMenuRequest(tabHandle, requestID: requestID)
+				if let profileID,
+				   state.isProfileReady(profileID),
+				   let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
+					var outTab: ri_handle = 0
+					let status = searchURL.withCString { api.pointee.tab_create?(profileHandle, $0, &outTab) ?? RI_FAILED }
+					report(status, operation: "search selected text in new tab")
+					if status == RI_OK, outTab != 0 {
+						_ = insertTodayTab(
+							handle: outTab,
+							profileID: profileID,
+							sourceItem: sourceItem,
+							url: searchURL,
+							title: Self.truncatedSelectionTitle(selectionText),
+							insertAtTopByDefault: false,
+							inBackground: false
+						)
+					}
 				}
+				return
 			}
-			return
 		}
 
 		var outTab: ri_handle = 0

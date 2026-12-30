@@ -351,6 +351,7 @@ struct SidebarDownloadsStackView: View {
 						case .download(let record):
 							model.dismissStackDownload(record.id)
 						case .localMedia(let media):
+							LibraryMediaHideStore.shared.hide(filePath: media.filePath)
 							model.dismissLocalMediaFromStack(filePath: media.filePath)
 						}
 					}

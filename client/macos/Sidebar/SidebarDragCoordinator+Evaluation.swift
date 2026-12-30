@@ -36,7 +36,7 @@ extension SidebarDragCoordinator {
 		if sidebar.model.hasActiveDrag,
 		   sender.draggingPasteboard.data(forType: Self.sidebarItemPasteboardType) != nil {
 			_ = evaluateInternalDrag(atWindowPoint: sender.draggingLocation, now: CACurrentMediaTime())
-			let target = lastEvaluatedTarget.map(Self.toSidebarDropTarget) ?? sidebar.model.dropTarget
+			let target = lastEvaluatedTarget.map { Self.toSidebarDropTarget($0, in: sidebar.model) } ?? sidebar.model.dropTarget
 			sidebar.spaceBarView.activeDragDropHoveredSpaceID = nil
 			sidebar.spaceBarView.syncSlotViewsAppearance()
 			return sidebar.model.performInProcessDrop(target: target)
@@ -168,13 +168,23 @@ extension SidebarDragCoordinator {
 				spaceBarSlots: snapshot.spaceBarSlots,
 				maxSplitPaneCount: snapshot.maxSplitPaneCount
 			)
-			evaluated = DropTargetEvaluator.evaluate(
+			var nonTreeEvaluated = DropTargetEvaluator.evaluate(
 				point: topDownPoint,
 				payload: payload,
 				snapshot: nonTreeSnapshot,
 				previousTarget: lastEvaluatedTarget,
 				hysteresisLockActive: lockActive
 			)
+			// Keep the revealed empty Favorites zone alive while the pointer remains in the
+			// top-edge reveal band (above emptyFavoritesZoneRect) instead of collapsing after 0.18s.
+			if nonTreeEvaluated == nil,
+			   payload.itemKind == .tab,
+			   sidebar.model.favorites.isEmpty,
+			   sidebar.model.shouldShowEmptyFavoritesDropZone,
+			   topDownPoint.y <= SidebarHeaderView.height {
+				nonTreeEvaluated = .favoriteAppend(profileID: snapshot.activeProfileID)
+			}
+			evaluated = nonTreeEvaluated
 		}
 
 		lastEvaluatedTarget = evaluated
@@ -466,18 +476,50 @@ extension SidebarDragCoordinator {
 		}
 	}
 
-	/// Maps an evaluated target for live sidebar cell highlighting: single-tab split targets use
-	/// `.splitWith(targetID)` so `SidebarTabRowCellView` and `OutlineRowNode` render the visible
-	/// split-drop indicator, while existing multi-pane split rows retain exact `.splitAt` slot indices.
+	static func lastSplitMemberID(for itemID: UUID, in model: SidebarViewModel) -> UUID {
+		guard let node = model.node(for: itemID),
+		      let groupID = node.splitGroupID else {
+			return itemID
+		}
+		func findMembers(in nodes: [SidebarTreeNode]) -> [SidebarTreeNode]? {
+			let direct = nodes.filter { $0.kind == .tab && $0.splitGroupID == groupID }
+			if direct.count >= 2 { return direct }
+			for child in nodes where !child.children.isEmpty {
+				if let found = findMembers(in: child.children) { return found }
+			}
+			return nil
+		}
+		let rootNodes = node.section == .pinned ? model.snapshot.pinnedNodes : model.snapshot.todayNodes
+		guard let members = findMembers(in: rootNodes),
+		      let last = members.sorted(by: { lhs, rhs in
+		      	let lo = lhs.splitOrder ?? Int.max
+		      	let ro = rhs.splitOrder ?? Int.max
+		      	if lo != ro { return lo < ro }
+		      	return lhs.id.uuidString < rhs.id.uuidString
+		      }).last else {
+			return itemID
+		}
+		return last.id
+	}
+
+	static func toSidebarDropTarget(
+		_ target: EvaluatedDropTarget,
+		in model: SidebarViewModel
+	) -> SidebarDropTarget {
+		if case .rowAfter(let id) = target {
+			return .after(lastSplitMemberID(for: id, in: model))
+		}
+		return toSidebarDropTarget(target)
+	}
+
+	/// Maps an evaluated target for live sidebar cell highlighting while preserving exact
+	/// split-slot indices (`slotIndex == 0` for left-22% split, `slotIndex != 0` for right)
+	/// and resolving `.rowAfter` on multi-pane split rows to the last member of the split group.
 	static func toSidebarDisplayDropTarget(
 		_ target: EvaluatedDropTarget,
 		in model: SidebarViewModel
 	) -> SidebarDropTarget {
-		if case .rowSplit(let targetID, _, _) = target,
-		   model.node(for: targetID)?.splitGroupID == nil {
-			return .splitWith(targetID)
-		}
-		return toSidebarDropTarget(target)
+		toSidebarDropTarget(target, in: model)
 	}
 
 	static func extractExternalURLString(from pasteboard: NSPasteboard) -> String? {

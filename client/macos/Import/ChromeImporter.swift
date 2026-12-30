@@ -99,14 +99,19 @@ enum ChromeImporter {
 					sourceProfile: sourceProfile.sourceKey,
 					recordProvenance: true
 				)
-				if !parsed.items.isEmpty {
+				let filtered = BookmarkCategoryFilter.filter(
+					items: parsed.items,
+					provenance: parsed.provenance,
+					selectedCategories: selectedCategories
+				)
+				if !filtered.items.isEmpty {
 					var space = parsed.space
 					space.profileID = targetProfile.id
-					var profileItems = parsed.items
+					var profileItems = filtered.items
 					for index in profileItems.indices {
 						profileItems[index].profileID = targetProfile.id
 					}
-					let prov = parsed.provenance.map { p in
+					let prov = filtered.provenance.map { p in
 						ImportProvenanceRecord(
 							id: p.id,
 							sourceBrowser: p.sourceBrowser,

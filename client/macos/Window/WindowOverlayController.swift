@@ -747,6 +747,12 @@ final class WindowOverlayController {
 			syncFolderPreviewOverlay(anchor, sidebar: sidebar, presentation: presentation, theme: theme)
 		}
 		if inlineURLBar.frame != bounds { inlineURLBar.frame = bounds }
+		if !inlineURLBar.isHidden {
+			let liveAnchor = sidebar.urlBarAnchorFrameInSuperview
+			if liveAnchor.width > 0 && liveAnchor.height > 0 {
+				inlineURLBar.updateAnchorRect(liveAnchor)
+			}
+		}
 		if commandBar.frame != bounds { commandBar.frame = bounds }
 		if tabSwitcherHUD.frame != bounds { tabSwitcherHUD.frame = bounds }
 		if !commandBar.isHidden {

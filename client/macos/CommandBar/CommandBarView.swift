@@ -127,10 +127,14 @@ final class CommandBarView: NSView {
 		glassSurface.applySystemAppearance(isDark: isDark)
 	}
 
+	static let bottomWindowMargin: CGFloat = 24
+
 	private func computedListHeight(for size: NSSize) -> CGFloat {
 		let top = size.height * Self.topInsetRatio
-		let visibleRows = min(model.snapshot.suggestions.count, Self.maxVisibleRows)
-		return min(CGFloat(visibleRows) * Self.rowOuterHeight, max(0, size.height - top - 94))
+		let maxAvailable = max(0, size.height - top - (ArcCommandBarStyle.commandBarInputHeight + 15 + Self.bottomWindowMargin))
+		let fittingRows = Int(floor(maxAvailable / Self.rowOuterHeight))
+		let visibleRows = min(model.snapshot.suggestions.count, min(Self.maxVisibleRows, max(0, fittingRows)))
+		return CGFloat(visibleRows) * Self.rowOuterHeight
 	}
 
 	private func syncListHeight() {
@@ -161,24 +165,34 @@ final class CommandBarView: NSView {
 		defer { CATransaction.commit() }
 		let top = bounds.height * Self.topInsetRatio
 		let listHeight = computedListHeight(for: bounds.size)
-		let height = 64 + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 15)
+		if model.listHeight != listHeight {
+			model.listHeight = listHeight
+		}
+		let showsList = !model.snapshot.suggestions.isEmpty && listHeight > 0
+		let height = (ArcCommandBarStyle.commandBarInputHeight + (showsList ? listHeight + 15 : 0)).rounded()
 		let width: CGFloat
 		let panelX: CGFloat
 		if let targetBounds = targetHorizontalBounds, targetBounds.width > 0 {
 			let maxWindowWidth = max(0, bounds.width - 32)
 			let minReadableWidth = min(360, maxWindowWidth)
 			let panePreferredWidth = max(minReadableWidth, targetBounds.width - 32)
-			width = min(Self.compactWidth, min(maxWindowWidth, panePreferredWidth))
+			width = min(Self.compactWidth, min(maxWindowWidth, panePreferredWidth)).rounded()
 			let minX: CGFloat = 16
 			let maxX = max(minX, bounds.width - width - 16)
-			panelX = min(max(minX, (targetBounds.midX - width / 2).rounded()), maxX)
+			panelX = min(max(minX, (targetBounds.midX - width / 2).rounded()), maxX).rounded()
 		} else {
-			width = min(Self.compactWidth, max(0, bounds.width - 64))
-			panelX = bounds.midX - width / 2
+			width = min(Self.compactWidth, max(0, bounds.width - 64)).rounded()
+			panelX = (bounds.midX - width / 2).rounded()
 		}
 		panelFrame = NSRect(x: panelX, y: bounds.maxY - top - height, width: width, height: height)
-		if glassSurface.frame != panelFrame {
-			glassSurface.frame = panelFrame
+		let alignedGlassFrame = NSRect(
+			x: panelFrame.origin.x.rounded(),
+			y: panelFrame.origin.y.rounded(),
+			width: panelFrame.width.rounded(),
+			height: panelFrame.height.rounded()
+		)
+		if glassSurface.frame != alignedGlassFrame {
+			glassSurface.frame = alignedGlassFrame
 		}
 		glassSurface.layoutSubtreeIfNeeded()
 	}

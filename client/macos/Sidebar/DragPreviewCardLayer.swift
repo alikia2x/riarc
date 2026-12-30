@@ -260,7 +260,19 @@ final class DragPreviewCardLayer: CALayer {
 				cgCtx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
 				cgCtx.clip()
 				let fit = SidebarRowGlyphDrawing.aspectFitRect(for: favicon.size, inside: rect)
-				favicon.draw(in: fit, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+				let adaptMonochrome = FavoriteFaviconColorAnalyzer
+					.monochromeTone(for: favicon)
+					.needsTemplateAdaptation(isDarkSurface: colors.isDark)
+				if adaptMonochrome {
+					cgCtx.beginTransparencyLayer(in: fit, auxiliaryInfo: nil)
+					favicon.draw(in: fit, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+					cgCtx.setBlendMode(.sourceAtop)
+					cgCtx.setFillColor(BrowserAppearance.resolveSRGB(inkColor).cgColor)
+					cgCtx.fill(fit)
+					cgCtx.endTransparencyLayer()
+				} else {
+					favicon.draw(in: fit, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+				}
 				cgCtx.restoreGState()
 			} else if let globe = NSImage(systemSymbolName: SidebarFavicon.restingFallbackSymbol, accessibilityDescription: nil) {
 				let symSize = isFavoriteTile ? SidebarFavicon.favoriteRestingSymbolSize : SidebarFavicon.tabRestingSymbolSize

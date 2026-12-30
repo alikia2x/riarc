@@ -8,6 +8,8 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 	private(set) var node: SidebarTreeNode?
 	private var groupID: UUID?
 	private var paneCount: Int = 2
+	private var leadingIndent: CGFloat = 0
+	private var wantsTitleVisible: Bool = true
 	private var context: SidebarOutlineRenderContext?
 	private(set) var isHovered = false
 	private var isFaviconHovered = false
@@ -115,6 +117,7 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		node: SidebarTreeNode,
 		groupID: UUID,
 		paneCount: Int,
+		leadingIndent: CGFloat = 0,
 		context: SidebarOutlineRenderContext,
 		isHovered: Bool,
 		isRightClickHighlighted: Bool
@@ -122,6 +125,7 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		self.node = node
 		self.groupID = groupID
 		self.paneCount = paneCount
+		self.leadingIndent = max(0, leadingIndent)
 		self.context = context
 		self.isHovered = isHovered
 		self.isRightClickHighlighted = isRightClickHighlighted
@@ -311,7 +315,7 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		layer?.shadowColor = NSColor.black.cgColor
 		layer?.shadowOpacity = active ? (colors.isDark ? 0.24 : 0.08) : 0
 		layer?.shadowRadius = 3
-		layer?.shadowOffset = CGSize(width: 0, height: 1)
+		layer?.shadowOffset = CGSize(width: 0, height: -1)
 
 		alphaValue = ctx.isHiddenForLanding(itemID) ? 0 : (isDragged ? 0.30 : 1.0)
 		cautionBorderView.isHidden = !(active && ctx.isDeveloperModeEnabled)
@@ -320,10 +324,13 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		faviconView.configure(
 			customIconName: node.iconName, favicon: node.favicon, showsResetIcon: resetHovered,
 			resetPillColor: resetHovered ? colors.closeHover : .clear,
-			tint: resetHovered ? (active ? colors.activeTabText : colors.text) : (active ? colors.activeTabSecondaryText : colors.tabIcon)
+			tint: resetHovered ? (active ? colors.activeTabText : colors.text) : (active ? colors.activeTabSecondaryText : colors.tabIcon),
+			isDarkSurface: colors.isDark,
+			monochromeInk: active ? colors.activeTabText : colors.tabTitleText
 		)
 
 		let showTitle = !isRenaming && (paneCount <= 2 || active || isHovered)
+		wantsTitleVisible = showTitle
 		let font = NSFont.systemFont(ofSize: SidebarAppearance.splitTabTitleFontSize, weight: active ? .medium : .regular)
 		let fg = active ? colors.activeTabText : colors.tabTitleText
 		titleLabel.isHidden = !showTitle
@@ -406,9 +413,13 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 			favicon: node.favicon,
 			showsResetIcon: false,
 			resetPillColor: .clear,
-			tint: ctx.colors.tabIcon
+			tint: ctx.colors.tabIcon,
+			isDarkSurface: ctx.colors.isDark,
+			monochromeInk: ctx.colors.tabTitleText
 		)
 	}
+
+	private static let minReadableCompactTitleWidth: CGFloat = 26
 
 	override func layout() {
 		super.layout()
@@ -416,26 +427,55 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		cautionBorderView.frame = bounds
 		layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: max(6, SidebarAppearance.rowRadius - 2), cornerHeight: max(6, SidebarAppearance.rowRadius - 2), transform: nil)
 
-		let padX: CGFloat = 7
-		faviconView.frame = NSRect(x: padX, y: (bounds.height - 16) * 0.5, width: 16, height: 16)
-		var trailingX = bounds.width - padX
-		var rightCursor = bounds.width - 4
+		let isCompactMultiPane = paneCount > 2
+		let basePadX: CGFloat = isCompactMultiPane ? 6 : 7
+		let iconGap: CGFloat = isCompactMultiPane ? 4 : 5
 		let buttonSize: CGFloat = 20
+
+		// Apply folder depth indent inside the first slot for 2-pane splits while reserving
+		// enough space for readable title text on narrow sidebars.
+		let effectiveIndent: CGFloat = (!isCompactMultiPane && leadingIndent > 0)
+			? min(leadingIndent, max(0, bounds.width - basePadX - 16 - iconGap - basePadX - 46))
+			: 0
+		let padX = basePadX + effectiveIndent
+
+		var rightCursor = bounds.width - 4
+		var trailingX = bounds.width - basePadX
+		let hasTrailingButtons = !closeButton.isHidden || !audioButton.isHidden
 		if !closeButton.isHidden {
-			let frame = NSRect(x: max(faviconView.frame.maxX + 2, rightCursor - buttonSize), y: (bounds.height - buttonSize) * 0.5, width: buttonSize, height: buttonSize)
+			let frame = NSRect(x: max(basePadX + 18, rightCursor - buttonSize), y: (bounds.height - buttonSize) * 0.5, width: buttonSize, height: buttonSize)
 			closeButton.frame = frame; closeNoDrag.frame = frame
 			rightCursor = frame.minX - 2
 			trailingX = rightCursor
 		}
 		if !audioButton.isHidden {
-			let frame = NSRect(x: max(faviconView.frame.maxX + 2, rightCursor - buttonSize), y: (bounds.height - buttonSize) * 0.5, width: buttonSize, height: buttonSize)
+			let frame = NSRect(x: max(basePadX + 18, rightCursor - buttonSize), y: (bounds.height - buttonSize) * 0.5, width: buttonSize, height: buttonSize)
 			audioButton.frame = frame; audioNoDrag.frame = frame
 			rightCursor = frame.minX - 2
 			trailingX = rightCursor
 		}
-		let textX = faviconView.frame.maxX + 5
+
+		let textX = padX + 16 + iconGap
 		let textW = max(0, trailingX - textX)
-		titleLabel.frame = NSRect(x: textX, y: (bounds.height - 16) * 0.5, width: textW, height: 16)
-		inlineRenameField.frame = NSRect(x: textX, y: (bounds.height - 18) * 0.5, width: textW, height: 18)
+		let minTitleW: CGFloat = isCompactMultiPane ? Self.minReadableCompactTitleWidth : 14
+		let showTitleNow = wantsTitleVisible && textW >= minTitleW
+		titleLabel.isHidden = !showTitleNow
+
+		let iconY = (bounds.height - 16) * 0.5
+		if showTitleNow || isRenaming {
+			faviconView.frame = NSRect(x: padX, y: iconY, width: 16, height: 16)
+		} else if hasTrailingButtons {
+			// Balance favicon cleanly to the left of trailing close/audio controls without bare "...".
+			let availableLeading = max(16, rightCursor - 4)
+			let centeredX = max(4, (4 + (availableLeading - 16) * 0.5).rounded(.toNearestOrAwayFromZero))
+			faviconView.frame = NSRect(x: centeredX, y: iconY, width: 16, height: 16)
+		} else {
+			let centeredX = ((bounds.width - 16) * 0.5).rounded(.toNearestOrAwayFromZero)
+			faviconView.frame = NSRect(x: centeredX, y: iconY, width: 16, height: 16)
+		}
+
+		let titleY = ((bounds.height - 16) * 0.5).rounded(.toNearestOrAwayFromZero)
+		titleLabel.frame = NSRect(x: textX, y: titleY, width: textW, height: 16)
+		inlineRenameField.frame = NSRect(x: textX, y: titleY, width: textW, height: 16)
 	}
 }

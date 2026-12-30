@@ -115,7 +115,8 @@ enum OmnibarRanking {
 
 	static func fallbackNavigationURL(
 		for input: String,
-		preferences: BrowserPreferences = .shared
+		preferences: BrowserPreferences = .shared,
+		profileID: UUID? = nil
 	) -> String? {
 		let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return nil }
@@ -131,7 +132,7 @@ enum OmnibarRanking {
 				return url.absoluteString
 			}
 		}
-		return preferences.searchURL(for: trimmed)
+		return preferences.searchURL(for: trimmed, profileID: profileID)
 	}
 
 	static func matchesBuiltInAction(query: String, keywords: [String]) -> Bool {

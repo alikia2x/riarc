@@ -465,7 +465,7 @@ private final class SettingsWindow: NSWindow {
 
 final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
 	static let shared = SettingsWindowController()
-	static let fixedContentSize = NSSize(width: 720, height: 560)
+	static let fixedContentSize = NSSize(width: 720, height: 760)
 	private static let toolbarIdentifier = NSToolbar.Identifier("org.riarc.settings.toolbar")
 
 	static func shared(for preferences: BrowserPreferences) -> SettingsWindowController {

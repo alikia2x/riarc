@@ -49,16 +49,18 @@ enum Phase2BFavoritesAndHeaderTests {
 		)
 	}
 
-	// MARK: - 1. Strict Max-3-Column Layout Math (1..9 Favorites)
+	// MARK: - 1. Arc AppTray Max-4-Column Layout Math (1..9 Favorites)
 
 	static func testFavoritesThreeColumnCapAndBalancedRowsForOneThroughNine() {
-		precondition(FavoritesCollectionView.gridColumnCount == 3, "gridColumnCount must stay strictly 3")
+		// Updated from legacy 3-column cap to Arc's disassembled AppTray formula:
+		// minTileWidth = 47pt, spacing = 8pt, maxCols = 4.
+		precondition(FavoritesCollectionView.gridColumnCount == 4, "gridColumnCount must match Arc's AppTray max of 4")
 
 		let widths: [CGFloat] = [100, 170, 220, 260, 320, 420]
 		for width in widths {
 			for count in 1...9 {
 				let cols = FavoritesCollectionView.columnCount(for: count, containerWidth: width)
-				precondition(cols >= 1 && cols <= 3, "column count must stay in 1...3 (count=\(count), width=\(width), got \(cols))")
+				precondition(cols >= 1 && cols <= 4, "column count must stay in 1...4 (count=\(count), width=\(width), got \(cols))")
 
 				let frames = FavoritesCollectionView.slotFrames(count: count, containerWidth: width)
 				precondition(frames.count == count)
@@ -70,12 +72,12 @@ enum Phase2BFavoritesAndHeaderTests {
 						precondition(!frames[i].intersects(frames[j]), "favorite slot frames must never overlap")
 					}
 				}
-				precondition(rowCounts.values.allSatisfy { $0 <= 3 }, "no row may ever exceed 3 tiles")
+				precondition(rowCounts.values.allSatisfy { $0 <= 4 }, "no row may ever exceed 4 tiles")
 			}
 		}
 
-		// Standard/wide width balanced expectations for 1..9 items
-		let expectedWide: [Int: Int] = [1: 1, 2: 2, 3: 3, 4: 2, 5: 3, 6: 3, 7: 3, 8: 3, 9: 3]
+		// Standard/wide width (300pt, widthCapacity = 4) balanced expectations for 1..9 items
+		let expectedWide: [Int: Int] = [1: 1, 2: 2, 3: 3, 4: 4, 5: 3, 6: 3, 7: 4, 8: 4, 9: 3]
 		for count in 1...9 {
 			let cols = FavoritesCollectionView.columnCount(for: count, containerWidth: 300)
 			precondition(cols == expectedWide[count]!, "300pt container with \(count) items expected \(expectedWide[count]!) cols, got \(cols)")

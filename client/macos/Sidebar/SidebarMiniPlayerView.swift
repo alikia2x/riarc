@@ -966,6 +966,16 @@ struct SidebarMiniPlayerView: View {
 		return Color(nsColor: NSColor(srgbRed: 252.0 / 255.0, green: 250.0 / 255.0, blue: 249.0 / 255.0, alpha: 1.0))
 	}
 
+	static func cardBorderColor(isDark: Bool) -> NSColor {
+		isDark
+			? NSColor(white: 1.0, alpha: 0.12)
+			: NSColor(white: 0.0, alpha: 0.06)
+	}
+
+	private var cardBorder: Color {
+		Color(nsColor: Self.cardBorderColor(isDark: colors.isDark))
+	}
+
 	private var cardShadow: Color {
 		colors.isDark ? Color.black.opacity(0.45) : Color.black.opacity(0.11)
 	}
@@ -1144,6 +1154,11 @@ struct SidebarMiniPlayerView: View {
 			cardShape
 				.fill(cardFill)
 				.shadow(color: cardShadow, radius: colors.isDark ? 8 : 6, x: 0, y: 2)
+		)
+		.overlay(
+			cardShape
+				.strokeBorder(cardBorder, lineWidth: 0.75)
+				.allowsHitTesting(false)
 		)
 		.contentShape(cardShape)
 		.onReceive(NotificationCenter.default.publisher(for: SidebarMiniPlayerTracker.stateDidChangeNotification)) { _ in

@@ -8,10 +8,7 @@ enum SidebarPopoverAppearance {
 	}
 
 	static func resolvedSystemColorScheme(fallback: ColorScheme) -> ColorScheme {
-		guard let effective = NSApp?.effectiveAppearance else {
-			return fallback
-		}
-		return effective.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+		fallback
 	}
 
 	static func nsAppearance(isDark: Bool) -> NSAppearance? {

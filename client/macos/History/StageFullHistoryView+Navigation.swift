@@ -5,25 +5,31 @@ extension StageFullHistoryView {
 	// MARK: - Left Navigation Pane
 
 	var leftNavigationPane: some View {
-		VStack(alignment: .leading, spacing: 16) {
+		VStack(alignment: .leading, spacing: 0) {
 			WindowTitlebarDragArea()
 				.frame(height: SidebarLibraryView.trafficLightTopClearance)
 
-			VStack(alignment: .leading, spacing: 2) {
-				Text("History")
-					.font(.system(size: 16, weight: .semibold))
-					.foregroundColor(primaryInk)
+			VStack(alignment: .leading, spacing: 14) {
+				VStack(alignment: .leading, spacing: 6) {
+					Text("History")
+						.font(.system(size: 16, weight: .semibold))
+						.foregroundColor(primaryInk)
+						.frame(height: HistoryLayoutMetrics.headerControlHeight, alignment: .leading)
 
-				if sidebarModel.snapshot.profiles.count > 1,
-				   let profileName = sidebarModel.snapshot.activeProfile?.name,
-				   !profileName.isEmpty {
-					Text(profileName)
-						.font(.system(size: 11.5))
-						.foregroundColor(secondaryInk.opacity(0.85))
-						.lineLimit(1)
+					if sidebarModel.snapshot.profiles.count > 1,
+					   let profileName = activeHistoryProfileName,
+					   !profileName.isEmpty {
+						FullHistoryProfilePickerMenu(
+							profiles: sidebarModel.snapshot.profiles,
+							selectedProfileID: activeHistoryProfileID,
+							selectedProfileName: profileName,
+							colors: colors
+						) { profileID in
+							historyModel.selectProfile(profileID)
+						}
+					}
 				}
-			}
-			.padding(.horizontal, 16)
+				.padding(.horizontal, 16)
 
 			// Quiet view mode toggle
 			HStack(spacing: 2) {
@@ -147,22 +153,136 @@ extension StageFullHistoryView {
 				.opacity(0.35)
 				.padding(.horizontal, 14)
 
-			Button(action: onClose) {
-				HStack(spacing: 6) {
-					Image(systemName: "arrow.left")
-						.font(.system(size: 11.5, weight: .medium))
-					Text("Back to Sidebar")
-						.font(.system(size: 12, weight: .medium))
+			VStack(alignment: .leading, spacing: 4) {
+				if historyModel.canClearHistory {
+					FullHistoryFooterActionButton(
+						title: "Clear History…",
+						systemImage: "trash",
+						isDestructive: true,
+						colors: colors
+					) {
+						filterState.pendingSiteDeletion = nil
+						filterState.confirmingClearAll = false
+						sidebarModel.requestClearHistory()
+					}
 				}
-				.foregroundColor(secondaryInk)
-				.padding(.horizontal, 10)
-				.padding(.vertical, 6)
+
+				FullHistoryFooterActionButton(
+					title: "Back to Sidebar",
+					systemImage: "arrow.left",
+					isDestructive: false,
+					colors: colors,
+					action: onClose
+				)
 			}
-			.buttonStyle(.plain)
-			.focusable(false)
 			.padding(.horizontal, 10)
 			.padding(.bottom, 12)
+			}
 		}
+	}
+}
+
+private struct FullHistoryProfilePickerMenu: View {
+	let profiles: [ProfileRecord]
+	let selectedProfileID: UUID?
+	let selectedProfileName: String
+	let colors: BrowserColors
+	let onSelect: (UUID) -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		ZStack {
+			HStack(spacing: 5) {
+				Image(systemName: "person.crop.circle")
+					.font(.system(size: 11.5))
+					.foregroundColor(Color(nsColor: colors.secondaryText))
+				Text(selectedProfileName)
+					.font(.system(size: 12, weight: .medium))
+					.foregroundColor(Color(nsColor: colors.text))
+					.lineLimit(1)
+				Spacer(minLength: 4)
+				Image(systemName: "chevron.up.chevron.down")
+					.font(.system(size: 9.5, weight: .semibold))
+					.foregroundColor(Color(nsColor: colors.secondaryText))
+			}
+			.padding(.horizontal, 8)
+			.padding(.vertical, 5)
+			.background(
+				RoundedRectangle(cornerRadius: 7, style: .continuous)
+					.fill(Color(nsColor: hovered ? colors.selected : colors.hover))
+			)
+			.allowsHitTesting(false)
+
+			Menu {
+				ForEach(profiles) { profile in
+					Button {
+						onSelect(profile.id)
+					} label: {
+						HStack {
+							Text(profile.name)
+							if profile.id == selectedProfileID {
+								Image(systemName: "checkmark")
+							}
+						}
+					}
+				}
+			} label: {
+				Color.clear
+					.frame(maxWidth: .infinity, minHeight: 26)
+					.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+			}
+			.menuStyle(.borderlessButton)
+			.menuIndicator(.hidden)
+		}
+		.clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+		.onHover { hovered = $0 }
+		.help("Switch History Profile")
+		.accessibilityLabel(Text("History Profile"))
+	}
+}
+
+private struct FullHistoryFooterActionButton: View {
+	let title: String
+	let systemImage: String
+	let isDestructive: Bool
+	let colors: BrowserColors
+	let action: () -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			HStack(spacing: 6) {
+				Image(systemName: systemImage)
+					.font(.system(size: 11.5, weight: .medium))
+				Text(title)
+					.font(.system(size: 12, weight: .medium))
+				Spacer()
+			}
+			.foregroundColor(
+				isDestructive
+					? Color.red.opacity(hovered ? 0.96 : 0.84)
+					: Color(nsColor: hovered ? colors.text : colors.secondaryText)
+			)
+			.padding(.horizontal, 10)
+			.padding(.vertical, 6)
+			.background(
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
+					.fill(
+						hovered
+							? (isDestructive
+								? Color.red.opacity(colors.isDark ? 0.16 : 0.10)
+								: Color(nsColor: colors.hover))
+							: .clear
+					)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 	}
 }
 

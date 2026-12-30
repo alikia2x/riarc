@@ -919,27 +919,27 @@ enum BrowserAppearance {
 		}
 
 		if usesLightInk {
-			let mixWhite: CGFloat = 0.30
+			let mixWhite: CGFloat = 0.26
 			let r = min(1.0, baseR * (1.0 - mixWhite) + mixWhite)
 			let g = min(1.0, baseG * (1.0 - mixWhite) + mixWhite)
 			let b = min(1.0, baseB * (1.0 - mixWhite) + mixWhite)
 			return TrafficLightRestingStyle(
 				usesLightInk: true,
-				nativeButtonAlpha: 0.44,
-				coreFillColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 0.90),
-				coreStrokeColor: NSColor.white.withAlphaComponent(0.06)
+				nativeButtonAlpha: 0.001,
+				coreFillColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 0.94),
+				coreStrokeColor: NSColor.white.withAlphaComponent(0.08)
 			)
 		}
 
-		let mixBlack: CGFloat = 0.11
+		let mixBlack: CGFloat = 0.14
 		let r = max(0.0, baseR * (1.0 - mixBlack))
 		let g = max(0.0, baseG * (1.0 - mixBlack))
 		let b = max(0.0, baseB * (1.0 - mixBlack))
 		return TrafficLightRestingStyle(
 			usesLightInk: false,
-			nativeButtonAlpha: 0.26,
-			coreFillColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 0.92),
-			coreStrokeColor: NSColor.black.withAlphaComponent(0.04)
+			nativeButtonAlpha: 0.001,
+			coreFillColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 0.95),
+			coreStrokeColor: NSColor.black.withAlphaComponent(0.07)
 		)
 	}
 

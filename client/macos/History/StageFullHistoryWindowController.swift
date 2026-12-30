@@ -37,6 +37,7 @@ final class StageFullHistoryWindowController: NSObject, NSWindowDelegate {
 		let hostingController = NSHostingController(rootView: rootView)
 		if #available(macOS 13.0, *) {
 			hostingController.sizingOptions = []
+			hostingController.safeAreaRegions = []
 		}
 
 		let targetWindow: NSWindow

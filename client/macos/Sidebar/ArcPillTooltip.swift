@@ -378,6 +378,7 @@ final class ArcTooltipController {
 		let visibleScreen = AnchoredPlacementSolver.visibleScreenFrame(forAnchorRect: nil, parentWindow: parentWindow)
 		let origin: NSPoint
 		let flippedHorizontal: Bool
+		let resolvedPlacement: ArcTooltipPlacement
 		if let cursorInScreen {
 			let resolved = ArcTooltipLayout.panelPlacement(
 				cursorInScreen: cursorInScreen,
@@ -385,7 +386,8 @@ final class ArcTooltipController {
 				visibleScreenFrame: visibleScreen
 			)
 			origin = resolved.origin
-			activePlacement = resolved.placement
+			resolvedPlacement = resolved.placement
+			activePlacement = resolvedPlacement
 			flippedHorizontal = resolved.flippedHorizontal
 		} else {
 			let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
@@ -397,14 +399,16 @@ final class ArcTooltipController {
 				preferredPlacement: placement
 			)
 			origin = resolved.origin
-			activePlacement = resolved.placement
+			resolvedPlacement = resolved.placement
+			activePlacement = resolvedPlacement
 			flippedHorizontal = resolved.flippedHorizontal
 		}
-		if flippedHorizontal {
+		if flippedHorizontal || resolvedPlacement != .below {
 			controller.rootView = ArcPillTooltipCardView(
 				content: content,
 				style: style,
-				flippedHorizontal: true
+				flippedHorizontal: flippedHorizontal,
+				placement: resolvedPlacement
 			)
 		}
 
@@ -542,17 +546,33 @@ private struct ArcTooltipKeycapView: View {
 	}
 }
 
-private struct ArcPillTooltipCardView: View {
+struct ArcPillTooltipCardView: View {
 	let content: ArcTooltipContent
 	let style: BrowserAppearance.ArcTooltipStyle
 	var flippedHorizontal: Bool = false
+	var placement: ArcTooltipPlacement = .below
+
+	static func cornerRadii(
+		placement: ArcTooltipPlacement,
+		flippedHorizontal: Bool
+	) -> (topLeading: CGFloat, topTrailing: CGFloat, bottomTrailing: CGFloat, bottomLeading: CGFloat) {
+		let isAbove = (placement == .above)
+		let sharpLeading = !flippedHorizontal
+		return (
+			topLeading: (!isAbove && sharpLeading) ? 5 : 16,
+			topTrailing: (!isAbove && !sharpLeading) ? 5 : 16,
+			bottomTrailing: (isAbove && !sharpLeading) ? 5 : 16,
+			bottomLeading: (isAbove && sharpLeading) ? 5 : 16
+		)
+	}
 
 	private var shape: AsymmetricRoundedRectShape {
-		AsymmetricRoundedRectShape(
-			topLeading: flippedHorizontal ? 16 : 5,
-			topTrailing: flippedHorizontal ? 5 : 16,
-			bottomTrailing: 16,
-			bottomLeading: 16
+		let radii = Self.cornerRadii(placement: placement, flippedHorizontal: flippedHorizontal)
+		return AsymmetricRoundedRectShape(
+			topLeading: radii.topLeading,
+			topTrailing: radii.topTrailing,
+			bottomTrailing: radii.bottomTrailing,
+			bottomLeading: radii.bottomLeading
 		)
 	}
 

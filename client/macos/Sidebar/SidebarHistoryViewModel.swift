@@ -104,6 +104,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 	private var isHistoryVisible: Bool = false
 	var isVisible: Bool { isHistoryVisible }
 	var onVisibilityChanged: ((Bool) -> Void)?
+	var onSelectProfile: ((UUID) -> Void)?
 	private var isManuallyVisible: Bool = false
 	private var visibilityTokens: Set<UUID> = []
 	private var loadedPageCount: Int = 0
@@ -128,6 +129,15 @@ final class SidebarHistoryViewModel: ObservableObject {
 
 	var canClearHistory: Bool {
 		isLiveSupported && (!entries.isEmpty || !trimmedSearchQuery.isEmpty)
+	}
+
+	func selectProfile(_ profileID: UUID) {
+		if let onSelectProfile {
+			onSelectProfile(profileID)
+			return
+		}
+		let supported = dataSource?.supportsLiveHistoryQueries(for: profileID) ?? isLiveSupported
+		syncContext(profileID: profileID, liveSupported: supported)
 	}
 
 	func setVisible(_ visible: Bool) {

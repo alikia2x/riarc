@@ -316,6 +316,7 @@ final class StagePermissionPopoverController: NSObject {
 	private(set) var presentedRequestID: UInt64?
 	private(set) var showCount: Int = 0
 	private var keyEventMonitor: Any?
+	private var layoutObserver: NSObjectProtocol?
 	private var headlessShown = false
 
 	var isPopoverShown: Bool {
@@ -382,6 +383,8 @@ final class StagePermissionPopoverController: NSObject {
 				   anchorRectChanged || popover.positioningRect != positioningRect {
 					popover.positioningRect = positioningRect
 				}
+				installKeyMonitorIfNeeded()
+				installLayoutObserverIfNeeded(for: window)
 				return
 			}
 			let wasAnimated = popover.animates
@@ -396,6 +399,7 @@ final class StagePermissionPopoverController: NSObject {
 			popover.animates = wasAnimated
 			showCount += 1
 			installKeyMonitorIfNeeded()
+			installLayoutObserverIfNeeded(for: window)
 			return
 		}
 
@@ -407,6 +411,7 @@ final class StagePermissionPopoverController: NSObject {
 		}
 		showCount += 1
 		installKeyMonitorIfNeeded()
+		installLayoutObserverIfNeeded(for: window)
 		scheduleDeferredContentSizeUpdate(for: prompt.requestID)
 	}
 
@@ -419,6 +424,7 @@ final class StagePermissionPopoverController: NSObject {
 
 	private func closePopoverOnly() {
 		removeKeyMonitor()
+		removeLayoutObserver()
 		headlessShown = false
 		if let popover, popover.isShown {
 			popover.close()
@@ -473,13 +479,34 @@ final class StagePermissionPopoverController: NSObject {
 	}
 
 	func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
-		guard let popover,
-		      popover.isShown,
-		      let popoverWindow,
-		      event.window === popoverWindow,
+		guard isPopoverShown,
 		      event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
 		      let model,
 		      let prompt = model.prompt else {
+			return event
+		}
+		let isPopoverWindow = (popoverWindow != nil && event.window === popoverWindow)
+		let isAnchorWindow = (anchoredView?.window != nil && event.window === anchoredView?.window)
+		guard isPopoverWindow || isAnchorWindow else {
+			return event
+		}
+		if IMECompositionGuard.hasActiveMarkedText(in: event.window ?? NSApp?.keyWindow) {
+			return event
+		}
+		if isAnchorWindow && !isPopoverWindow {
+			if let layout = event.window?.contentView as? ArcLayoutContainerView,
+			   layout.overlayController.hasActiveFocusLock
+				|| !layout.commandBar.isHidden
+				|| !layout.inlineURLBar.isHidden
+				|| layout.stage.findModel.isPresented {
+				return event
+			}
+			// When the main browser window holds focus (e.g. Chromium web inputs), only Escape
+			// dismisses the non-modal permission prompt; Tab, Arrows, and Return pass through untouched.
+			if event.keyCode == 53 {
+				model.respondNotNow(for: prompt.requestID)
+				return nil
+			}
 			return event
 		}
 		switch event.keyCode {
@@ -512,6 +539,49 @@ final class StagePermissionPopoverController: NSObject {
 		if let keyEventMonitor {
 			NSEvent.removeMonitor(keyEventMonitor)
 			self.keyEventMonitor = nil
+		}
+	}
+
+	private func installLayoutObserverIfNeeded(for window: NSWindow) {
+		guard let layout = window.contentView as? ArcLayoutContainerView else {
+			removeLayoutObserver()
+			return
+		}
+		removeLayoutObserver()
+		layoutObserver = NotificationCenter.default.addObserver(
+			forName: ArcLayoutContainerView.sidebarPresentationDidChangeNotification,
+			object: layout,
+			queue: .main
+		) { [weak self, weak layout] _ in
+			guard let self,
+			      let layout,
+			      let model = self.model,
+			      let prompt = model.prompt else {
+				return
+			}
+			if layout.isHTML5FullScreen {
+				self.closePopoverOnly()
+				return
+			}
+			let nextAnchor = layout.resolvePermissionPopoverAnchor()
+			let isDarkChrome = BrowserAppearance.chromeUsesDarkAppearance(
+				for: layout.activeTheme,
+				effectiveAppearance: layout.effectiveAppearance
+			)
+			self.sync(
+				prompt: prompt,
+				model: model,
+				anchorView: nextAnchor.view,
+				anchorRect: nextAnchor.rect,
+				appearance: NSAppearance(named: isDarkChrome ? .darkAqua : .aqua)
+			)
+		}
+	}
+
+	private func removeLayoutObserver() {
+		if let layoutObserver {
+			NotificationCenter.default.removeObserver(layoutObserver)
+			self.layoutObserver = nil
 		}
 	}
 

@@ -262,7 +262,7 @@ final class FavoriteTileCellView: NSView {
 			layer?.shadowColor = NSColor.black.cgColor
 			layer?.shadowOpacity = colors.isDark ? 0.26 : 0.09
 			layer?.shadowRadius = 5.0
-			layer?.shadowOffset = CGSize(width: 0, height: 1.5)
+			layer?.shadowOffset = CGSize(width: 0, height: -1.5)
 			layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
 		} else {
 			placeholderBorderLayer.isHidden = true

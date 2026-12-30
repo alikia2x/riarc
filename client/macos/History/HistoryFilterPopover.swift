@@ -6,6 +6,9 @@ import SwiftUI
 struct HistoryFilterPopoverContent: View {
 	@ObservedObject var filterState: HistoryBrowserFilterState
 	let profileName: String?
+	var profiles: [ProfileRecord] = []
+	var selectedProfileID: UUID? = nil
+	var onSelectProfile: ((UUID) -> Void)? = nil
 	let canClearHistory: Bool
 	let colors: BrowserColors
 	var onRequestClearAll: () -> Void
@@ -13,6 +16,14 @@ struct HistoryFilterPopoverContent: View {
 
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	private var activeProfileDisplayName: String? {
+		if let selectedProfileID,
+		   let matched = profiles.first(where: { $0.id == selectedProfileID }) {
+			return matched.name
+		}
+		return profileName
+	}
 
 	private var primaryInk: Color {
 		colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.86)
@@ -101,7 +112,32 @@ struct HistoryFilterPopoverContent: View {
 				}
 			}
 
-			if let profileName {
+			if profiles.count > 1, let onSelectProfile {
+				Divider()
+					.background(dividerColor)
+
+				VStack(alignment: .leading, spacing: 2) {
+					Text("Profile")
+						.font(.system(size: 11, weight: .semibold))
+						.foregroundColor(secondaryInk)
+						.padding(.horizontal, 8)
+						.padding(.bottom, 2)
+
+					ForEach(profiles) { profile in
+						let isSelected = (selectedProfileID == profile.id)
+						PopoverMenuRow(
+							title: profile.name,
+							isSelected: isSelected,
+							primaryInk: primaryInk,
+							secondaryInk: secondaryInk,
+							hoverFill: controlFill
+						) {
+							onSelectProfile(profile.id)
+							onDismiss()
+						}
+					}
+				}
+			} else if let displayName = activeProfileDisplayName {
 				Divider()
 					.background(dividerColor)
 
@@ -109,7 +145,7 @@ struct HistoryFilterPopoverContent: View {
 					Image(systemName: "person.crop.circle")
 						.font(.system(size: 12.5))
 						.foregroundColor(secondaryInk)
-					Text(profileName)
+					Text(displayName)
 						.font(.system(size: 12, weight: .medium))
 						.foregroundColor(primaryInk)
 						.lineLimit(1)

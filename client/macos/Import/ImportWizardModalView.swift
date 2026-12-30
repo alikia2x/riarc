@@ -348,7 +348,7 @@ private struct ImportWizardSourceStepView: View {
 				.background(surfaceBox)
 			} else {
 				ImportModalScrollContainer(
-					maxHeight: viewModel.isSelectedBrowserBlocked ? 212 : 292,
+					maxHeight: viewModel.isSelectedBrowserBlocked ? 236 : 292,
 					isDark: isDark,
 					showsBottomDividerWhenOverflowing: true
 				) {
@@ -916,7 +916,11 @@ private struct ImportWizardProgressStepView: View {
 				}
 			}
 
-			ImportModalScrollContainer(maxHeight: 240, isDark: isDark) {
+			ImportModalScrollContainer(
+				maxHeight: 280,
+				isDark: isDark,
+				showsBottomDividerWhenOverflowing: true
+			) {
 				VStack(spacing: 0) {
 					ForEach(Array(viewModel.orderedProgressCategories.enumerated()), id: \.element.id) { index, category in
 						if index > 0 {
@@ -972,7 +976,11 @@ private struct ImportWizardSummaryStepView: View {
 			}
 
 			if let result = viewModel.result {
-				ImportModalScrollContainer(maxHeight: 240, isDark: isDark) {
+				ImportModalScrollContainer(
+					maxHeight: 280,
+					isDark: isDark,
+					showsBottomDividerWhenOverflowing: true
+				) {
 					VStack(alignment: .leading, spacing: 10) {
 						let ordered = (ImportWizardViewModel.workspaceCategoryOrder + ImportWizardViewModel.browserDataCategoryOrder)
 							.filter { result.categoryStatuses[$0] != nil }
@@ -1239,7 +1247,7 @@ private struct ImportModalScrollContainer<Content: View>: View {
 			ScrollView(.vertical, showsIndicators: isOverflowing) {
 				content()
 					.padding(.top, 2)
-					.padding(.bottom, 4)
+					.padding(.bottom, isOverflowing ? 16 : 4)
 					.background(
 						GeometryReader { proxy in
 							Color.clear.preference(
@@ -1248,11 +1256,23 @@ private struct ImportModalScrollContainer<Content: View>: View {
 							)
 						}
 					)
-					.padding(.trailing, isOverflowing ? 10 : 0)
+					.arcOverlayScrollbars(isDark: isDark, subtleSidebarScroller: true)
 			}
-			.padding(.trailing, isOverflowing ? -10 : 0)
 			.frame(height: resolvedHeight)
 			.frame(maxHeight: maxHeight)
+			.mask(
+				VStack(spacing: 0) {
+					Color.black
+					if isOverflowing {
+						LinearGradient(
+							colors: [.black, .clear],
+							startPoint: .top,
+							endPoint: .bottom
+						)
+						.frame(height: 18)
+					}
+				}
+			)
 			.onPreferenceChange(ImportModalScrollContentHeightKey.self) { height in
 				let rounded = ceil(height)
 				if abs(rounded - measuredContentHeight) > 0.5 {

@@ -14,6 +14,7 @@ final class DownloadsHistoryService {
 	let now: () -> Date
 
 	let historyViewModel: SidebarHistoryViewModel
+	var selectedHistoryProfileOverrideID: UUID?
 	var historyRequestProfilesByID: [UInt64: UUID] = [:]
 	var historySyncGeneration: UInt64 = 0
 	var lastSyncedHistoryProfileID: UUID?
@@ -352,7 +353,7 @@ final class DownloadsHistoryService {
 
 	func syncDownloadPrefsToProfile(profileID: UUID, profileHandle: ri_handle, isStopped: Bool) {
 		guard !isStopped, profileHandle != 0, sdkBridge.hasDownloadPrefsAPI else { return }
-		let spec = preferences.downloadPrefsSyncSpec
+		let spec = preferences.downloadPrefsSyncSpec(forProfileID: profileID)
 		guard lastSyncedDownloadPrefsByProfileID[profileID] != spec else { return }
 		let status = sdkBridge.setDownloadPrefs(
 			forProfile: profileHandle,
@@ -387,8 +388,10 @@ final class DownloadsHistoryService {
 			flushPendingDownloadUpdates(performRefresh: false)
 		}
 		historyViewModel.onVisibilityChanged = nil
+		historyViewModel.onSelectProfile = nil
 		historyViewModel.dataSource = nil
 		historyViewModel.resetForShutdown()
+		selectedHistoryProfileOverrideID = nil
 		historyRequestProfilesByID.removeAll()
 		lastSyncedDownloadPrefsByProfileID.removeAll()
 	}

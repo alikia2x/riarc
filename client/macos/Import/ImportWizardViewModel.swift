@@ -459,6 +459,7 @@ final class ImportWizardViewModel: ObservableObject {
 		}
 	}
 
+	@MainActor
 	func runDiscovery() async {
 		discoveryToken?.cancel()
 		let token = ImportCancellationToken()
@@ -470,7 +471,6 @@ final class ImportWizardViewModel: ObservableObject {
 		guard !token.isCancelled, !isCleanedUp else { return }
 
 		discoveredBrowsers = discovered
-		isDiscovering = false
 
 		if let preselectedBrowserKind,
 		   let match = discovered.first(where: { $0.kind == preselectedBrowserKind }) {
@@ -483,6 +483,7 @@ final class ImportWizardViewModel: ObservableObject {
 		} else if let first = discovered.first {
 			selectBrowser(first.id)
 		}
+		isDiscovering = false
 	}
 
 	private func installAppActivationObserverIfNeeded() {
@@ -559,6 +560,7 @@ final class ImportWizardViewModel: ObservableObject {
 		}
 	}
 
+	@MainActor
 	func loadCustomSource(url: URL) async {
 		manualSourceError = nil
 		let discovered = await dependencies.discoverCustomSource(url)
@@ -592,6 +594,7 @@ final class ImportWizardViewModel: ObservableObject {
 		_ = dependencies.openSystemURL(Self.safariFullDiskAccessURL)
 	}
 
+	@MainActor
 	func handleApplicationDidBecomeActive() async {
 		guard !isCleanedUp, step == .sourceSelection else { return }
 		let hasBlockedSafari = discoveredBrowsers.contains { $0.kind == .safari && $0.accessStatus.isBlocked }
@@ -603,6 +606,7 @@ final class ImportWizardViewModel: ObservableObject {
 		}
 	}
 
+	@MainActor
 	func recheckSelectedBrowserAccess() async {
 		if selectedBrowser?.kind == .safari {
 			await recheckSafariAccess()
@@ -611,6 +615,7 @@ final class ImportWizardViewModel: ObservableObject {
 		}
 	}
 
+	@MainActor
 	func recheckSafariAccess() async {
 		safariAccessCheckCount += 1
 		let status = await dependencies.recheckSafariAccess()

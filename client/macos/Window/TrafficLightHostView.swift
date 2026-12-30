@@ -43,15 +43,16 @@ private final class TrafficLightRestingVeilView: NSView {
 
 		for (index, button) in buttons.enumerated() {
 			let dot = dotLayers[index]
-			let nativeCircleDiameter = min(12.0, min(button.frame.width, button.frame.height))
-			let coreDiameter = max(8.0, nativeCircleDiameter - 2.0)
+			// Match the full 12pt native macOS traffic light disc diameter cleanly without
+			// shrinking an inner disc that exposes a concentric halo rim around the button.
+			let circleDiameter = min(12.0, min(button.frame.width, button.frame.height))
 			dot.frame = NSRect(
-				x: button.frame.midX - coreDiameter / 2.0,
-				y: button.frame.midY - coreDiameter / 2.0,
-				width: coreDiameter,
-				height: coreDiameter
+				x: (button.frame.midX - circleDiameter / 2.0).rounded(.toNearestOrAwayFromZero),
+				y: (button.frame.midY - circleDiameter / 2.0).rounded(.toNearestOrAwayFromZero),
+				width: circleDiameter,
+				height: circleDiameter
 			)
-			dot.cornerRadius = coreDiameter / 2.0
+			dot.cornerRadius = circleDiameter / 2.0
 			dot.contentsScale = resolvedScale
 			dot.backgroundColor = fillColor
 			dot.borderColor = strokeColor

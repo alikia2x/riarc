@@ -280,11 +280,17 @@ final class StagePeekContainerView: NSView {
 
 	func syncVisibilityAndLayout() {
 		if model.isPresented {
+			if isExpanding {
+				updateLoadingBar()
+				return
+			}
+			animationToken &+= 1
 			cancelAnimationsAndResetLayers()
 			isDismissing = false
 			isExpanding = false
 			isHidden = false
 		} else if !isDismissing && !isExpanding {
+			animationToken &+= 1
 			cancelAnimationsAndResetLayers()
 			isHidden = true
 		}

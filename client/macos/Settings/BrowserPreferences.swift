@@ -409,6 +409,7 @@ final class BrowserPreferences: ObservableObject {
 		static let selectedLibraryTab = "riarc.pref.library.selectedTab"
 
 		static let profileSearchEnginePresets = "riarc.pref.profiles.searchEnginePresets"
+		static let profileCustomSearchEngineURLs = "riarc.pref.profiles.customSearchEngineURLs"
 		static let profileAutoArchiveSchedules = "riarc.pref.profiles.autoArchiveSchedules"
 		static let profileDownloadDirectories = "riarc.pref.profiles.downloadDirectories"
 
@@ -504,6 +505,7 @@ final class BrowserPreferences: ObservableObject {
 
 	// MARK: Per-Profile Overrides (falls back to General defaults when unset)
 	@Published private(set) var profileSearchEnginePresets: [String: String]
+	@Published private(set) var profileCustomSearchEngineURLs: [String: String]
 	@Published private(set) var profileAutoArchiveSchedules: [String: String]
 	@Published private(set) var profileDownloadDirectories: [String: String]
 
@@ -946,6 +948,7 @@ final class BrowserPreferences: ObservableObject {
 			self.shortcutConflictPriorities = [:]
 		}
 		self.profileSearchEnginePresets = (userDefaults.dictionary(forKey: Key.profileSearchEnginePresets) as? [String: String]) ?? [:]
+		self.profileCustomSearchEngineURLs = (userDefaults.dictionary(forKey: Key.profileCustomSearchEngineURLs) as? [String: String]) ?? [:]
 		self.profileAutoArchiveSchedules = (userDefaults.dictionary(forKey: Key.profileAutoArchiveSchedules) as? [String: String]) ?? [:]
 		self.profileDownloadDirectories = (userDefaults.dictionary(forKey: Key.profileDownloadDirectories) as? [String: String]) ?? [:]
 		self.selectedLibraryTabRawValue = userDefaults.string(forKey: Key.selectedLibraryTab) ?? "downloads"
@@ -1162,20 +1165,30 @@ final class BrowserPreferences: ObservableObject {
 		Self.isValidCustomSearchEngineURL(customSearchEngineURL)
 	}
 
-	var activeSearchEngineTemplate: String {
-		if searchEnginePreset == .custom {
-			let trimmed = customSearchEngineURL.trimmingCharacters(in: .whitespacesAndNewlines)
+	func isCustomSearchEngineURLValid(forProfileID profileID: UUID?) -> Bool {
+		Self.isValidCustomSearchEngineURL(customSearchEngineURL(forProfileID: profileID))
+	}
+
+	func activeSearchEngineTemplate(forProfileID profileID: UUID?) -> String {
+		let preset = searchEnginePreset(forProfileID: profileID)
+		if preset == .custom {
+			let trimmed = customSearchEngineURL(forProfileID: profileID).trimmingCharacters(in: .whitespacesAndNewlines)
 			if Self.isValidCustomSearchEngineURL(trimmed) {
 				return trimmed
 			}
 			return SearchEnginePreset.google.urlTemplate
 		}
-		return searchEnginePreset.urlTemplate
+		return preset.urlTemplate
 	}
 
-	var activeSearchEngineDisplayName: String {
-		if searchEnginePreset == .custom {
-			let trimmed = customSearchEngineURL.trimmingCharacters(in: .whitespacesAndNewlines)
+	var activeSearchEngineTemplate: String {
+		activeSearchEngineTemplate(forProfileID: nil)
+	}
+
+	func activeSearchEngineDisplayName(forProfileID profileID: UUID?) -> String {
+		let preset = searchEnginePreset(forProfileID: profileID)
+		if preset == .custom {
+			let trimmed = customSearchEngineURL(forProfileID: profileID).trimmingCharacters(in: .whitespacesAndNewlines)
 			if Self.isValidCustomSearchEngineURL(trimmed),
 			   let host = URLComponents(string: trimmed.replacingOccurrences(of: "%s", with: "query"))?.host,
 			   !host.isEmpty {
@@ -1183,18 +1196,26 @@ final class BrowserPreferences: ObservableObject {
 			}
 			return SearchEnginePreset.google.displayName
 		}
-		return searchEnginePreset.displayName
+		return preset.displayName
 	}
 
-	var usesCustomSearchURLRouting: Bool {
-		switch searchEnginePreset {
+	var activeSearchEngineDisplayName: String {
+		activeSearchEngineDisplayName(forProfileID: nil)
+	}
+
+	func usesCustomSearchURLRouting(forProfileID profileID: UUID?) -> Bool {
+		switch searchEnginePreset(forProfileID: profileID) {
 		case .google:
 			return false
 		case .custom:
-			return isCustomSearchEngineURLValid
+			return isCustomSearchEngineURLValid(forProfileID: profileID)
 		default:
 			return true
 		}
+	}
+
+	var usesCustomSearchURLRouting: Bool {
+		usesCustomSearchURLRouting(forProfileID: nil)
 	}
 
 	struct SearchEngineSyncSpec: Equatable {
@@ -1209,8 +1230,13 @@ final class BrowserPreferences: ObservableObject {
 	}
 
 	var downloadPrefsSyncSpec: DownloadPrefsSyncSpec {
-		DownloadPrefsSyncSpec(
-			directory: downloadDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines),
+		downloadPrefsSyncSpec(forProfileID: nil)
+	}
+
+	func downloadPrefsSyncSpec(forProfileID profileID: UUID?) -> DownloadPrefsSyncSpec {
+		let rawDir = profileID.map { downloadDirectoryPath(forProfileID: $0) } ?? downloadDirectoryPath
+		return DownloadPrefsSyncSpec(
+			directory: rawDir.trimmingCharacters(in: .whitespacesAndNewlines),
 			promptForDownload: promptForDownload
 		)
 	}
@@ -1232,7 +1258,11 @@ final class BrowserPreferences: ObservableObject {
 	}
 
 	var searchEngineSyncSpec: SearchEngineSyncSpec {
-		switch searchEnginePreset {
+		searchEngineSyncSpec(forProfileID: nil)
+	}
+
+	func searchEngineSyncSpec(forProfileID profileID: UUID?) -> SearchEngineSyncSpec {
+		switch searchEnginePreset(forProfileID: profileID) {
 		case .google:
 			return SearchEngineSyncSpec(
 				name: "Google",
@@ -1276,7 +1306,7 @@ final class BrowserPreferences: ObservableObject {
 				searchURL: "https://www.perplexity.ai/search?q={searchTerms}"
 			)
 		case .custom:
-			let trimmed = customSearchEngineURL.trimmingCharacters(in: .whitespacesAndNewlines)
+			let trimmed = customSearchEngineURL(forProfileID: profileID).trimmingCharacters(in: .whitespacesAndNewlines)
 			guard Self.isValidCustomSearchEngineURL(trimmed),
 			      let host = URLComponents(string: trimmed.replacingOccurrences(of: "%s", with: "query"))?.host,
 			      !host.isEmpty else {
@@ -1287,15 +1317,15 @@ final class BrowserPreferences: ObservableObject {
 				)
 			}
 			return SearchEngineSyncSpec(
-				name: activeSearchEngineDisplayName,
+				name: activeSearchEngineDisplayName(forProfileID: profileID),
 				keyword: Self.stableCustomSearchKeyword(for: trimmed, host: host),
 				searchURL: trimmed.replacingOccurrences(of: "%s", with: "{searchTerms}")
 			)
 		}
 	}
 
-	func searchURL(for query: String) -> String? {
-		Self.buildSearchURL(template: activeSearchEngineTemplate, query: query)
+	func searchURL(for query: String, profileID: UUID? = nil) -> String? {
+		Self.buildSearchURL(template: activeSearchEngineTemplate(forProfileID: profileID), query: query)
 	}
 
 	// MARK: - Shortcuts
@@ -1486,8 +1516,9 @@ final class BrowserPreferences: ObservableObject {
 
 	// MARK: - Per-Profile Settings
 
-	func searchEnginePreset(forProfileID profileID: UUID) -> SearchEnginePreset {
-		if let raw = profileSearchEnginePresets[profileID.uuidString],
+	func searchEnginePreset(forProfileID profileID: UUID?) -> SearchEnginePreset {
+		if let profileID,
+		   let raw = profileSearchEnginePresets[profileID.uuidString],
 		   let preset = SearchEnginePreset(rawValue: raw) {
 			return preset
 		}
@@ -1498,6 +1529,27 @@ final class BrowserPreferences: ObservableObject {
 		profileSearchEnginePresets[profileID.uuidString] = preset.rawValue
 		if !isHydrating && !shouldSkipHeadlessStandardPersistence {
 			defaults.set(profileSearchEnginePresets, forKey: Key.profileSearchEnginePresets)
+		}
+		postDidChange()
+	}
+
+	func customSearchEngineURL(forProfileID profileID: UUID?) -> String {
+		if let profileID,
+		   let raw = profileCustomSearchEngineURLs[profileID.uuidString] {
+			return raw
+		}
+		return customSearchEngineURL
+	}
+
+	func setCustomSearchEngineURL(_ url: String, forProfileID profileID: UUID) {
+		let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+		if trimmed.isEmpty {
+			profileCustomSearchEngineURLs.removeValue(forKey: profileID.uuidString)
+		} else {
+			profileCustomSearchEngineURLs[profileID.uuidString] = url
+		}
+		if !isHydrating && !shouldSkipHeadlessStandardPersistence {
+			defaults.set(profileCustomSearchEngineURLs, forKey: Key.profileCustomSearchEngineURLs)
 		}
 		postDidChange()
 	}
@@ -1518,8 +1570,14 @@ final class BrowserPreferences: ObservableObject {
 		postDidChange()
 	}
 
+	func hasCustomDownloadDirectory(forProfileID profileID: UUID) -> Bool {
+		guard let path = profileDownloadDirectories[profileID.uuidString] else { return false }
+		return !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+	}
+
 	func downloadDirectoryPath(forProfileID profileID: UUID) -> String {
-		if let path = profileDownloadDirectories[profileID.uuidString] {
+		if let path = profileDownloadDirectories[profileID.uuidString],
+		   !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			return path
 		}
 		return downloadDirectoryPath
@@ -1552,6 +1610,8 @@ final class BrowserPreferences: ObservableObject {
 		pinNewExtensionsToToolbar = true
 		searchEnginePreset = .google
 		customSearchEngineURL = ""
+		downloadDirectoryPath = ""
+		promptForDownload = false
 		automaticallyChecksForUpdates = true
 		updateChannel = .stable
 
@@ -1575,6 +1635,7 @@ final class BrowserPreferences: ObservableObject {
 		customShortcuts.removeAll()
 		shortcutConflictPriorities.removeAll()
 		profileSearchEnginePresets.removeAll()
+		profileCustomSearchEngineURLs.removeAll()
 		profileAutoArchiveSchedules.removeAll()
 		profileDownloadDirectories.removeAll()
 		selectedLibraryTabRawValue = "downloads"
@@ -1586,6 +1647,8 @@ final class BrowserPreferences: ObservableObject {
 				Key.pinNewExtensionsToToolbar,
 				Key.searchEnginePreset,
 				Key.customSearchEngineURL,
+				Key.downloadDirectoryPath,
+				Key.promptForDownload,
 				Key.automaticallyChecksForUpdates,
 				Key.updateChannel,
 				Key.peekOnShiftClick,
@@ -1606,6 +1669,7 @@ final class BrowserPreferences: ObservableObject {
 				Key.customShortcuts,
 				Key.shortcutConflictPriorities,
 				Key.profileSearchEnginePresets,
+				Key.profileCustomSearchEngineURLs,
 				Key.profileAutoArchiveSchedules,
 				Key.profileDownloadDirectories,
 				Key.selectedLibraryTab

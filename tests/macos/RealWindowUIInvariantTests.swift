@@ -497,9 +497,11 @@ enum RealWindowUIInvariantTests {
 					"\(label): tile \(rect) escaped container bounds \(enclosingBoundsInWindow) at width=\(width), count=\(count)"
 				)
 			}
+			// Updated from legacy 3-column cap to Arc's disassembled AppTray formula:
+			// minTileWidth = 47pt, spacing = 8pt, maxCols = 4.
 			precondition(
-				distinctColumnXs.count >= 1 && distinctColumnXs.count <= 3,
-				"\(label): favorites grid violated strict max-3-columns at width=\(width)pt, count=\(count): got \(distinctColumnXs.count) columns"
+				distinctColumnXs.count >= 1 && distinctColumnXs.count <= 4,
+				"\(label): favorites grid violated Arc AppTray max-4-columns at width=\(width)pt, count=\(count): got \(distinctColumnXs.count) columns"
 			)
 			for i in 0..<tileWindowRects.count {
 				for j in (i + 1)..<tileWindowRects.count {
@@ -2653,10 +2655,24 @@ enum RealWindowUIInvariantTests {
 		layout.inlineURLBar.updateSuggestions(sampleSuggestions, selectedIndex: 0)
 		driver.flushLayoutAndDisplay()
 		verifyGlassSurface(layout.inlineURLBar.glassSurface, expectedDark: true, label: "InlineURLBar(DarkOS+LightSage)")
+		// Updated from legacy fixed 720pt width to Arc's dynamic text-hugging Inline URL Bar width
+		// (clamped between max(anchorWidth, 250) and preferredWidth 720pt).
+		let mediumURLWidth = layout.inlineURLBar.panelFrame.width
 		precondition(
-			abs(layout.inlineURLBar.panelFrame.width - 720.0) < 0.5
+			mediumURLWidth > max(anchor.width, SidebarInlineURLBarView.minimumPanelWidth)
+				&& mediumURLWidth < SidebarInlineURLBarView.preferredWidth
 				&& abs(layout.inlineURLBar.panelFrame.height - 308.0) < 0.5,
-			"Inline URL Bar full URL + 5 rows must measure 720x308pt (got \(layout.inlineURLBar.panelFrame.size))"
+			"Inline URL Bar medium URL + 5 rows must hug text width within (min, 720) and measure 308pt tall (got \(layout.inlineURLBar.panelFrame.size))"
+		)
+		let longURL = "https://example.com/" + String(repeating: "very-long-url-path-segment/", count: 6)
+		let clampedLongWidth = SidebarInlineURLBarView.resolvedPanelWidth(
+			forQueryText: longURL,
+			anchorRect: anchor,
+			containerWidth: layout.bounds.width
+		)
+		precondition(
+			abs(clampedLongWidth - SidebarInlineURLBarView.preferredWidth) < 0.5,
+			"Inline URL Bar long URL must clamp cleanly to 720pt max width (got \(clampedLongWidth))"
 		)
 		let sagePillDark = BrowserAppearance.resolveSRGB(
 			SidebarInlineURLBarView.selectionStyle(for: lightSageTheme, isDark: true).rowFill

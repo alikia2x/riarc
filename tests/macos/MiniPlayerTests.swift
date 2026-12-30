@@ -44,7 +44,10 @@ enum MiniPlayerTests {
 	private static func makeIsolatedPreferences() -> (preferences: BrowserPreferences, suiteName: String) {
 		let suiteName = "riarc.test.miniplayer.\(UUID().uuidString)"
 		let defaults = UserDefaults(suiteName: suiteName)!
-		return (BrowserPreferences(userDefaults: defaults), suiteName)
+		let preferences = BrowserPreferences(userDefaults: defaults)
+		// Disable auto-PiP on tab switch so Mini Player control script assertions measure only Mini Player actions.
+		preferences.autoPiPOnLeaveVideoTab = false
+		return (preferences, suiteName)
 	}
 
 	private static func cleanupPreferences(suiteName: String) {

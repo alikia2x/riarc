@@ -134,6 +134,9 @@ struct StageCredentialPopoverView: View {
 					.font(.system(size: 12.5))
 					.foregroundColor(primaryText)
 					.focused($isUsernameFocused)
+					.onSubmit {
+						model.accept()
+					}
 					.padding(.horizontal, 10)
 					.frame(height: 30)
 					.background(
@@ -287,6 +290,8 @@ final class StageCredentialPopoverController: NSObject {
 	private(set) var presentedPromptID: String?
 	private var keyEventMonitor: Any?
 	private var layoutObserver: NSObjectProtocol?
+	private let focusLockID = UUID()
+	private weak var focusLockedLayout: ArcLayoutContainerView?
 	private var headlessShown = false
 
 	var isPopoverShown: Bool {
@@ -354,6 +359,7 @@ final class StageCredentialPopoverController: NSObject {
 				if promptChanged {
 					scheduleDeferredContentSizeUpdate(for: prompt.id)
 				}
+				acquireFocusLock(for: window)
 				installKeyMonitorIfNeeded()
 				installLayoutObserverIfNeeded(for: window)
 				return
@@ -367,6 +373,7 @@ final class StageCredentialPopoverController: NSObject {
 				popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
 			}
 			popover.animates = wasAnimated
+			acquireFocusLock(for: window)
 			installKeyMonitorIfNeeded()
 			installLayoutObserverIfNeeded(for: window)
 			scheduleDeferredContentSizeUpdate(for: prompt.id)
@@ -378,6 +385,7 @@ final class StageCredentialPopoverController: NSObject {
 		} else {
 			popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
 		}
+		acquireFocusLock(for: window)
 		installKeyMonitorIfNeeded()
 		installLayoutObserverIfNeeded(for: window)
 		scheduleDeferredContentSizeUpdate(for: prompt.id)
@@ -393,10 +401,31 @@ final class StageCredentialPopoverController: NSObject {
 	private func closePopoverOnly() {
 		removeKeyMonitor()
 		removeLayoutObserver()
+		releaseFocusLock()
 		headlessShown = false
 		if let popover, popover.isShown {
 			popover.close()
 		}
+	}
+
+	private func acquireFocusLock(for window: NSWindow) {
+		guard let layout = window.contentView as? ArcLayoutContainerView else {
+			releaseFocusLock()
+			return
+		}
+		if focusLockedLayout === layout {
+			layout.overlayController.acquireFocusLock(.anchoredPanel(focusLockID))
+			return
+		}
+		releaseFocusLock()
+		focusLockedLayout = layout
+		layout.overlayController.acquireFocusLock(.anchoredPanel(focusLockID))
+	}
+
+	private func releaseFocusLock() {
+		guard let layout = focusLockedLayout else { return }
+		focusLockedLayout = nil
+		layout.overlayController.releaseFocusLock(.anchoredPanel(focusLockID))
 	}
 
 	func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
@@ -411,22 +440,28 @@ final class StageCredentialPopoverController: NSObject {
 		guard isPopoverWindow || isAnchorWindow else {
 			return event
 		}
-		if IMECompositionGuard.hasActiveMarkedText(in: event.window) {
+		if IMECompositionGuard.hasActiveMarkedText(in: event.window ?? NSApp?.keyWindow)
+			|| (popoverWindow != nil && IMECompositionGuard.hasActiveMarkedText(in: popoverWindow)) {
 			return event
 		}
 		if isAnchorWindow && !isPopoverWindow,
 		   let layout = event.window?.contentView as? ArcLayoutContainerView,
-		   layout.overlayController.hasActiveFocusLock
+		   layout.overlayController.focusLockOwners.contains(where: { $0 != .anchoredPanel(self.focusLockID) })
 			|| !layout.commandBar.isHidden
 			|| !layout.inlineURLBar.isHidden
 			|| layout.stage.findModel.isPresented {
 			return event
 		}
-		if event.keyCode == 53 {
+		switch event.keyCode {
+		case 53: // Escape -> dismiss
 			model.dismiss()
 			return nil
+		case 36, 76: // Return / Enter -> accept/save
+			model.accept()
+			return nil
+		default:
+			return event
 		}
-		return event
 	}
 
 	private func installKeyMonitorIfNeeded() {

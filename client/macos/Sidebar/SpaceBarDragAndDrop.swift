@@ -141,15 +141,17 @@ extension SpaceBarView {
 		let lockedWidth = min(Self.spaceButtonSize, trackWidth)
 		let activeSpaceID = model?.snapshot.activeSpaceID
 			?? model?.snapshot.spaces.first(where: \.isActive)?.id
-		let (layout, _) = Self.computeSlotFrames(
+		let (layout, slots) = Self.computeSlotFrames(
 			orderedSpaceIDs: orderedSpaceIDs,
 			activeSpaceID: activeSpaceID,
-			availableWidth: trackWidth
+			availableWidth: trackWidth,
+			draggedSpaceID: draggedID
 		)
 		let origins = Self.slotOriginsX(availableWidth: trackWidth, layout: layout)
+		let draggedSlotWidth = slots.first(where: { $0.spaceID == draggedID })?.frame.width ?? lockedWidth
 		let clampedX = Self.clampedDraggedOriginX(
 			desiredOriginX: dragStartSlotOriginX + translationX,
-			draggedWidth: lockedWidth,
+			draggedWidth: draggedSlotWidth,
 			trackWidth: trackWidth,
 			slotOrigins: origins,
 			layout: layout

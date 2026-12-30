@@ -187,11 +187,27 @@ extension BrowserSessionCoordinator {
 			commandBarDismiss()
 		}
 
+		let previousVisibleItemIDs: Set<UUID> = {
+			let splitIDs = state.activeSplitMembers.map(\.id)
+			if !splitIDs.isEmpty { return Set(splitIDs) }
+			if let activeID = state.activeItem?.id { return [activeID] }
+			return []
+		}()
+
 		guard let outcome = workspaceController.switchActiveSpace(spaceID, originatingWindowID: primaryWindowID),
 		      outcome.didChange else {
 			refresh()
 			return
 		}
+		let nextVisibleItemIDs: Set<UUID> = {
+			let splitIDs = state.activeSplitMembers.map(\.id)
+			if !splitIDs.isEmpty { return Set(splitIDs) }
+			if let activeID = state.activeItem?.id { return [activeID] }
+			return []
+		}()
+		triggerAutoPictureInPictureForDepartingTabs(
+			departingItemIDs: previousVisibleItemIDs.subtracting(nextVisibleItemIDs)
+		)
 		if let activeInNextSpace = outcome.nextSpace.activeItemID {
 			tabMRUHistory.recordActivation(activeInNextSpace, in: spaceID)
 		}

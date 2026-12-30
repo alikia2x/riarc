@@ -75,7 +75,8 @@ extension SpaceBarView {
 		availableWidth: CGFloat,
 		spaceCount: Int,
 		activeIndex: Int?,
-		hoveredIndex: Int?
+		hoveredIndex: Int?,
+		draggedIndex: Int? = nil
 	) -> BarLayout {
 		guard spaceCount > 0 else {
 			return BarLayout(spacing: spaceButtonSpacing, itemWidths: [], compactAsDot: [], dragStride: spaceButtonStride)
@@ -109,32 +110,79 @@ extension SpaceBarView {
 			)
 		}
 
-		// Tier 3: Narrow sidebar / many Spaces — keep ONLY the active Space full-sized and
-		// collapse all inactive Spaces into evenly-spaced dots so hovering across dots never
-		// causes horizontal jitter or clipped icons.
-		var fullIndices: Set<Int> = []
-		if let activeIndex, activeIndex >= 0 && activeIndex < spaceCount {
-			fullIndices.insert(activeIndex)
-		}
+		// Tier 3: Narrow sidebar / many Spaces — keep the active Space (and any Space currently
+		// being reordered) full-sized so icons remain readable and never collide with neighboring
+		// dots, while collapsing inactive stationary Spaces into compact evenly-spaced dots.
 		_ = hoveredIndex
-		let fullCount = fullIndices.count
-		let compactCount = spaceCount - fullCount
-		let preferredFullWidth: CGFloat = min(24, safeWidth / max(1, CGFloat(fullCount)))
-		let compactWidth: CGFloat
-		let resolvedFullWidth: CGFloat
+		let validDraggedIndex: Int? = draggedIndex.flatMap { ($0 >= 0 && $0 < spaceCount) ? $0 : nil }
+		let validActiveIndex: Int? = activeIndex.flatMap { ($0 >= 0 && $0 < spaceCount) ? $0 : nil }
+		let hasDragged = validDraggedIndex != nil
+		let hasDistinctActive = validActiveIndex != nil && validActiveIndex != validDraggedIndex
+		let compactCount = spaceCount - (hasDragged ? 1 : 0) - (hasDistinctActive ? 1 : 0)
+
+		var draggedWidth: CGFloat = hasDragged ? min(24, safeWidth) : 0
+		var activeWidth: CGFloat = hasDistinctActive ? min(24, safeWidth) : 0
+		var compactWidth: CGFloat = 0
+
 		if compactCount > 0 {
-			let remaining = safeWidth - CGFloat(fullCount) * preferredFullWidth
-			if remaining >= CGFloat(compactCount) * 10 {
-				resolvedFullWidth = preferredFullWidth
+			let preferredCompactFloor: CGFloat = 6.5
+			let minCompactFloor: CGFloat = 4.5
+			let preferredActiveMin: CGFloat = 20
+			let minActiveWidth: CGFloat = 18
+			let minDraggedWidth: CGFloat = 22
+
+			var remaining = safeWidth - draggedWidth - activeWidth
+			if remaining >= CGFloat(compactCount) * preferredCompactFloor {
 				compactWidth = min(18, remaining / CGFloat(compactCount))
 			} else {
-				let equal = safeWidth / count
-				resolvedFullWidth = equal
-				compactWidth = equal
+				if hasDistinctActive {
+					let neededForPreferredDots = CGFloat(compactCount) * preferredCompactFloor
+					let candidateActive = safeWidth - draggedWidth - neededForPreferredDots
+					activeWidth = min(24, max(preferredActiveMin, candidateActive))
+				}
+				remaining = safeWidth - draggedWidth - activeWidth
+				if remaining >= CGFloat(compactCount) * minCompactFloor {
+					compactWidth = remaining / CGFloat(compactCount)
+				} else {
+					if hasDistinctActive {
+						let neededForMinDots = CGFloat(compactCount) * minCompactFloor
+						let candidateActive = safeWidth - draggedWidth - neededForMinDots
+						activeWidth = min(preferredActiveMin, max(minActiveWidth, candidateActive))
+					}
+					if hasDragged && (safeWidth - draggedWidth - activeWidth) < CGFloat(compactCount) * minCompactFloor {
+						let neededForMinDots = CGFloat(compactCount) * minCompactFloor
+						let candidateDragged = safeWidth - activeWidth - neededForMinDots
+						draggedWidth = min(24, max(minDraggedWidth, candidateDragged))
+					}
+					remaining = safeWidth - draggedWidth - activeWidth
+					if remaining >= CGFloat(compactCount) * 3.5 {
+						compactWidth = remaining / CGFloat(compactCount)
+					} else {
+						let dotBudget = CGFloat(compactCount) * 3.5
+						let fullBudget = max(0, safeWidth - dotBudget)
+						if hasDragged && hasDistinctActive {
+							draggedWidth = fullBudget * 0.55
+							activeWidth = fullBudget * 0.45
+						} else if hasDragged {
+							draggedWidth = fullBudget
+						} else if hasDistinctActive {
+							activeWidth = fullBudget
+						}
+						compactWidth = max(1, (safeWidth - draggedWidth - activeWidth) / CGFloat(compactCount))
+					}
+				}
 			}
-		} else {
-			resolvedFullWidth = safeWidth / count
-			compactWidth = resolvedFullWidth
+		} else if hasDragged && hasDistinctActive {
+			let totalDesired = draggedWidth + activeWidth
+			if totalDesired > safeWidth {
+				let scale = safeWidth / max(1, totalDesired)
+				draggedWidth *= scale
+				activeWidth *= scale
+			}
+		} else if hasDragged {
+			draggedWidth = min(24, safeWidth)
+		} else if hasDistinctActive {
+			activeWidth = min(24, safeWidth)
 		}
 
 		var widths: [CGFloat] = []
@@ -142,9 +190,16 @@ extension SpaceBarView {
 		widths.reserveCapacity(spaceCount)
 		dots.reserveCapacity(spaceCount)
 		for idx in 0..<spaceCount {
-			let isFull = fullIndices.contains(idx)
-			widths.append(isFull ? resolvedFullWidth : compactWidth)
-			dots.append(!isFull)
+			if idx == validDraggedIndex {
+				widths.append(draggedWidth)
+				dots.append(false)
+			} else if idx == validActiveIndex {
+				widths.append(activeWidth)
+				dots.append(false)
+			} else {
+				widths.append(compactWidth)
+				dots.append(true)
+			}
 		}
 		return BarLayout(
 			spacing: 0,
@@ -179,7 +234,8 @@ extension SpaceBarView {
 		activeSpaceID: UUID?,
 		availableWidth: CGFloat,
 		barHeight: CGFloat = spaceButtonSize,
-		hoveredSpaceID: UUID? = nil
+		hoveredSpaceID: UUID? = nil,
+		draggedSpaceID: UUID? = nil
 	) -> (layout: BarLayout, slots: [SlotFrame]) {
 		guard !orderedSpaceIDs.isEmpty else {
 			return (
@@ -189,11 +245,13 @@ extension SpaceBarView {
 		}
 		let activeIndex = activeSpaceID.flatMap { orderedSpaceIDs.firstIndex(of: $0) }
 		let hoveredIndex = hoveredSpaceID.flatMap { orderedSpaceIDs.firstIndex(of: $0) }
+		let draggedIndex = draggedSpaceID.flatMap { orderedSpaceIDs.firstIndex(of: $0) }
 		let layout = resolvedBarLayout(
 			availableWidth: availableWidth,
 			spaceCount: orderedSpaceIDs.count,
 			activeIndex: activeIndex,
-			hoveredIndex: hoveredIndex
+			hoveredIndex: hoveredIndex,
+			draggedIndex: draggedIndex
 		)
 		let origins = slotOriginsX(availableWidth: availableWidth, layout: layout)
 		var slots: [SlotFrame] = []
@@ -350,7 +408,8 @@ extension SpaceBarView {
 			let (layout, slots) = computeSlotFrames(
 				orderedSpaceIDs: order,
 				activeSpaceID: activeSpaceID,
-				availableWidth: availableWidth
+				availableWidth: availableWidth,
+				draggedSpaceID: draggedID
 			)
 			let left = slots[index].frame
 			let right = slots[index + 1].frame
@@ -369,7 +428,8 @@ extension SpaceBarView {
 				let (layout, slots) = computeSlotFrames(
 					orderedSpaceIDs: order,
 					activeSpaceID: activeSpaceID,
-					availableWidth: availableWidth
+					availableWidth: availableWidth,
+					draggedSpaceID: draggedID
 				)
 				let left = slots[index - 1].frame
 				let right = slots[index].frame

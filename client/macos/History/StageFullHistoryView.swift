@@ -24,12 +24,20 @@ struct StageFullHistoryView: View {
 		self.onClose = onClose
 	}
 
-	var activeTheme: SpaceTheme {
-		sidebarModel.previewedTheme ?? sidebarModel.snapshot.activeTheme
+	var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: .default, systemColorScheme: colorScheme)
 	}
 
-	var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
+	var activeHistoryProfileID: UUID? {
+		historyModel.activeProfileID ?? sidebarModel.snapshot.activeProfile?.id
+	}
+
+	var activeHistoryProfileName: String? {
+		if let id = activeHistoryProfileID,
+		   let matched = sidebarModel.snapshot.profiles.first(where: { $0.id == id }) {
+			return matched.name
+		}
+		return sidebarModel.snapshot.activeProfile?.name
 	}
 
 	var primaryInk: Color {
@@ -119,7 +127,6 @@ struct StageFullHistoryView: View {
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
 		.background(Color(nsColor: colors.stage))
-		.sidebarSurfaceColorScheme(isDark: colors.isDark)
 		.onAppear {
 			if NSApp?.activationPolicy() != .prohibited {
 				DispatchQueue.main.async {
@@ -128,6 +135,10 @@ struct StageFullHistoryView: View {
 			}
 		}
 		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
+			selectedMonthSectionID = nil
+			filterState.resetForProfileChange()
+		}
+		.onValueChange(of: historyModel.activeProfileID) { _ in
 			selectedMonthSectionID = nil
 			filterState.resetForProfileChange()
 		}

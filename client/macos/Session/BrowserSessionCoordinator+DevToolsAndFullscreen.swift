@@ -605,13 +605,14 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func windowDidFailToEnterFullScreen(_ window: NSWindow) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
-		layout.syncWindowCornerChrome()
+		layout.resetNativeFullScreenTransitionOverride()
 		state.tabRuntime.windowFullScreenTransition = .idle
 		state.tabRuntime.pendingExitWindowFullScreenAfterEnter = false
 	}
 
 	func windowDidFailToExitFullScreen(_ window: NSWindow) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
+		layout.resetNativeFullScreenTransitionOverride()
 		state.tabRuntime.windowFullScreenTransition = .idle
 		state.tabRuntime.pendingEnterWindowFullScreenAfterExit = false
 	}

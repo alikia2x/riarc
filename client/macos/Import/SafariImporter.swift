@@ -74,6 +74,7 @@ enum SafariImporter {
 				baseSortOrder: baseSortOrder,
 				mapBookmarksBarToPinned: mapBookmarksBarToPinned,
 				selectedSourceProfileKeys: selectedKeys.isEmpty ? nil : selectedKeys,
+				selectedCategories: selectedCategories,
 				recordProvenance: true
 			)
 		}
@@ -167,6 +168,7 @@ enum SafariImporter {
 
 		let wantBookmarks = selectedCategories.contains(.pinnedTabs)
 			|| selectedCategories.contains(.folders)
+			|| selectedCategories.contains(.favorites)
 			|| selectedCategories.contains(.spacesAndTabs)
 
 		for (entryName, data) in entries.sorted(by: { $0.key < $1.key }) {
@@ -202,13 +204,17 @@ enum SafariImporter {
 					baseSortOrder: baseSortOrder,
 					mapBookmarksBarToPinned: mapBookmarksBarToPinned,
 					selectedSourceProfileKeys: nil,
+					selectedCategories: selectedCategories,
 					recordProvenance: true
 				)
 				bundle.spaces.append(contentsOf: plistBundle.spaces)
 				bundle.items.append(contentsOf: plistBundle.items)
 				bundle.provenance.append(contentsOf: plistBundle.provenance)
 				if bundle.activeSpaceID == nil { bundle.activeSpaceID = plistBundle.activeSpaceID }
-			} else if wantBookmarks && lower == "bookmarks.json" {
+			} else if (selectedCategories.contains(.pinnedTabs)
+				|| (selectedCategories.contains(.spacesAndTabs)
+					&& !selectedCategories.contains(.folders)
+					&& !selectedCategories.contains(.favorites))) && lower == "bookmarks.json" {
 				let parsed = parseSafariExportBookmarksJSON(
 					data: data,
 					sourceProfile: zipURL.lastPathComponent,
@@ -423,6 +429,7 @@ enum SafariImporter {
 		baseSortOrder: Int,
 		mapBookmarksBarToPinned: Bool,
 		selectedSourceProfileKeys: Set<String>?,
+		selectedCategories: Set<ImportCategory>? = nil,
 		recordProvenance: Bool
 	) throws -> ImportBundle {
 		let data: Data
@@ -501,6 +508,7 @@ enum SafariImporter {
 					sortOrder: nextSortOrder
 				)
 				var profileItems: [SidebarItemRecord] = []
+				var profileProvenance: [ImportProvenanceRecord] = []
 				var profOrder = 0
 				let nestedChildren = child["Children"] as? [[String: Any]] ?? []
 				for entry in nestedChildren {
@@ -514,14 +522,26 @@ enum SafariImporter {
 						pinnedSortOrder: &profOrder,
 						recordProvenance: recordProvenance,
 						items: &profileItems,
-						provenance: &bundle.provenance
+						provenance: &profileProvenance
 					)
 				}
+				if let selectedCategories {
+					let filtered = BookmarkCategoryFilter.filter(
+						items: profileItems,
+						provenance: profileProvenance,
+						selectedCategories: selectedCategories
+					)
+					profileItems = filtered.items
+					profileProvenance = filtered.provenance
+				}
 				if !profileItems.isEmpty {
-					bundle.spaces.append(profileSpace)
+					if profileItems.contains(where: { $0.spaceID == profileSpace.id }) {
+						bundle.spaces.append(profileSpace)
+						if bundle.activeSpaceID == nil { bundle.activeSpaceID = profileSpace.id }
+						nextSortOrder += 1
+					}
 					bundle.items.append(contentsOf: profileItems)
-					if bundle.activeSpaceID == nil { bundle.activeSpaceID = profileSpace.id }
-					nextSortOrder += 1
+					bundle.provenance.append(contentsOf: profileProvenance)
 				}
 				continue
 			}
@@ -541,10 +561,31 @@ enum SafariImporter {
 			)
 		}
 
+		if let selectedCategories {
+			let existingProfileIDs = Set(bundle.items.map { $0.id.uuidString })
+			let defaultProvenance = bundle.provenance.filter { record in
+				guard let targetID = record.targetID else { return false }
+				return !existingProfileIDs.contains(targetID)
+			}
+			let otherProvenance = bundle.provenance.filter { record in
+				guard let targetID = record.targetID else { return false }
+				return existingProfileIDs.contains(targetID)
+			}
+			let filtered = BookmarkCategoryFilter.filter(
+				items: defaultItems,
+				provenance: defaultProvenance,
+				selectedCategories: selectedCategories
+			)
+			defaultItems = filtered.items
+			bundle.provenance = otherProvenance + filtered.provenance
+		}
+
 		if !defaultItems.isEmpty {
-			bundle.spaces.insert(safariSpace, at: 0)
+			if defaultItems.contains(where: { $0.spaceID == safariSpace.id }) {
+				bundle.spaces.insert(safariSpace, at: 0)
+				bundle.activeSpaceID = safariSpace.id
+			}
 			bundle.items.insert(contentsOf: defaultItems, at: 0)
-			bundle.activeSpaceID = safariSpace.id
 		}
 		bundle.profiles = resolver.filterCreatedProfiles(referencedBy: bundle.spaces, items: bundle.items)
 		return bundle

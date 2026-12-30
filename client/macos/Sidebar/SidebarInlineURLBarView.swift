@@ -19,7 +19,11 @@ final class SidebarInlineURLBarView: NSView {
 	var onPresentationChanged: ((Bool) -> Void)?
 	var onOutsideMouseDown: ((NSPoint) -> Void)?
 	static let panelRadius: CGFloat = ArcCommandBarStyle.panelRadius
-	static let compactEmptyWidth: CGFloat = 340
+	static let minimumPanelWidth: CGFloat = 350
+	static let trailingWindowMargin: CGFloat = 80
+	static let bottomWindowMargin: CGFloat = 24
+	static let maxVisibleRows = 5
+	static let compactEmptyWidth: CGFloat = 350
 	static let preferredWidth: CGFloat = ArcCommandBarStyle.maxWidth
 	static let inputRowHeight: CGFloat = ArcCommandBarStyle.inlineInputHeight
 	static let collapsedInputRowHeight: CGFloat = ArcCommandBarStyle.inlineCollapsedInputHeight
@@ -51,8 +55,9 @@ final class SidebarInlineURLBarView: NSView {
 	private weak var inputField: NSTextField?
 	private var isPreparingShow = false
 	private var anchorRect: NSRect?
+	private var anchorTopInsetFromTop: CGFloat?
 	private(set) var panelFrame = NSRect.zero
-	private var inlineSuffixCancellable: AnyCancellable?
+	private var inlineWidthCancellable: AnyCancellable?
 
 	var selectedSuggestion: Int { model.snapshot.selected }
 	var hasExplicitSelection: Bool { model.snapshot.explicitSelection }
@@ -128,10 +133,10 @@ final class SidebarInlineURLBarView: NSView {
 		model.onDismiss = { [weak self] in self?.dismiss() }
 		model.onFieldReady = { [weak self] field in self?.inputField = field }
 		model.hasMarkedText = { [weak self] in (self?.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false }
-		inlineSuffixCancellable = model.$inlineCompletionSuffix
+		inlineWidthCancellable = Publishers.CombineLatest(model.$text, model.$inlineCompletionSuffix)
 			.dropFirst()
-			.sink { [weak self] _ in
-				guard let self, !self.isHidden else { return }
+			.sink { [weak self] _, _ in
+				guard let self, !self.isHidden, !self.isPreparingShow else { return }
 				self.needsLayout = true
 				self.layoutSubtreeIfNeeded()
 			}
@@ -214,46 +219,70 @@ final class SidebarInlineURLBarView: NSView {
 		containerWidth: CGFloat
 	) -> CGFloat {
 		let anchorX = max(8, anchorRect?.minX ?? 8)
-		let maxAvailable = max(240, containerWidth - anchorX - 24)
-		let sidebarContextWidth = (anchorRect?.width ?? 264) + 76
-		let compactWidth = min(max(280, sidebarContextWidth), 360)
-
-		let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
-		if trimmed.isEmpty {
-			return min(compactWidth, maxAvailable)
+		let minWidth = max(minimumPanelWidth, anchorRect?.width ?? 0)
+		guard containerWidth > 0 else {
+			return min(preferredWidth, minWidth).rounded()
 		}
+		let availableWithTrailingMargin = containerWidth - anchorX - trailingWindowMargin
+		let safeUpperBound = max(0, containerWidth - anchorX - 8)
+		let maxWidth = min(preferredWidth, min(safeUpperBound, max(240, availableWithTrailingMargin)))
 
-		// Full URLs with an explicit scheme (such as editing the current tab URL) expand to max editing width.
-		if trimmed.contains("://") {
-			return min(preferredWidth, maxAvailable)
+		let displayed: String
+		if queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			displayed = "Search or Enter URL..."
+		} else {
+			displayed = queryText + inlineCompletionSuffix
 		}
-
-		// Keep short typed queries and short domains compact (aligned to sidebar), expanding smoothly
-		// only once the edited text (+ inline completion) approaches the compact input text budget.
-		let displayed = trimmed + inlineCompletionSuffix
 		let font = NSFont.systemFont(ofSize: inputFontSize, weight: .medium)
 		let measuredTextWidth = ceil((displayed as NSString).size(withAttributes: [.font: font]).width)
-		let chromeHorizontalOverhead = inputLeadingPadding + inputIconSize + inputIconSpacing + inputTrailingPadding + 24
-		let compactTextBudget = max(120, compactWidth - chromeHorizontalOverhead)
-		if measuredTextWidth <= compactTextBudget {
-			return min(compactWidth, maxAvailable)
+		let chromeHorizontalOverhead = inputLeadingPadding + inputIconSize + inputIconSpacing + inputTrailingPadding + 14
+		let desiredWidth = max(minWidth, ceil(measuredTextWidth + chromeHorizontalOverhead))
+		return min(desiredWidth, maxWidth).rounded()
+	}
+
+	func updateAnchorRect(_ nextAnchorRect: NSRect) {
+		guard nextAnchorRect.width > 0, nextAnchorRect.height > 0 else { return }
+		let nextTopInset: CGFloat? = bounds.height > 0
+			? max(12, bounds.height - nextAnchorRect.maxY)
+			: anchorTopInsetFromTop
+		let rectChanged = anchorRect != nextAnchorRect
+		let topInsetChanged = anchorTopInsetFromTop != nextTopInset
+		guard rectChanged || topInsetChanged else { return }
+		anchorRect = nextAnchorRect
+		if let nextTopInset {
+			anchorTopInsetFromTop = nextTopInset
 		}
-		let expandedWidth = min(preferredWidth, max(compactWidth, ceil(measuredTextWidth + chromeHorizontalOverhead + 24)))
-		return min(expandedWidth, maxAvailable)
+		if !isHidden && !isPreparingShow {
+			syncListHeight()
+			needsLayout = true
+			layoutSubtreeIfNeeded()
+		}
+	}
+
+	private func resolvedAnchorTopY(for size: NSSize) -> CGFloat {
+		if let topInset = anchorTopInsetFromTop {
+			return min(size.height - 12, max(Self.collapsedInputRowHeight + 12, size.height - topInset))
+		}
+		if let anchorRect {
+			return min(size.height - 12, anchorRect.maxY)
+		}
+		return min(size.height - 12, max(48, size.height - SidebarHeaderView.urlBarTopOffset))
 	}
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
-		let anchorTopY = min(size.height - 12, anchorRect?.maxY ?? max(48, size.height - 48))
-		let availableListHeight = anchorTopY
-			- Self.inputTopPadding
-			- Self.inputRowHeight
-			- Self.listTopPadding
-			- Self.listBottomPadding
-			- 12
-		return min(
-			CGFloat(model.snapshot.suggestions.count) * Self.suggestionRowOuterHeight,
-			max(0, availableListHeight)
+		let anchorTopY = resolvedAnchorTopY(for: size)
+		let availableListHeight = max(
+			0,
+			anchorTopY
+				- Self.inputTopPadding
+				- Self.inputRowHeight
+				- Self.listTopPadding
+				- Self.listBottomPadding
+				- Self.bottomWindowMargin
 		)
+		let fittingRows = Int(floor(availableListHeight / Self.suggestionRowOuterHeight))
+		let visibleRows = min(model.snapshot.suggestions.count, min(Self.maxVisibleRows, max(0, fittingRows)))
+		return CGFloat(visibleRows) * Self.suggestionRowOuterHeight
 	}
 
 	private func syncListHeight() {
@@ -270,8 +299,8 @@ final class SidebarInlineURLBarView: NSView {
 
 	override func layout() {
 		super.layout()
-		let anchorX = max(8, anchorRect?.minX ?? 8)
-		let anchorTopY = min(bounds.height - 12, anchorRect?.maxY ?? max(48, bounds.height - 48))
+		let anchorX = max(8, anchorRect?.minX ?? 8).rounded()
+		let anchorTopY = resolvedAnchorTopY(for: bounds.size)
 		let width = Self.resolvedPanelWidth(
 			forQueryText: model.text,
 			inlineCompletionSuffix: model.inlineCompletionSuffix,
@@ -279,10 +308,15 @@ final class SidebarInlineURLBarView: NSView {
 			containerWidth: bounds.width
 		)
 		let listHeight = computedListHeight(for: bounds.size)
-		let height = model.snapshot.suggestions.isEmpty
-			? Self.collapsedInputRowHeight
-			: (Self.inputTopPadding + Self.inputRowHeight + Self.listTopPadding + listHeight + Self.listBottomPadding)
-		let nextFrame = NSRect(x: anchorX, y: max(12, anchorTopY - height), width: width, height: height)
+		if model.listHeight != listHeight {
+			model.listHeight = listHeight
+		}
+		let showsList = !model.snapshot.suggestions.isEmpty && listHeight > 0
+		let height = showsList
+			? (Self.inputTopPadding + Self.inputRowHeight + Self.listTopPadding + listHeight + Self.listBottomPadding)
+			: Self.collapsedInputRowHeight
+		let panelY = max(12, anchorTopY - height)
+		let nextFrame = NSRect(x: anchorX, y: panelY, width: width, height: height)
 		panelFrame = nextFrame
 
 		CATransaction.begin()
@@ -318,6 +352,11 @@ final class SidebarInlineURLBarView: NSView {
 		CATransaction.setDisableActions(true)
 		isPreparingShow = true
 		self.anchorRect = anchorRect
+		if let anchorRect, bounds.height > 0 {
+			self.anchorTopInsetFromTop = max(12, bounds.height - anchorRect.maxY)
+		} else {
+			self.anchorTopInsetFromTop = nil
+		}
 		hoverState.hoveredIndex = nil
 		isHidden = false
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
@@ -428,7 +467,7 @@ private struct SidebarInlineURLBarContent: View {
 	}
 
 	private var effectiveInputRowHeight: CGFloat {
-		model.snapshot.suggestions.isEmpty
+		(model.snapshot.suggestions.isEmpty || model.listHeight <= 0)
 			? SidebarInlineURLBarView.collapsedInputRowHeight
 			: SidebarInlineURLBarView.inputRowHeight
 	}
@@ -483,7 +522,7 @@ private struct SidebarInlineURLBarContent: View {
 			.frame(height: effectiveInputRowHeight)
 			.padding(.top, SidebarInlineURLBarView.inputTopPadding)
 
-			if !model.snapshot.suggestions.isEmpty {
+			if !model.snapshot.suggestions.isEmpty && model.listHeight > 0 {
 				ScrollViewReader { proxy in
 					ScrollView(.vertical, showsIndicators: false) {
 						VStack(spacing: 0) {
@@ -599,7 +638,7 @@ private struct InlineURLBarSuggestionRow: View {
 							.font(.system(size: 13, weight: selected ? .semibold : .medium))
 							.foregroundColor(Color(nsColor: selected
 								? selectionStyle.rowText.withAlphaComponent(0.96)
-								: secondaryTextColor))
+								: ArcCommandBarStyle.accessoryForeground(isDark: colors.isDark)))
 							.lineLimit(1)
 						if showsArrowBadge {
 							Image(systemName: "arrow.right")

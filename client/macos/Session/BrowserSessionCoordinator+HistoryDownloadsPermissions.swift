@@ -896,8 +896,19 @@ extension BrowserSessionCoordinator {
 	}
 
 	func clearHistory() {
-		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		guard let profileID = historyViewModel.activeProfileID
+			?? state.activeProfile?.id
+			?? state.snapshot.profiles.first?.id else { return }
 		clearHistory(for: profileID)
+	}
+
+	func selectHistoryProfile(_ profileID: UUID) {
+		guard state.snapshot.profiles.contains(where: { $0.id == profileID }) else { return }
+		downloadsHistoryService.selectedHistoryProfileOverrideID = (profileID == state.activeProfile?.id) ? nil : profileID
+		if !state.isProfileReady(profileID) {
+			openProfileIfNeeded(profileID)
+		}
+		syncHistorySessionsAndViewModel(force: true)
 	}
 
 	func clearHistory(for profileID: UUID) {

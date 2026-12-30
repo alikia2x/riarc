@@ -714,7 +714,13 @@ extension BrowserSessionCoordinator {
 				spaceID: nextItem.spaceID,
 				parentFolderID: nextItem.parentFolderID
 			).filter { $0.id != itemID }
-			let destination = targetSiblings.firstIndex(where: { $0.id == nextItemID }) ?? targetSiblings.count
+			let destination: Int
+			if let splitGroupID = nextItem.splitGroupID,
+			   let firstGroupIndex = targetSiblings.firstIndex(where: { $0.splitGroupID == splitGroupID }) {
+				destination = firstGroupIndex
+			} else {
+				destination = targetSiblings.firstIndex(where: { $0.id == nextItemID }) ?? targetSiblings.count
+			}
 			moveItemAcrossContainers(
 				movedItem,
 				toSection: nextItem.section,
@@ -760,7 +766,13 @@ extension BrowserSessionCoordinator {
 			spaceID: sibling.spaceID,
 			parentFolderID: sibling.parentFolderID
 		).filter { $0.id != itemID }
-		let destination = (targetSiblings.firstIndex(where: { $0.id == siblingID }).map { $0 + 1 }) ?? targetSiblings.count
+		let destination: Int
+		if let splitGroupID = sibling.splitGroupID,
+		   let lastGroupIndex = targetSiblings.lastIndex(where: { $0.splitGroupID == splitGroupID }) {
+			destination = lastGroupIndex + 1
+		} else {
+			destination = (targetSiblings.firstIndex(where: { $0.id == siblingID }).map { $0 + 1 }) ?? targetSiblings.count
+		}
 		moveItemAcrossContainers(
 			movedItem,
 			toSection: sibling.section,

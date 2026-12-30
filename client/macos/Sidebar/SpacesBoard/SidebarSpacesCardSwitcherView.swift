@@ -28,7 +28,7 @@ struct SidebarSpacesCardSwitcherView: View {
 		let theme = model.previewedTheme ?? model.snapshot.activeTheme
 		return SidebarAppearance.adaptiveColors(
 			for: theme,
-			systemColorScheme: SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
+			systemColorScheme: colorScheme
 		)
 	}
 

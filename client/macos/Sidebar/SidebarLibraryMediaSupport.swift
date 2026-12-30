@@ -845,6 +845,7 @@ enum LocalMediaScanner {
 		includeDownloadsDirectory: Bool,
 		includeDocumentsDirectory: Bool = true,
 		limit: Int = 60,
+		hideStore: LibraryMediaHideStore = .shared,
 		completion: @escaping ([LocalMediaItem]) -> Void
 	) {
 		var directories: [URL] = []
@@ -860,8 +861,75 @@ enum LocalMediaScanner {
 		DispatchQueue.global(qos: .userInitiated).async {
 			let items = scanDirectories(directories, limit: limit)
 			DispatchQueue.main.async {
-				completion(items)
+				let filtered = hideStore.filterVisible(items)
+				completion(filtered)
 			}
+		}
+	}
+}
+
+final class LibraryMediaHideStore: ObservableObject {
+	static let shared = LibraryMediaHideStore()
+	static let storageKey = "riarc.library.hiddenLocalMediaPaths"
+
+	private let defaults: UserDefaults
+	@Published private(set) var hiddenPaths: Set<String>
+
+	private var shouldSkipHeadlessStandardPersistence: Bool {
+		defaults === UserDefaults.standard && NSApp?.activationPolicy() == .prohibited
+	}
+
+	init(userDefaults: UserDefaults = .standard) {
+		self.defaults = userDefaults
+		if userDefaults === UserDefaults.standard && NSApp?.activationPolicy() == .prohibited {
+			self.hiddenPaths = []
+		} else {
+			let stored = userDefaults.stringArray(forKey: Self.storageKey) ?? []
+			self.hiddenPaths = Set(stored.map(Self.normalizePath).filter { !$0.isEmpty })
+		}
+	}
+
+	static func normalizePath(_ filePath: String) -> String {
+		let trimmed = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return "" }
+		return (trimmed as NSString).standardizingPath
+	}
+
+	func hide(filePath: String) {
+		let normalized = Self.normalizePath(filePath)
+		guard !normalized.isEmpty else { return }
+		guard hiddenPaths.insert(normalized).inserted else { return }
+		persist()
+	}
+
+	func unhide(filePath: String) {
+		let normalized = Self.normalizePath(filePath)
+		guard hiddenPaths.remove(normalized) != nil else { return }
+		persist()
+	}
+
+	func unhideAll() {
+		guard !hiddenPaths.isEmpty else { return }
+		hiddenPaths.removeAll()
+		persist()
+	}
+
+	func isHidden(filePath: String) -> Bool {
+		let normalized = Self.normalizePath(filePath)
+		return !normalized.isEmpty && hiddenPaths.contains(normalized)
+	}
+
+	func filterVisible(_ items: [LocalMediaItem]) -> [LocalMediaItem] {
+		guard !hiddenPaths.isEmpty else { return items }
+		return items.filter { !isHidden(filePath: $0.filePath) }
+	}
+
+	private func persist() {
+		guard !shouldSkipHeadlessStandardPersistence else { return }
+		if hiddenPaths.isEmpty {
+			defaults.removeObject(forKey: Self.storageKey)
+		} else {
+			defaults.set(Array(hiddenPaths).sorted(), forKey: Self.storageKey)
 		}
 	}
 }
@@ -1148,6 +1216,7 @@ struct MediaDateSection: Identifiable, Equatable {
 struct SidebarMediaView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
+	@ObservedObject var hideStore: LibraryMediaHideStore = .shared
 	@Environment(\.colorScheme) private var colorScheme
 	@State private var searchQuery = ""
 	@State private var isFiltering = false
@@ -1166,10 +1235,13 @@ struct SidebarMediaView: View {
 
 	private var visibleLibraryMediaItems: [LocalMediaItem] {
 		let dismissed = model.dismissedLocalMediaPaths
-		guard !dismissed.isEmpty else { return model.libraryMediaItems }
+		let persisted = hideStore.hiddenPaths
+		guard !dismissed.isEmpty || !persisted.isEmpty else { return model.libraryMediaItems }
 		return model.libraryMediaItems.filter { item in
-			let normalized = (item.filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
-			return !dismissed.contains(normalized) && !dismissed.contains(item.filePath)
+			let normalized = LibraryMediaHideStore.normalizePath(item.filePath)
+			return !dismissed.contains(normalized)
+				&& !dismissed.contains(item.filePath)
+				&& !persisted.contains(normalized)
 		}
 	}
 
@@ -1318,6 +1390,7 @@ struct SidebarMediaView: View {
 											NSWorkspace.shared.activateFileViewerSelecting([item.fileURL])
 										},
 										onHide: {
+											hideStore.hide(filePath: item.filePath)
 											model.dismissLocalMediaFromStack(filePath: item.filePath)
 										}
 									)

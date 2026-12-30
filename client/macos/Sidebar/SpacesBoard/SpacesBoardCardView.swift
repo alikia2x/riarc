@@ -48,7 +48,7 @@ struct SpaceCardColumnView: View {
 	}
 
 	private var resolvedSystemColorScheme: ColorScheme {
-		SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
+		colorScheme
 	}
 
 	var cardColors: BrowserColors {
@@ -152,37 +152,35 @@ struct SpaceCardColumnView: View {
 					}
 
 					if !todayRows.isEmpty {
-						if !pinnedRows.isEmpty {
-							HStack(spacing: 6) {
-								Rectangle()
-									.fill(Color(nsColor: cardColors.border).opacity(0.60))
-									.frame(height: 1)
+						HStack(spacing: 6) {
+							Rectangle()
+								.fill(Color(nsColor: cardColors.border).opacity(0.60))
+								.frame(height: 1)
 
-								Button {
-									model.clearTodayTabs(inSpace: space.id)
-								} label: {
-									HStack(spacing: 2.5) {
-										Image(systemName: "arrow.down")
-											.font(.system(size: 8.5, weight: .semibold))
-										Text("Clear")
-											.font(.system(size: SpaceCardAppearance.clearActionFontSize, weight: .medium))
-									}
-									.foregroundColor(Color(nsColor: clearHovered ? cardColors.text : cardColors.secondaryText))
-									.padding(.horizontal, 4)
-									.padding(.vertical, 1.5)
-									.background(
-										RoundedRectangle(cornerRadius: 5, style: .continuous)
-											.fill(clearHovered ? Color(nsColor: cardColors.hover) : Color.clear)
-									)
+							Button {
+								model.clearTodayTabs(inSpace: space.id)
+							} label: {
+								HStack(spacing: 2.5) {
+									Image(systemName: "arrow.down")
+										.font(.system(size: 8.5, weight: .semibold))
+									Text("Clear")
+										.font(.system(size: SpaceCardAppearance.clearActionFontSize, weight: .medium))
 								}
-								.buttonStyle(.plain)
-								.focusable(false)
-								.onHover { clearHovered = $0 }
-								.help("Clear Today Tabs in \(space.name)")
+								.foregroundColor(Color(nsColor: clearHovered ? cardColors.text : cardColors.secondaryText))
+								.padding(.horizontal, 4)
+								.padding(.vertical, 1.5)
+								.background(
+									RoundedRectangle(cornerRadius: 5, style: .continuous)
+										.fill(clearHovered ? Color(nsColor: cardColors.hover) : Color.clear)
+								)
 							}
-							.padding(.horizontal, 8)
-							.padding(.vertical, 3)
+							.buttonStyle(.plain)
+							.focusable(false)
+							.onHover { clearHovered = $0 }
+							.help("Clear Today Tabs in \(space.name)")
 						}
+						.padding(.horizontal, 8)
+						.padding(.vertical, 3)
 
 						ForEach(todayRows) { row in
 							rowView(row, section: .today)

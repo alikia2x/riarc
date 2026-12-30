@@ -258,7 +258,8 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 		let lineWidth = max(0, rightCursor - leadingX)
 		let hairline: CGFloat = 1.0 / max(1.0, window?.backingScaleFactor ?? 2.0)
 		leftLineView.frame = NSRect(x: leadingX, y: rowTop + (rowH - hairline) * 0.5, width: lineWidth, height: hairline)
-		insertionLineView.frame = NSRect(x: outerPad, y: rowTop + (rowH - 6.5) * 0.5, width: max(0, bounds.width - outerPad * 2), height: 6.5)
+		let insertH = SidebarInsertionLineView.preferredHeight
+		insertionLineView.frame = NSRect(x: outerPad, y: rowTop + (rowH - insertH) * 0.5, width: max(0, bounds.width - outerPad * 2), height: insertH)
 	}
 }
 
@@ -438,6 +439,7 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 	private let pillView = NSView(frame: .zero)
 	private let plusImageView = NSImageView(frame: .zero)
 	private let titleLabel = NSTextField(labelWithString: "New Tab")
+	private let bottomInsertionLine = SidebarInsertionLineView(frame: .zero)
 	private var isHovered = false
 	private var currentContext: SidebarOutlineRenderContext?
 
@@ -445,6 +447,7 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 
 	override init(frame frameRect: NSRect) {
 		super.init(frame: frameRect)
+		if #available(macOS 14.0, *) { clipsToBounds = false }
 		wantsLayer = true
 		layer?.masksToBounds = false
 
@@ -465,6 +468,9 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 		titleLabel.isBordered = false
 		titleLabel.drawsBackground = false
 		pillView.addSubview(titleLabel)
+
+		bottomInsertionLine.isHidden = true
+		addSubview(bottomInsertionLine)
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -472,6 +478,7 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 	override func prepareForReuse() {
 		super.prepareForReuse()
 		isHovered = false
+		bottomInsertionLine.isHidden = true
 	}
 
 	func configure(context: SidebarOutlineRenderContext, isHovered: Bool) {
@@ -496,8 +503,13 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 		pillView.layer?.shadowColor = NSColor.black.cgColor
 		pillView.layer?.shadowOpacity = isFocused ? (colors.isDark ? 0.24 : 0.08) : 0
 		pillView.layer?.shadowRadius = 4
-		pillView.layer?.shadowOffset = CGSize(width: 0, height: 1)
+		pillView.layer?.shadowOffset = CGSize(width: 0, height: -1)
 		CATransaction.commit()
+
+		let showEmptyTodayDrop = context.dropTarget == .endOfSection(.today, parentFolderID: nil) && context.todayCount == 0
+		bottomInsertionLine.isHidden = !showEmptyTodayDrop
+		bottomInsertionLine.strokeColor = context.insertionStrokeColor
+
 		setAccessibilityElement(true)
 		setAccessibilityRole(.button)
 		setAccessibilityLabel("New Tab")
@@ -508,7 +520,8 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 		super.layout()
 		let outerPad = SidebarAppearance.outerHorizontalPadding
 		let halfSpace = SidebarAppearance.rowSpacing * 0.5
-		let pillRect = NSRect(x: outerPad, y: halfSpace, width: max(0, bounds.width - outerPad * 2), height: SidebarAppearance.rowHeight)
+		let pillW = max(0, bounds.width - outerPad * 2)
+		let pillRect = NSRect(x: outerPad, y: halfSpace, width: pillW, height: SidebarAppearance.rowHeight)
 		pillView.frame = pillRect
 		pillView.layer?.shadowPath = CGPath(roundedRect: pillView.bounds, cornerWidth: SidebarAppearance.rowRadius, cornerHeight: SidebarAppearance.rowRadius, transform: nil)
 
@@ -516,5 +529,9 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 		plusImageView.frame = NSRect(x: x, y: (pillRect.height - 16) * 0.5, width: 16, height: 16)
 		let titleX = x + 16 + 11
 		titleLabel.frame = NSRect(x: titleX, y: (pillRect.height - 17) * 0.5, width: max(0, pillRect.width - titleX - 10), height: 17)
+
+		let lineH = SidebarInsertionLineView.preferredHeight
+		let bottomLineY: CGFloat = isLastRowInEnclosingOutlineView ? (bounds.height - 4.0) : (bounds.height - lineH * 0.5)
+		bottomInsertionLine.frame = NSRect(x: outerPad, y: bottomLineY, width: pillW, height: lineH)
 	}
 }

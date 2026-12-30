@@ -80,6 +80,19 @@ final class SplitAndPeekController {
 		return targetHost != referenceHost
 	}
 
+	func shouldRouteToLittleArcOnOptionClick(
+		targetURL: String,
+		modifierFlags: NSEvent.ModifierFlags
+	) -> Bool {
+		guard preferences.optionClickOpensLittleArc,
+		      modifierFlags.contains(.option),
+		      !modifierFlags.contains(.command),
+		      !modifierFlags.contains(.control) else {
+			return false
+		}
+		return Self.normalizedHTTPURL(for: targetURL) != nil
+	}
+
 	func shouldRouteToPeekOnNavigationPolicy(
 		targetURL: String, sourceItem: SidebarItemRecord, sourceVisibleURL: String? = nil
 	) -> Bool {

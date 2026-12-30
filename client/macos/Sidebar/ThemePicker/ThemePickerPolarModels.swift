@@ -38,22 +38,34 @@ struct ThemePolarPoint: Equatable {
 		ThemeColorPoint.wrapHue(Self.topHueOffset + fraction)
 	}
 
+	static func padRadii(in size: CGSize) -> (rx: Double, ry: Double) {
+		let handleHalf = Double(SidebarThemePickerPopover.primaryHandleDiameter) * 0.5
+		let rx = max(1.0, Double(size.width) * 0.5 - handleHalf - 4.0)
+		let ry: Double
+		if size.height > 140 {
+			// Clear the top appearance bar (10pt pad + 28pt height = 38pt) and bottom stop bar (38pt)
+			// plus the active handle radius (18pt) with 2pt breathing room.
+			let verticalInset = 38.0 + handleHalf + 2.0
+			ry = max(1.0, Double(size.height) * 0.5 - verticalInset)
+		} else {
+			ry = max(1.0, Double(size.height) * SidebarThemePickerPopover.wheelRadiusRatio)
+		}
+		return (rx: rx, ry: ry)
+	}
+
 	static func maxPadRadius(in size: CGSize) -> Double {
-		let widthBound = Double(size.width) * SidebarThemePickerPopover.wheelRadiusRatio
-		let heightBound = size.height > 140
-			? (Double(size.height) * 0.5 - Double(SidebarThemePickerPopover.padControlVerticalClearance))
-			: (Double(size.height) * SidebarThemePickerPopover.wheelRadiusRatio)
-		return max(1.0, min(widthBound, heightBound))
+		let radii = padRadii(in: size)
+		return max(radii.rx, radii.ry)
 	}
 
 	func point(in size: CGSize) -> CGPoint {
-		let maxRadius = Self.maxPadRadius(in: size)
-		let radius = min(maxRadius, max(0.0, lightness * maxRadius))
+		let radii = Self.padRadii(in: size)
+		let clampedLightness = min(1.0, max(0.0, lightness))
 		let theta = clockwiseAngleFraction * 2.0 * .pi
 		let center = CGPoint(x: size.width / 2, y: size.height / 2)
 		return CGPoint(
-			x: center.x + CGFloat(sin(theta) * radius),
-			y: center.y - CGFloat(cos(theta) * radius)
+			x: center.x + CGFloat(sin(theta) * clampedLightness * radii.rx),
+			y: center.y - CGFloat(cos(theta) * clampedLightness * radii.ry)
 		)
 	}
 
@@ -63,14 +75,14 @@ struct ThemePolarPoint: Equatable {
 		saturation: Double = defaultChromaticSaturation
 	) -> ThemePolarPoint {
 		let center = CGPoint(x: size.width / 2, y: size.height / 2)
-		let dx = Double(point.x - center.x)
-		let dy = Double(point.y - center.y)
-		let maxRadius = maxPadRadius(in: size)
-		let radius = hypot(dx, dy)
-		let lightness = min(1.0, max(0.0, radius / maxRadius))
+		let radii = padRadii(in: size)
+		let nx = Double(point.x - center.x) / radii.rx
+		let ny = Double(point.y - center.y) / radii.ry
+		let normalizedRadius = hypot(nx, ny)
+		let lightness = min(1.0, max(0.0, normalizedRadius))
 		let angleFraction: Double
-		if radius > 0.0001 {
-			angleFraction = ThemeColorPoint.wrapHue(atan2(dx, -dy) / (2.0 * .pi))
+		if normalizedRadius > 0.0001 {
+			angleFraction = ThemeColorPoint.wrapHue(atan2(nx, -ny) / (2.0 * .pi))
 		} else {
 			angleFraction = 0.0
 		}
@@ -83,13 +95,13 @@ struct ThemePolarPoint: Equatable {
 
 	mutating func move(to point: CGPoint, in size: CGSize) {
 		let center = CGPoint(x: size.width / 2, y: size.height / 2)
-		let dx = Double(point.x - center.x)
-		let dy = Double(point.y - center.y)
-		let maxRadius = Self.maxPadRadius(in: size)
-		let radius = hypot(dx, dy)
-		lightness = min(Self.maxDraggedLightness, max(0.0, radius / maxRadius))
-		if radius > 0.001 {
-			let angleFraction = ThemeColorPoint.wrapHue(atan2(dx, -dy) / (2.0 * .pi))
+		let radii = Self.padRadii(in: size)
+		let nx = Double(point.x - center.x) / radii.rx
+		let ny = Double(point.y - center.y) / radii.ry
+		let normalizedRadius = hypot(nx, ny)
+		lightness = min(Self.maxDraggedLightness, max(0.0, normalizedRadius))
+		if normalizedRadius > 0.001 {
+			let angleFraction = ThemeColorPoint.wrapHue(atan2(nx, -ny) / (2.0 * .pi))
 			hue = Self.hue(forClockwiseAngleFraction: angleFraction)
 			if saturation < 0.12 && lightness > 0.03 {
 				saturation = Self.defaultChromaticSaturation
@@ -104,6 +116,7 @@ struct ThemePolarRig: Equatable {
 		let grabOffset: CGSize
 		let startActiveAngle: Double
 		let startActiveLightness: Double
+		let startLightnesses: [Double]
 		let angleOffsets: [Double]
 		let radiusRatios: [Double]
 	}
@@ -201,13 +214,15 @@ struct ThemePolarRig: Equatable {
 
 		let newActiveAngle = activeStop.clockwiseAngleFraction
 		let newActiveLightness = activeStop.lightness
+		let deltaLightness = newActiveLightness - snapshot.startActiveLightness
 
 		for idx in stops.indices where idx != snapshot.activeIndex {
 			let coupledAngle = ThemeColorPoint.wrapHue(newActiveAngle + snapshot.angleOffsets[idx])
 			let coupledHue = ThemePolarPoint.hue(forClockwiseAngleFraction: coupledAngle)
+			let startOther = snapshot.startLightnesses[idx]
 			let coupledLightness = min(
 				ThemePolarPoint.maxDraggedLightness,
-				max(0.0, newActiveLightness * snapshot.radiusRatios[idx])
+				max(0.0, startOther + deltaLightness * snapshot.radiusRatios[idx])
 			)
 			var other = stops[idx]
 			other.hue = coupledHue
@@ -230,21 +245,25 @@ struct ThemePolarRig: Equatable {
 		}
 		let active = stops[activeIndex]
 		let startAngle = active.clockwiseAngleFraction
-		let denomLightness = max(0.05, active.lightness)
+		let startLightnesses = stops.map(\.lightness)
 		let angleOffsets = stops.map { stop in
 			ThemeColorPoint.wrapHue(stop.clockwiseAngleFraction - startAngle)
 		}
+		// Smoothly transition from 1:1 additive tracking near black (startActiveLightness <= 0.10)
+		// to proportional radial scaling (capped at 2x slope) so dragging out from near-black never
+		// blows out secondary stops to white.
+		let proportionalWeight = min(1.0, max(0.0, (active.lightness - 0.10) / 0.20))
 		let radiusRatios = stops.map { stop -> Double in
-			if active.lightness < 0.05 && stop.lightness < 0.05 {
-				return 1.0
-			}
-			return stop.lightness / denomLightness
+			let rawSlope = active.lightness > 0.001 ? (stop.lightness / active.lightness) : 1.0
+			let cappedSlope = min(2.0, max(0.0, rawSlope))
+			return 1.0 + proportionalWeight * (cappedSlope - 1.0)
 		}
 		dragSnapshot = DragSnapshot(
 			activeIndex: activeIndex,
 			grabOffset: grabOffset,
 			startActiveAngle: startAngle,
 			startActiveLightness: active.lightness,
+			startLightnesses: startLightnesses,
 			angleOffsets: angleOffsets,
 			radiusRatios: radiusRatios
 		)

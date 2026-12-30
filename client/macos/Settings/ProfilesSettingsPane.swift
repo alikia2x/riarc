@@ -225,6 +225,51 @@ struct ProfilesSettingsPane: View {
 					.padding(.horizontal, 14)
 					.padding(.vertical, 9)
 
+					if viewModel.preferences.searchEnginePreset(forProfileID: profile.id) == .custom {
+						let currentURL = viewModel.preferences.customSearchEngineURL(forProfileID: profile.id)
+						let trimmedCustomURL = currentURL.trimmingCharacters(in: .whitespacesAndNewlines)
+						let showValidationWarning = !trimmedCustomURL.isEmpty
+							&& !viewModel.preferences.isCustomSearchEngineURLValid(forProfileID: profile.id)
+
+						SettingsRowDivider(isDark: isDark)
+
+						VStack(alignment: .leading, spacing: 6) {
+							HStack(spacing: 10) {
+								Text("Custom URL")
+									.font(.system(size: 12.5))
+									.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+								TextField(
+									"https://example.com/search?q=%s",
+									text: Binding(
+										get: { viewModel.preferences.customSearchEngineURL(forProfileID: profile.id) },
+										set: { newValue in
+											viewModel.preferences.setCustomSearchEngineURL(newValue, forProfileID: profile.id)
+											if viewModel.isDefaultProfile(profile.id) {
+												viewModel.preferences.customSearchEngineURL = newValue
+											}
+										}
+									)
+								)
+								.textFieldStyle(.roundedBorder)
+								.font(.system(size: 12))
+							}
+
+							Text(
+								showValidationWarning
+									? "Use an http:// or https:// URL with %s for your search."
+									: "Use %s where your search goes."
+							)
+							.font(.system(size: 11))
+							.foregroundColor(
+								showValidationWarning
+									? Color.orange
+									: SettingsSurfacePalette.secondaryText(isDark: isDark)
+							)
+						}
+						.padding(.horizontal, 14)
+						.padding(.vertical, 10)
+					}
+
 					SettingsRowDivider(isDark: isDark)
 
 					HStack {
@@ -260,6 +305,51 @@ struct ProfilesSettingsPane: View {
 					.padding(.horizontal, 14)
 					.padding(.vertical, 9)
 
+					if viewModel.preferences.searchEnginePreset(forProfileID: profile.id) == .custom {
+						let currentURL = viewModel.preferences.customSearchEngineURL(forProfileID: profile.id)
+						let trimmedCustomURL = currentURL.trimmingCharacters(in: .whitespacesAndNewlines)
+						let showValidationWarning = !trimmedCustomURL.isEmpty
+							&& !viewModel.preferences.isCustomSearchEngineURLValid(forProfileID: profile.id)
+
+						SettingsRowDivider(isDark: isDark)
+
+						VStack(alignment: .leading, spacing: 6) {
+							HStack(spacing: 10) {
+								Text("Custom URL")
+									.font(.system(size: 12.5))
+									.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+								TextField(
+									"https://example.com/search?q=%s",
+									text: Binding(
+										get: { viewModel.preferences.customSearchEngineURL(forProfileID: profile.id) },
+										set: { newValue in
+											viewModel.preferences.setCustomSearchEngineURL(newValue, forProfileID: profile.id)
+											if viewModel.isDefaultProfile(profile.id) {
+												viewModel.preferences.customSearchEngineURL = newValue
+											}
+										}
+									)
+								)
+								.textFieldStyle(.roundedBorder)
+								.font(.system(size: 12))
+							}
+
+							Text(
+								showValidationWarning
+									? "Use an http:// or https:// URL with %s for your search."
+									: "Use %s where your search goes."
+							)
+							.font(.system(size: 11))
+							.foregroundColor(
+								showValidationWarning
+									? Color.orange
+									: SettingsSurfacePalette.secondaryText(isDark: isDark)
+							)
+						}
+						.padding(.horizontal, 14)
+						.padding(.vertical, 10)
+					}
+
 					SettingsRowDivider(isDark: isDark)
 
 					HStack(spacing: 12) {
@@ -274,7 +364,7 @@ struct ProfilesSettingsPane: View {
 								.truncationMode(.middle)
 						}
 						Spacer(minLength: 8)
-						if !viewModel.preferences.downloadDirectoryPath(forProfileID: profile.id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+						if viewModel.preferences.hasCustomDownloadDirectory(forProfileID: profile.id) {
 							SettingsActionPillButton(title: "Reset", isDark: isDark) {
 								viewModel.resetDownloadDirectory(forProfileID: profile.id)
 							}
@@ -298,13 +388,8 @@ struct ProfilesSettingsPane: View {
 						if index > 0 {
 							SettingsRowDivider(isDark: isDark)
 						}
-						let isBuiltInSearch = destination == .searchEngines
-						SettingsLinkRow(destination: destination, isDark: isDark, disabled: !isBuiltInSearch && !canOpenSettings) {
-							if isBuiltInSearch {
-								viewModel.openSearchSettings()
-							} else {
-								viewModel.openInternalURL(destination, profileID: profile.id)
-							}
+						SettingsLinkRow(destination: destination, isDark: isDark, disabled: !canOpenSettings) {
+							viewModel.openInternalURL(destination, profileID: profile.id)
 						}
 					}
 				}

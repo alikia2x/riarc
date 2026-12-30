@@ -280,6 +280,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var onCaptureResult: ((SDKCaptureResult) -> Void)?
 	var onShowCertificatePanel: ((SDKSecurityInfo) -> Void)?
 	var onEscapeKey: (() -> Bool)?
+	var currentModifierFlagsProvider: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
 	var onStopHooks: [() -> Void] = []
 
 	static let zoomSteps: [Double] = SiteControlsService.zoomSteps
@@ -492,6 +493,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		historyViewModel.onVisibilityChanged = { [weak self] visible in
 			guard let self, visible else { return }
 			self.syncHistorySessionsAndViewModel(force: true)
+		}
+		historyViewModel.onSelectProfile = { [weak self] profileID in
+			self?.selectHistoryProfile(profileID)
 		}
 		store.onBeforeTransaction = { [weak self] in
 			try self?.flushPendingActivationPersistenceThrowing()
@@ -934,6 +938,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		isRestoringWindowState = true
 		defer { isRestoringWindowState = wasRestoring }
 		window.level = preferences.windowStayOnTop ? .floating : .normal
+		guard preferences.restoreWindowsFromPreviousSession else {
+			lastUnzoomedWindowFrameDescriptor = nil
+			window.pendingUnzoomedRestoreFrame = nil
+			return
+		}
 		let savedDescriptor = preferences.windowFrameDescriptor
 		lastUnzoomedWindowFrameDescriptor = savedDescriptor
 		let screens = NSScreen.screens.map(\.visibleFrame)

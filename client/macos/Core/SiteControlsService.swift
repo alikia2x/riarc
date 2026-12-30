@@ -331,7 +331,7 @@ final class SiteControlsService {
 
 	func syncSearchEngineToProfile(profileID: UUID, profileHandle: ri_handle, isStopped: @escaping () -> Bool) {
 		guard !isStopped(), profileHandle != 0 else { return }
-		let spec = preferences.searchEngineSyncSpec
+		let spec = preferences.searchEngineSyncSpec(forProfileID: profileID)
 		if let inFlight = inFlightSearchEngineSyncByProfileID[profileID] {
 			if inFlight.spec == spec { return }
 		} else if lastSyncedSearchEngineByProfileID[profileID] == spec {

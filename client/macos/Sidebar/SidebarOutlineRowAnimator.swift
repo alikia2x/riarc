@@ -60,6 +60,25 @@ private final class OutlineDyingRowOverlayView: NSView {
 		return mask
 	}
 
+	/// Installs a bottom-anchored clip mask whose height shrinks from the top edge downward in
+	/// exact 1:1 lockstep with an incoming surviving row sliding downward across the dying row
+	/// (e.g. closing the bottom-most active tab while scrolled to the bottom).
+	func attachBottomAnchoredClipMask(initialHeight: CGFloat) -> CALayer {
+		let mask = CALayer()
+		mask.backgroundColor = NSColor.black.cgColor
+		mask.anchorPoint = CGPoint(x: 0.5, y: 1.0)
+		mask.position = CGPoint(x: bounds.width * 0.5, y: bounds.height)
+		mask.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: initialHeight)
+		mask.actions = [
+			"bounds": NSNull(),
+			"position": NSNull(),
+			"frame": NSNull()
+		]
+		layer?.mask = mask
+		clipMaskLayer = mask
+		return mask
+	}
+
 	func stopAllAnimations() {
 		clipMaskLayer?.removeAllAnimations()
 		contentLayer.removeAllAnimations()
@@ -95,6 +114,12 @@ final class SidebarOutlineRowAnimator {
 		let insertedNodeIDs: Set<OutlineRowNodeID>
 	}
 
+	private enum ClipCollapseDirection {
+		case none
+		case shrinkFromBottom
+		case shrinkFromTop
+	}
+
 	private(set) var generation: UInt64 = 0
 	private(set) var isAnimating: Bool = false
 	private(set) var lastAnimatedRemovalCount: Int = 0
@@ -107,6 +132,7 @@ final class SidebarOutlineRowAnimator {
 	private var activeDyingOverlays: [OutlineDyingRowOverlayView] = []
 
 	var activeDyingOverlayCount: Int { activeDyingOverlays.count }
+	var activeDyingOverlayViews: [NSView] { activeDyingOverlays }
 
 	func capturePreMutationState(
 		in outlineView: NSOutlineView,
@@ -211,7 +237,7 @@ final class SidebarOutlineRowAnimator {
 		let newScrollY = outlineView.enclosingScrollView?.contentView.bounds.origin.y ?? 0
 		let scrollShift = preState.oldScrollY - newScrollY
 
-		var nextSlidingRows: [(row: NSTableRowView, newMinY: CGFloat, deltaY: CGFloat)] = []
+		var nextSlidingRows: [(row: NSTableRowView, newMinY: CGFloat, newMaxY: CGFloat, deltaY: CGFloat)] = []
 		var nextFadingInRows: [NSTableRowView] = []
 
 		for row in 0..<outlineView.numberOfRows {
@@ -219,13 +245,15 @@ final class SidebarOutlineRowAnimator {
 			      let rowView = outlineView.rowView(atRow: row, makeIfNecessary: false) else {
 				continue
 			}
-			let newY = outlineView.rect(ofRow: row).minY
+			let rowRect = outlineView.rect(ofRow: row)
+			let newY = rowRect.minY
+			let newMaxY = rowRect.maxY
 			if let oldVisualY = preState.oldVisualYByNodeID[rowItem.nodeID] {
 				let oldScreenY = oldVisualY - preState.oldScrollY
 				let newScreenY = newY - newScrollY
 				let deltaY = oldScreenY - newScreenY
 				if abs(deltaY) > 0.5 {
-					nextSlidingRows.append((rowView, newY, deltaY))
+					nextSlidingRows.append((rowView, newY, newMaxY, deltaY))
 				}
 			} else if preState.insertedNodeIDs.contains(rowItem.nodeID) {
 				let hiddenForLanding = rowItem.node.primaryItemID.map { context.isHiddenForLanding($0) } ?? false
@@ -239,12 +267,12 @@ final class SidebarOutlineRowAnimator {
 				}
 				let deltaY = removedAbove - scrollShift
 				if abs(deltaY) > 0.5 {
-					nextSlidingRows.append((rowView, newY, deltaY))
+					nextSlidingRows.append((rowView, newY, newMaxY, deltaY))
 				}
 			}
 		}
 
-		var spawnedGhosts: [(overlay: OutlineDyingRowOverlayView, clipCollapse: Bool)] = []
+		var spawnedGhosts: [(overlay: OutlineDyingRowOverlayView, clipDirection: ClipCollapseDirection)] = []
 		var clippedCount = 0
 		for dying in preState.dyingRows {
 			let adjustedFrame = NSRect(
@@ -253,17 +281,30 @@ final class SidebarOutlineRowAnimator {
 				width: dying.oldVisualFrame.width,
 				height: dying.oldVisualFrame.height
 			)
-			// Check whether any surviving row slides upward into/across this dying row's vertical band.
+			// Check whether any surviving row slides upward OR downward into/across this dying row's band.
 			let hasUpwardIncomingRow = nextSlidingRows.contains { entry in
 				entry.deltaY > 0.5
 					&& entry.newMinY < adjustedFrame.maxY - 0.5
 					&& (entry.newMinY + entry.deltaY) > adjustedFrame.minY + 0.5
 			}
+			let hasDownwardIncomingRow = nextSlidingRows.contains { entry in
+				entry.deltaY < -0.5
+					&& entry.newMaxY > adjustedFrame.minY + 0.5
+					&& (entry.newMinY + entry.deltaY) < adjustedFrame.maxY - 0.5
+			}
+			let clipDirection: ClipCollapseDirection
+			if hasUpwardIncomingRow {
+				clipDirection = .shrinkFromBottom
+			} else if hasDownwardIncomingRow {
+				clipDirection = .shrinkFromTop
+			} else {
+				clipDirection = .none
+			}
 			let overlay = OutlineDyingRowOverlayView(frame: adjustedFrame, image: dying.image, scale: dying.scale)
 			outlineView.addSubview(overlay, positioned: .below, relativeTo: nil)
 			activeDyingOverlays.append(overlay)
-			spawnedGhosts.append((overlay, hasUpwardIncomingRow))
-			if hasUpwardIncomingRow { clippedCount += 1 }
+			spawnedGhosts.append((overlay, clipDirection))
+			if clipDirection != .none { clippedCount += 1 }
 		}
 
 		lastAnimatedRemovalCount = spawnedGhosts.count
@@ -299,17 +340,22 @@ final class SidebarOutlineRowAnimator {
 			}
 			for entry in spawnedGhosts {
 				let ghost = entry.overlay
-				let fadeDuration = entry.clipCollapse ? Self.clippedRemovalFadeDuration : Self.standaloneRemovalFadeDuration
+				let fadeDuration = entry.clipDirection != .none ? Self.clippedRemovalFadeDuration : Self.standaloneRemovalFadeDuration
 
 				CATransaction.begin()
 				CATransaction.setDisableActions(true)
 				ghost.layer?.opacity = 0.0
 				let maskLayer: CALayer?
-				if entry.clipCollapse {
+				switch entry.clipDirection {
+				case .shrinkFromBottom:
 					let mask = ghost.attachTopAnchoredClipMask(initialHeight: ghost.bounds.height)
 					mask.bounds = CGRect(x: 0, y: 0, width: ghost.bounds.width, height: 0.0)
 					maskLayer = mask
-				} else {
+				case .shrinkFromTop:
+					let mask = ghost.attachBottomAnchoredClipMask(initialHeight: ghost.bounds.height)
+					mask.bounds = CGRect(x: 0, y: 0, width: ghost.bounds.width, height: 0.0)
+					maskLayer = mask
+				case .none:
 					maskLayer = nil
 				}
 				CATransaction.commit()

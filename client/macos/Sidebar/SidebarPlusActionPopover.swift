@@ -80,17 +80,23 @@ struct SidebarPlusActionPopover: View {
 	static let cornerRadius: CGFloat = 13
 	static let caretWidth: CGFloat = 14
 	static let caretHeight: CGFloat = 7
-	static let caretCenterFromTrailing: CGFloat = 20
+	static let caretCenterFromTrailing: CGFloat = 14
 	static let rowHeight: CGFloat = 36
 	static let transitionDuration: TimeInterval = 0.20
 
 	static func resolvedWidth(sidebarWidth: CGFloat) -> CGFloat {
-		let maxFitting = max(1, sidebarWidth - SidebarAppearance.outerHorizontalPadding * 2)
-		return min(preferredWidth, max(min(minimumWidth, maxFitting), maxFitting >= preferredWidth ? preferredWidth : maxFitting))
+		_ = sidebarWidth
+		return preferredWidth
 	}
 
-	static func resolvedCaretCenterX(popoverWidth: CGFloat) -> CGFloat {
-		max(cornerRadius, popoverWidth - caretCenterFromTrailing)
+	static func resolvedCaretCenterX(
+		popoverWidth: CGFloat,
+		caretCenterFromTrailing: CGFloat = Self.caretCenterFromTrailing
+	) -> CGFloat {
+		let halfCaret = caretWidth * 0.5
+		let minCenter = cornerRadius + halfCaret
+		let maxCenter = max(minCenter, popoverWidth - cornerRadius - halfCaret)
+		return min(maxCenter, max(minCenter, popoverWidth - caretCenterFromTrailing))
 	}
 
 	static func plusButtonRotationDegrees(isPresented: Bool) -> Double {
@@ -103,6 +109,8 @@ struct SidebarPlusActionPopover: View {
 
 	@ObservedObject var model: SidebarViewModel
 	let sidebarWidth: CGFloat
+	var caretCenterFromTrailing: CGFloat = Self.caretCenterFromTrailing
+	var explicitAppearance: NSAppearance? = nil
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -111,6 +119,9 @@ struct SidebarPlusActionPopover: View {
 	}
 
 	private var resolvedPalette: BrowserAppearance.PlusPopoverPalette {
+		if let explicitAppearance {
+			return BrowserAppearance.plusPopoverPalette(for: activeTheme, effectiveAppearance: explicitAppearance)
+		}
 		let sys = SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
 		let appearance = NSAppearance(named: sys == .dark ? .darkAqua : .aqua)
 		return BrowserAppearance.plusPopoverPalette(for: activeTheme, effectiveAppearance: appearance)
@@ -132,6 +143,7 @@ struct SidebarPlusActionPopover: View {
 
 	var body: some View {
 		let palette = resolvedPalette
+		let bubbleShape = ArcPlusPopoverBubbleShape(caretCenterFromTrailing: caretCenterFromTrailing)
 		VStack(alignment: .leading, spacing: 2) {
 			SidebarPlusActionRow(
 				title: "New Space",
@@ -188,7 +200,7 @@ struct SidebarPlusActionPopover: View {
 		.padding(.bottom, 8 + Self.caretHeight)
 		.frame(width: popoverWidth)
 		.background(
-			ArcPlusPopoverBubbleShape()
+			bubbleShape
 				.fill(Color(nsColor: palette.surfaceFill))
 				.shadow(
 					color: Color.black.opacity(palette.shadowOpacity),
@@ -198,9 +210,262 @@ struct SidebarPlusActionPopover: View {
 				)
 		)
 		.overlay(
-			ArcPlusPopoverBubbleShape()
+			bubbleShape
 				.stroke(Color(nsColor: palette.borderStroke), lineWidth: 0.75)
 		)
+	}
+}
+
+enum SidebarPlusActionPopoverLayout {
+	static let shadowPadding: CGFloat = 24
+	static let anchorGapY: CGFloat = 8
+
+	struct Placement: Equatable {
+		let cardFrameInScreen: NSRect
+		let paddedFrameInScreen: NSRect
+		let caretCenterFromTrailing: CGFloat
+	}
+
+	static func placement(
+		plusButtonRectInScreen: NSRect,
+		sidebarRectInScreen: NSRect,
+		bubbleSize: NSSize,
+		visibleScreenFrame: NSRect
+	) -> Placement {
+		let sidebarInsetMinX = sidebarRectInScreen.minX + SidebarAppearance.outerHorizontalPadding
+		let rightAlignedMinX = plusButtonRectInScreen.maxX - bubbleSize.width
+		let rawMinX = max(sidebarInsetMinX, rightAlignedMinX)
+		let rawMinY = plusButtonRectInScreen.maxY + anchorGapY
+		let rawCard = NSRect(
+			x: rawMinX.rounded(),
+			y: rawMinY.rounded(),
+			width: bubbleSize.width.rounded(.up),
+			height: bubbleSize.height.rounded(.up)
+		)
+		let cardFrame: NSRect
+		if !visibleScreenFrame.isEmpty && visibleScreenFrame.intersects(plusButtonRectInScreen) {
+			cardFrame = AnchoredPlacementSolver.clampedCardFrame(rawCard, to: visibleScreenFrame, margin: 8)
+		} else {
+			cardFrame = rawCard
+		}
+		let paddedFrame = AnchoredPlacementSolver.paddedFrame(fromCardFrame: cardFrame, padding: shadowPadding)
+		let caretFromTrailing = cardFrame.maxX - plusButtonRectInScreen.midX
+		return Placement(
+			cardFrameInScreen: cardFrame,
+			paddedFrameInScreen: paddedFrame,
+			caretCenterFromTrailing: caretFromTrailing
+		)
+	}
+}
+
+private struct SidebarPlusActionPopoverPanelContent: View {
+	@ObservedObject var model: SidebarViewModel
+	let sidebarWidth: CGFloat
+	let caretCenterFromTrailing: CGFloat
+	let explicitAppearance: NSAppearance?
+
+	var body: some View {
+		SidebarPlusActionPopover(
+			model: model,
+			sidebarWidth: sidebarWidth,
+			caretCenterFromTrailing: caretCenterFromTrailing,
+			explicitAppearance: explicitAppearance
+		)
+		.padding(SidebarPlusActionPopoverLayout.shadowPadding)
+	}
+}
+
+final class SidebarPlusActionPopoverController {
+	private let presenter: AnchoredPanelPresenter
+	private var hostingController: NSHostingController<SidebarPlusActionPopoverPanelContent>?
+	private weak var boundModel: SidebarViewModel?
+	private(set) var activeCaretCenterFromTrailing: CGFloat = SidebarPlusActionPopover.caretCenterFromTrailing
+
+	var isVisible: Bool { presenter.isVisible }
+	var activePanel: AnchoredPanel? { presenter.activePanel }
+	var activeCardFrameInScreen: NSRect { presenter.activeCardFrameInScreen }
+
+	init() {
+		var config = AnchoredPanelConfiguration()
+		config.level = .popUpMenu
+		config.elevatesAboveParent = true
+		config.keyWithoutMain = false
+		config.ignoresMouseEvents = false
+		config.hidesOnDeactivate = true
+		config.attachesAsChildWindow = true
+		config.shadowStyle = .none(padding: SidebarPlusActionPopoverLayout.shadowPadding)
+		config.dismissMode = .outsideCardOrEscape
+		config.dismissOnParentResignKey = true
+		config.dismissOnAppResignActive = true
+		config.locksFloatingSidebarAutoHide = true
+		config.suppressesToggleAnchorClick = true
+		self.presenter = AnchoredPanelPresenter(configuration: config)
+		self.presenter.onDismiss = { [weak self] _ in
+			guard let self else { return }
+			if self.boundModel?.isPlusPopoverPresented == true {
+				self.boundModel?.isPlusPopoverPresented = false
+			}
+		}
+	}
+
+	deinit {
+		presenter.closeAndRelease()
+	}
+
+	func present(
+		model: SidebarViewModel,
+		anchorButton: NSView,
+		sidebarView: NSView,
+		theme: SpaceTheme,
+		appearance: NSAppearance
+	) {
+		guard let parentWindow = anchorButton.window,
+		      !anchorButton.isHiddenOrHasHiddenAncestor else {
+			return
+		}
+		boundModel = model
+		let sidebarWidth = max(1, sidebarView.bounds.width)
+		let controller = ensureHostingController(
+			model: model,
+			sidebarWidth: sidebarWidth,
+			caretCenterFromTrailing: SidebarPlusActionPopover.caretCenterFromTrailing,
+			appearance: appearance
+		)
+		let bubbleSize = Self.measureBubbleSize(using: controller)
+		let placement = computePlacement(
+			anchorButton: anchorButton,
+			sidebarView: sidebarView,
+			parentWindow: parentWindow,
+			bubbleSize: bubbleSize
+		)
+		activeCaretCenterFromTrailing = placement.caretCenterFromTrailing
+		controller.rootView = SidebarPlusActionPopoverPanelContent(
+			model: model,
+			sidebarWidth: sidebarWidth,
+			caretCenterFromTrailing: placement.caretCenterFromTrailing,
+			explicitAppearance: appearance
+		)
+		let isDark = BrowserAppearance.plusPopoverPalette(for: theme, effectiveAppearance: appearance).isDarkSurface
+		let pad = SidebarPlusActionPopoverLayout.shadowPadding
+		let cardInPanel = NSRect(
+			x: pad,
+			y: pad,
+			width: placement.cardFrameInScreen.width,
+			height: placement.cardFrameInScreen.height
+		)
+		presenter.present(
+			contentView: controller.view,
+			paddedFrame: placement.paddedFrameInScreen,
+			cardFrameInPanel: cardInPanel,
+			parentWindow: parentWindow,
+			anchorControlView: anchorButton,
+			isDark: isDark
+		)
+	}
+
+	func updateLayoutIfVisible(
+		model: SidebarViewModel,
+		anchorButton: NSView,
+		sidebarView: NSView,
+		theme: SpaceTheme,
+		appearance: NSAppearance
+	) {
+		guard presenter.isVisible,
+		      let parentWindow = anchorButton.window,
+		      let controller = hostingController else {
+			return
+		}
+		boundModel = model
+		let sidebarWidth = max(1, sidebarView.bounds.width)
+		let bubbleSize = Self.measureBubbleSize(using: controller)
+		let placement = computePlacement(
+			anchorButton: anchorButton,
+			sidebarView: sidebarView,
+			parentWindow: parentWindow,
+			bubbleSize: bubbleSize
+		)
+		activeCaretCenterFromTrailing = placement.caretCenterFromTrailing
+		controller.rootView = SidebarPlusActionPopoverPanelContent(
+			model: model,
+			sidebarWidth: sidebarWidth,
+			caretCenterFromTrailing: placement.caretCenterFromTrailing,
+			explicitAppearance: appearance
+		)
+		let isDark = BrowserAppearance.plusPopoverPalette(for: theme, effectiveAppearance: appearance).isDarkSurface
+		presenter.activePanel?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+		presenter.updateCardFrameInScreen(placement.cardFrameInScreen)
+	}
+
+	func dismiss(notify: Bool = false) {
+		presenter.hide(notify: notify)
+	}
+
+	func resetForTesting() {
+		boundModel = nil
+		presenter.resetForTesting()
+		hostingController = nil
+	}
+
+	private func computePlacement(
+		anchorButton: NSView,
+		sidebarView: NSView,
+		parentWindow: NSWindow,
+		bubbleSize: NSSize
+	) -> SidebarPlusActionPopoverLayout.Placement {
+		let plusRectInWindow = anchorButton.convert(anchorButton.bounds, to: nil)
+		let plusRectInScreen = parentWindow.convertToScreen(plusRectInWindow)
+		let sidebarRectInWindow = sidebarView.convert(sidebarView.bounds, to: nil)
+		let sidebarRectInScreen = parentWindow.convertToScreen(sidebarRectInWindow)
+		let visibleScreen = AnchoredPlacementSolver.visibleScreenFrame(
+			forAnchorRect: plusRectInScreen,
+			parentWindow: parentWindow
+		)
+		return SidebarPlusActionPopoverLayout.placement(
+			plusButtonRectInScreen: plusRectInScreen,
+			sidebarRectInScreen: sidebarRectInScreen,
+			bubbleSize: bubbleSize,
+			visibleScreenFrame: visibleScreen
+		)
+	}
+
+	private static func measureBubbleSize(
+		using hostingController: NSHostingController<SidebarPlusActionPopoverPanelContent>
+	) -> NSSize {
+		let pad = SidebarPlusActionPopoverLayout.shadowPadding
+		let proposal = CGSize(
+			width: SidebarPlusActionPopover.preferredWidth + pad * 2,
+			height: 400
+		)
+		let measured = hostingController.sizeThatFits(in: proposal)
+		let height = max(120, measured.height.rounded(.up) - pad * 2)
+		return NSSize(width: SidebarPlusActionPopover.preferredWidth, height: height)
+	}
+
+	private func ensureHostingController(
+		model: SidebarViewModel,
+		sidebarWidth: CGFloat,
+		caretCenterFromTrailing: CGFloat,
+		appearance: NSAppearance
+	) -> NSHostingController<SidebarPlusActionPopoverPanelContent> {
+		let content = SidebarPlusActionPopoverPanelContent(
+			model: model,
+			sidebarWidth: sidebarWidth,
+			caretCenterFromTrailing: caretCenterFromTrailing,
+			explicitAppearance: appearance
+		)
+		if let hostingController {
+			hostingController.rootView = content
+			return hostingController
+		}
+		let controller = NSHostingController(rootView: content)
+		controller.sizingOptions = []
+		controller.safeAreaRegions = []
+		controller.view.wantsLayer = true
+		controller.view.clipsToBounds = false
+		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
+		controller.view.layer?.masksToBounds = false
+		self.hostingController = controller
+		return controller
 	}
 }
 
@@ -410,6 +675,8 @@ private struct SidebarPlusActionRow: View {
 				Text(title)
 					.font(.system(size: 13.5, weight: .medium))
 					.foregroundColor(primaryColor)
+					.lineLimit(1)
+					.truncationMode(.tail)
 
 				Spacer(minLength: 8)
 
@@ -417,6 +684,8 @@ private struct SidebarPlusActionRow: View {
 					Text(shortcut)
 						.font(.system(size: 12.5, weight: .medium))
 						.foregroundColor(shortcutColor)
+						.lineLimit(1)
+						.fixedSize(horizontal: true, vertical: false)
 				}
 			}
 			.padding(.horizontal, 10)

@@ -17,6 +17,7 @@ struct SettingsCard<Content: View>: View {
 			RoundedRectangle(cornerRadius: 10, style: .continuous)
 				.fill(SettingsSurfacePalette.cardBackground(isDark: isDark))
 		)
+		.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.overlay(
 			RoundedRectangle(cornerRadius: 10, style: .continuous)
 				.strokeBorder(SettingsSurfacePalette.cardBorder(isDark: isDark), lineWidth: 0.75)
@@ -145,7 +146,11 @@ struct SettingsLinkRow: View {
 			}
 			.padding(.horizontal, 14)
 			.padding(.vertical, 9)
-			.background((hovered && !disabled) ? Color.white.opacity(isDark ? 0.05 : 0.45) : Color.clear)
+			.background(
+				(hovered && !disabled)
+					? (isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.055))
+					: Color.clear
+			)
 			.contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)

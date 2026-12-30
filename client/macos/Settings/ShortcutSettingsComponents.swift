@@ -79,25 +79,32 @@ struct SettingsShortcutOverflowMenuButton<MenuContent: View>: View {
 	}
 
 	var body: some View {
-		Menu {
-			menuContent
-		} label: {
-			Image(systemName: "ellipsis")
-				.font(.system(size: 12, weight: .semibold))
-				.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.90))
-				.frame(width: 26, height: 26)
-				.background(
-					RoundedRectangle(cornerRadius: 6, style: .continuous)
-						.fill(SettingsSurfacePalette.secondaryButtonFill(isDark: isDark, hovered: hovered))
-				)
+		ZStack {
+			RoundedRectangle(cornerRadius: 6, style: .continuous)
+				.fill(SettingsSurfacePalette.secondaryButtonFill(isDark: isDark, hovered: hovered))
 				.overlay(
 					RoundedRectangle(cornerRadius: 6, style: .continuous)
 						.strokeBorder(SettingsSurfacePalette.cardBorder(isDark: isDark), lineWidth: 0.75)
 				)
+				.allowsHitTesting(false)
+
+			Image(systemName: "ellipsis")
+				.font(.system(size: 12, weight: .semibold))
+				.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.90))
+				.allowsHitTesting(false)
+
+			Menu {
+				menuContent
+			} label: {
+				Color.clear
+					.frame(width: 26, height: 26)
+					.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+			}
+			.menuStyle(.borderlessButton)
+			.menuIndicator(.hidden)
 		}
-		.menuStyle(.borderlessButton)
-		.menuIndicator(.hidden)
-		.fixedSize()
+		.frame(width: 26, height: 26)
+		.clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 		.onHover { hovered = $0 }
 		.help("More Shortcut Actions")
 	}

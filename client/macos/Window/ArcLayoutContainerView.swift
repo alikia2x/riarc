@@ -16,6 +16,7 @@ final class ArcLayoutContainerView: NSView {
 	static let windowCornerRadius: CGFloat = ArcLayoutChromeController.windowCornerRadius
 	static let modernWindowCornerRadius: CGFloat = ArcLayoutChromeController.modernWindowCornerRadius
 	static let sidebarPresentationDidChangeNotification = Notification.Name("RiArcSidebarPresentationDidChange")
+	static let nativeFullScreenStateDidChangeNotification = Notification.Name("RiArcNativeFullScreenStateDidChange")
 
 	static func windowCornerMaskCapInset(for cornerRadius: CGFloat) -> CGFloat {
 		ArcLayoutChromeController.windowCornerMaskCapInset(for: cornerRadius)
@@ -109,11 +110,16 @@ final class ArcLayoutContainerView: NSView {
 	private var titlebarDragHandler = WindowTitlebarDragHandler()
 	private var dockingProgress: CGFloat = 1
 	private var dockingAnimation: SidebarDockingAnimation?
+	private var isCollapsingFromDocked = false
 	private var animatedSidebarWidth: CGFloat?
 	private var libraryAnimation: SidebarDockingAnimation?
 	var isLibraryTransitionAnimating: Bool { libraryAnimation != nil }
 	private var isClosingLibraryFromApply = false
 	private(set) var isHTML5FullScreen = false
+	private(set) var nativeFullScreenTransitionOverride: Bool?
+	var isNativeFullScreenActive: Bool {
+		nativeFullScreenTransitionOverride ?? (window?.styleMask.contains(.fullScreen) ?? false)
+	}
 	private var popoverObservers: [NSObjectProtocol] = []
 	private var fullScreenObservers: [NSObjectProtocol] = []
 	private var activeOwnedPopoverIDs: Set<ObjectIdentifier> = []
@@ -374,6 +380,7 @@ final class ArcLayoutContainerView: NSView {
 	private func installFullScreenObservers(for window: NSWindow?) {
 		fullScreenObservers.forEach { NotificationCenter.default.removeObserver($0) }
 		fullScreenObservers.removeAll()
+		nativeFullScreenTransitionOverride = nil
 		chromeController.setNativeFullScreenTransition(nil)
 		guard let window else { return }
 		let center = NotificationCenter.default
@@ -382,39 +389,74 @@ final class ArcLayoutContainerView: NSView {
 				forName: NSWindow.willEnterFullScreenNotification,
 				object: window,
 				queue: .main
-			) { [weak self] _ in
+			) { [weak self, weak window] _ in
 				guard let self else { return }
+				self.nativeFullScreenTransitionOverride = true
 				self.chromeController.setNativeFullScreenTransition(true)
 				self.syncWindowCornerChrome()
+				NotificationCenter.default.post(
+					name: Self.nativeFullScreenStateDidChangeNotification,
+					object: window,
+					userInfo: ["inFullScreen": true]
+				)
 			},
 			center.addObserver(
 				forName: NSWindow.didEnterFullScreenNotification,
 				object: window,
 				queue: .main
-			) { [weak self] _ in
+			) { [weak self, weak window] _ in
 				guard let self else { return }
+				self.nativeFullScreenTransitionOverride = nil
 				self.chromeController.setNativeFullScreenTransition(nil)
 				self.syncWindowCornerChrome()
+				NotificationCenter.default.post(
+					name: Self.nativeFullScreenStateDidChangeNotification,
+					object: window,
+					userInfo: ["inFullScreen": window?.styleMask.contains(.fullScreen) ?? true]
+				)
 			},
 			center.addObserver(
 				forName: NSWindow.willExitFullScreenNotification,
 				object: window,
 				queue: .main
-			) { [weak self] _ in
+			) { [weak self, weak window] _ in
 				guard let self else { return }
+				self.nativeFullScreenTransitionOverride = false
 				self.chromeController.setNativeFullScreenTransition(false)
 				self.syncWindowCornerChrome()
+				NotificationCenter.default.post(
+					name: Self.nativeFullScreenStateDidChangeNotification,
+					object: window,
+					userInfo: ["inFullScreen": false]
+				)
 			},
 			center.addObserver(
 				forName: NSWindow.didExitFullScreenNotification,
 				object: window,
 				queue: .main
-			) { [weak self] _ in
+			) { [weak self, weak window] _ in
 				guard let self else { return }
+				self.nativeFullScreenTransitionOverride = nil
 				self.chromeController.setNativeFullScreenTransition(nil)
 				self.syncWindowCornerChrome()
+				NotificationCenter.default.post(
+					name: Self.nativeFullScreenStateDidChangeNotification,
+					object: window,
+					userInfo: ["inFullScreen": window?.styleMask.contains(.fullScreen) ?? false]
+				)
 			}
 		]
+	}
+
+	func resetNativeFullScreenTransitionOverride() {
+		nativeFullScreenTransitionOverride = nil
+		chromeController.setNativeFullScreenTransition(nil)
+		syncWindowCornerChrome()
+		NotificationCenter.default.post(
+			name: Self.nativeFullScreenStateDidChangeNotification,
+			object: window,
+			userInfo: ["inFullScreen": window?.styleMask.contains(.fullScreen) ?? false]
+		)
 	}
 
 	override func viewDidChangeBackingProperties() {
@@ -713,6 +755,7 @@ final class ArcLayoutContainerView: NSView {
 		let targetWidth = resolvedPresentation.effectiveWidth(containerWidth: bounds.width > 0 ? bounds.width : nil)
 		let previousVisible = self.presentation.visible
 		let previousPinned = self.presentation.pinned
+		let previousEffectiveStageDocked = self.presentation.effectiveStageDocked
 		let geometryChanged = self.presentation.width != resolvedPresentation.width
 			|| self.presentation.pinned != resolvedPresentation.pinned
 			|| self.presentation.libraryPresented != resolvedPresentation.libraryPresented
@@ -727,6 +770,7 @@ final class ArcLayoutContainerView: NSView {
 		let targetDocking: CGFloat = resolvedPresentation.effectiveStageDocked ? 1 : 0
 		let allowAnimation = animated && !ArcMotion.shouldReduceMotion
 		var drivingDockingSlideExternally = false
+		var needsGeometryLayout = false
 
 		if geometryChanged || (!animated && (dockingProgress != targetDocking || animatedSidebarWidth != targetWidth)) {
 			if dockingProgress != targetDocking {
@@ -734,6 +778,9 @@ final class ArcLayoutContainerView: NSView {
 				dockingAnimation = nil
 				if allowAnimation {
 					drivingDockingSlideExternally = true
+					isCollapsingFromDocked = previousEffectiveStageDocked
+						&& !resolvedPresentation.effectiveStageDocked
+						&& !resolvedPresentation.visible
 					let start = dockingProgress
 					let animation = SidebarDockingAnimation(hostView: self, update: { [weak self] progress in
 						guard let self else { return }
@@ -742,6 +789,7 @@ final class ArcLayoutContainerView: NSView {
 					}, onEnd: { [weak self] finished in
 						guard let self, self.dockingAnimation === finished else { return }
 						self.dockingAnimation = nil
+						self.isCollapsingFromDocked = false
 						self.dockingProgress = self.presentation.effectiveStageDocked ? 1 : 0
 						self.applyAnimatedLayoutStep()
 						self.sidebar.finalizeDockingSlide()
@@ -750,8 +798,13 @@ final class ArcLayoutContainerView: NSView {
 					dockingAnimation = animation
 					animation.start()
 				} else {
+					isCollapsingFromDocked = false
 					dockingProgress = targetDocking
 				}
+			} else if !animated {
+				dockingAnimation?.stop()
+				dockingAnimation = nil
+				isCollapsingFromDocked = false
 			}
 			if abs(previousWidth - targetWidth) > 0.5 {
 				libraryAnimation?.stop()
@@ -782,8 +835,7 @@ final class ArcLayoutContainerView: NSView {
 			} else {
 				animatedSidebarWidth = targetWidth
 			}
-			needsLayout = true
-			layoutSubtreeIfNeeded()
+			needsGeometryLayout = true
 		}
 		if !resolvedPresentation.visible {
 			sidebar.model.dismissFolderPreview()
@@ -797,8 +849,13 @@ final class ArcLayoutContainerView: NSView {
 		sidebar.apply(
 			resolvedPresentation,
 			animated: animated,
-			driveDockingSlideExternally: drivingDockingSlideExternally
+			driveDockingSlideExternally: drivingDockingSlideExternally,
+			keepDockedChromeDuringSlide: isCollapsingFromDocked
 		)
+		if needsGeometryLayout {
+			needsLayout = true
+			layoutSubtreeIfNeeded()
+		}
 		updateSidebarResizeHandleLayout()
 		if stage.permissionModel.isPresented {
 			syncPermissionPopover()
@@ -822,6 +879,7 @@ final class ArcLayoutContainerView: NSView {
 		animation.applyStep(clamped)
 		if clamped >= 1 {
 			dockingAnimation = nil
+			isCollapsingFromDocked = false
 		}
 	}
 
@@ -923,9 +981,10 @@ final class ArcLayoutContainerView: NSView {
 			)
 		}
 		let sidebarInset = Self.floatingSidebarInset
-		let sidebarOriginX: CGFloat = presentation.effectiveStageDocked ? 0 : sidebarInset
-		let sidebarOriginY: CGFloat = presentation.effectiveStageDocked ? 0 : sidebarInset
-		let sidebarTopInset: CGFloat = presentation.effectiveStageDocked ? 0 : sidebarInset
+		let useDockedSidebarGeometry = presentation.effectiveStageDocked || isCollapsingFromDocked
+		let sidebarOriginX: CGFloat = useDockedSidebarGeometry ? 0 : sidebarInset
+		let sidebarOriginY: CGFloat = useDockedSidebarGeometry ? 0 : sidebarInset
+		let sidebarTopInset: CGFloat = useDockedSidebarGeometry ? 0 : sidebarInset
 		let sidebarRect = NSRect(
 			x: sidebarOriginX,
 			y: sidebarOriginY,
@@ -943,8 +1002,13 @@ final class ArcLayoutContainerView: NSView {
 		overlayController.layoutStageOverlays(stageRect: stageRect)
 		if sidebar.frame != sidebarRect { sidebar.frame = sidebarRect }
 		if dockingAnimation != nil && !isHTML5FullScreen {
-			let leading = (inset * (1 - dockingProgress) + activeSidebarWidth * dockingProgress).rounded()
-			let lockedTranslationX = leading - activeSidebarWidth - sidebarOriginX
+			let lockedTranslationX: CGFloat
+			if useDockedSidebarGeometry {
+				lockedTranslationX = (-activeSidebarWidth * (1 - dockingProgress)).rounded()
+			} else {
+				let leading = (inset * (1 - dockingProgress) + activeSidebarWidth * dockingProgress).rounded()
+				lockedTranslationX = leading - activeSidebarWidth - sidebarOriginX
+			}
 			sidebar.setDockingTranslationX(lockedTranslationX)
 		}
 		CATransaction.commit()

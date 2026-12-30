@@ -61,7 +61,13 @@ extension DownloadsHistoryService {
 			}
 		}
 
-		let activeProfileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id
+		if let overrideID = selectedHistoryProfileOverrideID,
+		   !state.snapshot.profiles.contains(where: { $0.id == overrideID }) {
+			selectedHistoryProfileOverrideID = nil
+		}
+		let activeProfileID = selectedHistoryProfileOverrideID
+			?? state.activeProfile?.id
+			?? state.snapshot.profiles.first?.id
 		let liveSupported: Bool
 		if let activeProfileID, hasHistorySessionAPI, state.isProfileReady(activeProfileID) {
 			if state.profileRuntime.historyHandle(forProfileID: activeProfileID) != nil {

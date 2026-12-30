@@ -7,6 +7,7 @@ struct CommandBarContent: View {
 	private var colors: BrowserColors { model.colors }
 	private var primaryTextColor: NSColor { ArcCommandBarStyle.primaryText(isDark: colors.isDark) }
 	private var secondaryTextColor: NSColor { ArcCommandBarStyle.secondaryText(isDark: colors.isDark) }
+	private var accessoryTextColor: NSColor { ArcCommandBarStyle.accessoryForeground(isDark: colors.isDark) }
 
 	var body: some View {
 		VStack(spacing: 0) {
@@ -85,23 +86,27 @@ struct CommandBarContent: View {
 						HStack(spacing: 5) {
 							Text("Tab")
 								.font(.system(size: 10.5, weight: .semibold, design: .rounded))
-								.foregroundColor(Color(nsColor: secondaryTextColor))
+								.foregroundColor(Color(nsColor: accessoryTextColor))
 								.padding(.horizontal, 5)
 								.padding(.vertical, 2)
 								.background(
 									RoundedRectangle(cornerRadius: 4, style: .continuous)
-										.fill(Color(nsColor: ArcCommandBarStyle.accessoryBackground(isDark: colors.isDark)))
+										.fill(Color(nsColor: colors.isDark
+											? NSColor.white.withAlphaComponent(0.10)
+											: ArcCommandBarStyle.accessoryBackground(isDark: false)))
 								)
 							Text("Search \(candidate.name)")
 								.font(.system(size: 12, weight: .medium))
-								.foregroundColor(Color(nsColor: secondaryTextColor))
+								.foregroundColor(Color(nsColor: accessoryTextColor))
 								.lineLimit(1)
 						}
 						.padding(.horizontal, 7)
 						.padding(.vertical, 3)
 						.background(
 							RoundedRectangle(cornerRadius: 7, style: .continuous)
-								.fill(Color(nsColor: ArcCommandBarStyle.accessoryBackground(isDark: colors.isDark)))
+								.fill(Color(nsColor: colors.isDark
+									? NSColor.white.withAlphaComponent(0.08)
+									: ArcCommandBarStyle.accessoryBackground(isDark: false)))
 						)
 					}
 					.buttonStyle(.plain)
@@ -114,7 +119,7 @@ struct CommandBarContent: View {
 			.padding(.trailing, 20)
 			.frame(height: ArcCommandBarStyle.commandBarInputHeight)
 
-			if !model.snapshot.suggestions.isEmpty {
+			if !model.snapshot.suggestions.isEmpty && model.listHeight > 0 {
 				Rectangle()
 					.fill(Color(nsColor: ArcCommandBarStyle.hairlineDivider(isDark: colors.isDark)))
 					.frame(height: 0.5)
@@ -180,6 +185,7 @@ struct CommandBarSuggestionRow: View {
 	private var colors: BrowserColors { model.colors }
 	private var primaryTextColor: NSColor { ArcCommandBarStyle.primaryText(isDark: colors.isDark) }
 	private var secondaryTextColor: NSColor { ArcCommandBarStyle.secondaryText(isDark: colors.isDark) }
+	private var accessoryTextColor: NSColor { ArcCommandBarStyle.accessoryForeground(isDark: colors.isDark) }
 	private var selected: Bool { index == model.snapshot.selected }
 
 	private var rowBackgroundFill: Color {
@@ -267,7 +273,9 @@ struct CommandBarSuggestionRow: View {
 					HStack(spacing: 8) {
 						Text(badge)
 							.font(.system(size: 13, weight: selected ? .semibold : .medium))
-							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.96) : secondaryTextColor))
+							.foregroundColor(Color(nsColor: selected
+								? model.selectionTextColor.withAlphaComponent(0.96)
+								: ArcCommandBarStyle.accessoryForeground(isDark: colors.isDark)))
 							.lineLimit(1)
 						if showsArrowBadge {
 							Image(systemName: "arrow.right")

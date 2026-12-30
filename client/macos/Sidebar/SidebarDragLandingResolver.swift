@@ -13,7 +13,8 @@ enum SidebarDragLandingResolver {
 	static func postDropSectionMetrics(
 		snapshot: SidebarSnapshot,
 		sidebarWidth: CGFloat,
-		sidebarHeight: CGFloat
+		sidebarHeight: CGFloat,
+		isSpaceHeaderHidden: Bool = false
 	) -> PostDropSectionMetrics {
 		let clampedWidth = max(1, sidebarWidth)
 		let favoritesOriginY = SidebarHeaderView.height
@@ -28,9 +29,10 @@ enum SidebarDragLandingResolver {
 			) + FavoritesCollectionView.bottomPadding
 		}
 		let spaceHeaderOriginY = favoritesOriginY + favoritesHeight
-		let spaceHeaderHeight: CGFloat = snapshot.activeSpace != nil ? SpaceHeaderView.rowHeight : 0
+		let showsSpaceHeader = snapshot.activeSpace != nil && !isSpaceHeaderHidden
+		let spaceHeaderHeight: CGFloat = showsSpaceHeader ? SpaceHeaderView.rowHeight : 0
 		let outerPad = SidebarAppearance.outerHorizontalPadding
-		let spaceHeaderFrame: CGRect? = snapshot.activeSpace != nil
+		let spaceHeaderFrame: CGRect? = showsSpaceHeader
 			? CGRect(x: outerPad, y: spaceHeaderOriginY, width: max(1, clampedWidth - outerPad * 2), height: spaceHeaderHeight)
 			: nil
 		let tabListOriginY = spaceHeaderOriginY + spaceHeaderHeight + 2
@@ -51,10 +53,12 @@ enum SidebarDragLandingResolver {
 	) -> DragPreviewLandingTarget? {
 		guard let window = sidebar.window, window.isVisible else { return nil }
 		let model = sidebar.model
+		let isHeaderHidden = model.snapshot.activeSpace.map { model.isSpaceHeaderHidden($0.id) } ?? false
 		let metrics = postDropSectionMetrics(
 			snapshot: model.snapshot,
 			sidebarWidth: sidebar.bounds.width,
-			sidebarHeight: sidebar.bounds.height
+			sidebarHeight: sidebar.bounds.height,
+			isSpaceHeaderHidden: isHeaderHidden
 		)
 
 		// 1. Cross-space drop onto an inactive Space switcher icon absorbs into that icon.
@@ -206,10 +210,12 @@ enum SidebarDragLandingResolver {
 	) -> DragPreviewLandingTarget? {
 		guard presented, let window = sidebar.window, window.isVisible else { return nil }
 		let model = sidebar.model
+		let isHeaderHidden = model.snapshot.activeSpace.map { model.isSpaceHeaderHidden($0.id) } ?? false
 		let resolvedMetrics = metrics ?? postDropSectionMetrics(
 			snapshot: model.snapshot,
 			sidebarWidth: sidebar.bounds.width,
-			sidebarHeight: sidebar.bounds.height
+			sidebarHeight: sidebar.bounds.height,
+			isSpaceHeaderHidden: isHeaderHidden
 		)
 		let isHighlightedActive = model.snapshot.activeItemID == itemID
 			&& model.snapshot.commandBarFocusTarget != .newTab

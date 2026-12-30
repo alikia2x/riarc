@@ -563,22 +563,44 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		scheduleConfigureNativeScroller()
 	}
 
+	private func configureNativeScrollerIfPresent(flashIfScrollable: Bool) {
+		guard let hosting = content,
+		      let scrollView = Self.findScrollView(in: hosting) else { return }
+		Self.enforceOverlayScroller(on: scrollView)
+		if flashIfScrollable && previewModel.filteredTabs.count > 6 {
+			scrollView.flashScrollers()
+		}
+	}
+
+	fileprivate static func enforceOverlayScroller(on scrollView: NSScrollView) {
+		if scrollView.scrollerStyle != .overlay {
+			scrollView.scrollerStyle = .overlay
+		}
+		if !scrollView.hasVerticalScroller {
+			scrollView.hasVerticalScroller = true
+		}
+		if !scrollView.autohidesScrollers {
+			scrollView.autohidesScrollers = true
+		}
+		scrollView.tile()
+		if let docView = scrollView.documentView,
+		   abs(docView.frame.width - scrollView.contentView.bounds.width) > 0.5 {
+			var docFrame = docView.frame
+			docFrame.size.width = scrollView.contentView.bounds.width
+			docView.frame = docFrame
+		}
+		scrollView.verticalScroller?.wantsLayer = true
+		scrollView.verticalScroller?.needsDisplay = true
+	}
+
 	private func scheduleConfigureNativeScroller() {
+		configureNativeScrollerIfPresent(flashIfScrollable: false)
 		let expectedToken = previewModel.presentationToken
 		DispatchQueue.main.async { [weak self] in
 			guard let self,
 			      self.isEffectivelyVisible,
-			      self.previewModel.presentationToken == expectedToken,
-			      let hosting = self.content else { return }
-			if let scrollView = Self.findScrollView(in: hosting) {
-				scrollView.hasVerticalScroller = true
-				scrollView.autohidesScrollers = true
-				scrollView.verticalScroller?.wantsLayer = true
-				scrollView.verticalScroller?.needsDisplay = true
-				if self.previewModel.filteredTabs.count > 6 {
-					scrollView.flashScrollers()
-				}
-			}
+			      self.previewModel.presentationToken == expectedToken else { return }
+			self.configureNativeScrollerIfPresent(flashIfScrollable: true)
 		}
 	}
 
@@ -878,6 +900,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		if let content, content.frame != panelContent.bounds {
 			content.frame = panelContent.bounds
 		}
+		content?.layoutSubtreeIfNeeded()
 
 		if let layer = panel.layer {
 			CATransaction.begin()
@@ -902,6 +925,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 
 		updateBorderLayers()
 		updatePanelTracking()
+		configureNativeScrollerIfPresent(flashIfScrollable: false)
 	}
 
 	override func updateTrackingAreas() {
@@ -1037,7 +1061,7 @@ private struct SidebarFolderPreviewCardView: View {
 				.padding(.vertical, 16)
 			} else {
 				ScrollViewReader { proxy in
-					ScrollView(.vertical, showsIndicators: true) {
+					ScrollView(.vertical, showsIndicators: false) {
 						LazyVStack(alignment: .leading, spacing: SidebarFolderPreviewOverlayView.rowSpacing) {
 							ForEach(Array(rows.enumerated()), id: \.element.id) { index, tab in
 								FolderPreviewTabRowView(
@@ -1063,6 +1087,7 @@ private struct SidebarFolderPreviewCardView: View {
 						}
 						.frame(maxWidth: .infinity, alignment: .leading)
 						.padding(SidebarFolderPreviewOverlayView.listOuterPadding)
+						.background(FolderPreviewOverlayScrollerEnforcer(shouldFlash: rows.count > 6, presentationToken: model.presentationToken))
 					}
 					.frame(maxWidth: .infinity, maxHeight: .infinity)
 					.onValueChange(of: model.keyboardSelectionToken) { _ in
@@ -1131,13 +1156,27 @@ private struct FolderPreviewTabRowView: View {
 					)
 					.frame(width: 16, height: 16)
 				} else if let image = tab.favicon {
-					Image(nsImage: image)
-						.renderingMode(.original)
-						.resizable()
-						.interpolation(.high)
-						.scaledToFill()
-						.frame(width: 16, height: 16, alignment: .leading)
-						.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+					let adaptMonochrome = FavoriteFaviconColorAnalyzer
+						.monochromeTone(for: image)
+						.needsTemplateAdaptation(isDarkSurface: palette.isDark)
+					if adaptMonochrome {
+						Image(nsImage: image)
+							.renderingMode(.template)
+							.resizable()
+							.interpolation(.high)
+							.scaledToFit()
+							.foregroundColor(Color(nsColor: palette.primaryText))
+							.frame(width: 16, height: 16, alignment: .center)
+							.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+					} else {
+						Image(nsImage: image)
+							.renderingMode(.original)
+							.resizable()
+							.interpolation(.high)
+							.scaledToFit()
+							.frame(width: 16, height: 16, alignment: .center)
+							.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+					}
 				} else {
 					Image(systemName: "globe")
 						.font(.system(size: 13, weight: .regular))
@@ -1176,6 +1215,97 @@ private struct FolderPreviewTabRowView: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { onHover($0) }
+	}
+}
+
+private struct FolderPreviewOverlayScrollerEnforcer: NSViewRepresentable {
+	let shouldFlash: Bool
+	let presentationToken: Int
+
+	func makeNSView(context: Context) -> EnforcerView {
+		let view = EnforcerView(frame: .zero)
+		view.shouldFlash = shouldFlash
+		view.lastToken = presentationToken
+		return view
+	}
+
+	func updateNSView(_ nsView: EnforcerView, context: Context) {
+		let tokenChanged = nsView.lastToken != presentationToken
+		nsView.shouldFlash = shouldFlash
+		nsView.lastToken = presentationToken
+		nsView.enforceOverlayScroller(flash: shouldFlash && tokenChanged)
+	}
+
+	final class EnforcerView: NSView {
+		var shouldFlash = false
+		var lastToken = -1
+		private var didFlashForToken = -1
+		private var scrollerStyleObservation: NSKeyValueObservation?
+		private weak var observedScrollView: NSScrollView?
+
+		override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+		deinit {
+			scrollerStyleObservation?.invalidate()
+		}
+
+		override func viewDidMoveToSuperview() {
+			super.viewDidMoveToSuperview()
+			enforceOverlayScroller(flash: shouldFlash && didFlashForToken != lastToken)
+		}
+
+		override func viewDidMoveToWindow() {
+			super.viewDidMoveToWindow()
+			let needsFlash = shouldFlash && didFlashForToken != lastToken
+			enforceOverlayScroller(flash: needsFlash)
+			if window != nil {
+				DispatchQueue.main.async { [weak self] in
+					guard let self else { return }
+					self.enforceOverlayScroller(flash: self.shouldFlash && self.didFlashForToken != self.lastToken)
+				}
+			} else {
+				scrollerStyleObservation?.invalidate()
+				scrollerStyleObservation = nil
+				observedScrollView = nil
+			}
+		}
+
+		override func layout() {
+			super.layout()
+			enforceOverlayScroller(flash: false)
+		}
+
+		override func viewWillDraw() {
+			super.viewWillDraw()
+			enforceOverlayScroller(flash: false)
+		}
+
+		func enforceOverlayScroller(flash: Bool) {
+			var cursor = superview
+			var foundScrollView: NSScrollView?
+			while let view = cursor {
+				if let sv = view as? NSScrollView {
+					foundScrollView = sv
+					break
+				}
+				cursor = view.superview
+			}
+			guard let scrollView = foundScrollView ?? enclosingScrollView else { return }
+			if observedScrollView !== scrollView {
+				scrollerStyleObservation?.invalidate()
+				observedScrollView = scrollView
+				scrollerStyleObservation = scrollView.observe(\.scrollerStyle, options: [.new]) { sv, _ in
+					if sv.scrollerStyle != .overlay {
+						SidebarFolderPreviewOverlayView.enforceOverlayScroller(on: sv)
+					}
+				}
+			}
+			SidebarFolderPreviewOverlayView.enforceOverlayScroller(on: scrollView)
+			if flash {
+				didFlashForToken = lastToken
+				scrollView.flashScrollers()
+			}
+		}
 	}
 }
 

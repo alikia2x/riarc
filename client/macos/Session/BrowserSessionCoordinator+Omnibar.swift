@@ -279,7 +279,8 @@ extension BrowserSessionCoordinator {
 			suppressInlineAutocomplete: activeOmnibarModel.suppressInlineAutocomplete,
 			suggestions: activeOmnibarModel.snapshot.suggestions,
 			hasOmnibarHandle: omnibarHandle != nil,
-			isProfileReady: state.isActiveProfileReady
+			isProfileReady: state.isActiveProfileReady,
+			profileID: activeSpace.profileID
 		)
 
 		switch decision {
