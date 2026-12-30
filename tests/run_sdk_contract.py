@@ -139,10 +139,22 @@ def _verify_png_payload(payload: dict[str, Any], label: str) -> tuple[int, int]:
     return width, height
 
 
+def _is_path_within(child: str, parent: str) -> bool:
+    if not child or not parent:
+        return False
+    try:
+        child_real = Path(os.path.realpath(child))
+        parent_real = Path(os.path.realpath(parent))
+        return child_real == parent_real or child_real.is_relative_to(parent_real)
+    except (OSError, ValueError):
+        return False
+
+
 def verify_report(report: dict[str, Any], label: str, expected_url: str,
                   expected_version: str | None = None,
                   expected_revision: str | None = None,
-                  storage_phase: str = "write") -> dict[str, Any]:
+                  storage_phase: str = "write",
+                  expected_download_dir: Path | None = None) -> dict[str, Any]:
     """Fail closed unless the report proves the required real-engine behaviors."""
     if report.get("schema_version") != 1:
         raise ContractFailure(f"unsupported/missing report schema version: {report.get('schema_version')!r}")
@@ -1043,7 +1055,9 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 or w2a.get("download_prefs_get_reset_status") != 0
                 or w2a.get("download_prefs_dir_after_reset") != w2a.get("download_prefs_default_dir")
                 or w2a.get("download_prefs_dir_after_reset") == w2a.get("download_prefs_expected_dir")
-                or w2a.get("download_prefs_prompt_after_reset") is not False):
+                or w2a.get("download_prefs_prompt_after_reset") is not False
+                or w2a.get("download_prefs_reisolate_status") != 0
+                or w2a.get("download_prefs_reisolate_dir") != w2a.get("download_prefs_expected_dir")):
             raise ContractFailure(f"Wave 2A download prefs probe failed: {w2a}")
         if (w2a.get("clipboard_perm_set_status") != 0
                 or w2a.get("clipboard_perm_get_status") != 0
@@ -1080,6 +1094,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 or w2a.get("link_menu_flags_ok") is not True
                 or w2a.get("save_link_status") != 0
                 or w2a.get("save_link_download_seen") is not True
+                or not _is_path_within(str(w2a.get("save_link_target_path") or ""),
+                                       str(w2a.get("download_prefs_expected_dir") or ""))
                 or w2a.get("subframe_setup_ok") is not True
                 or w2a.get("subframe_menu_is_subframe") is not True
                 or w2a.get("subframe_menu_can_view_source") is not True
@@ -1100,6 +1116,24 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 or w2a.get("unexpected_nswindow_count") != 0):
             raise ContractFailure(f"Wave 2A PiP / color chooser / window check failed: {w2a}")
         wave2a_verified = True
+    isolated_download_dir = (
+        str(expected_download_dir)
+        if expected_download_dir is not None
+        else (str(w2a.get("download_prefs_expected_dir") or "") if isinstance(w2a, dict) else "")
+    )
+    if isolated_download_dir:
+        for event, kind in zip(events, kinds):
+            if kind != "download_updated":
+                continue
+            dl = _field(event, "download")
+            if not isinstance(dl, dict):
+                continue
+            target_path = str(dl.get("target_path") or "")
+            if target_path and not _is_path_within(target_path, isolated_download_dir):
+                raise ContractFailure(
+                    f"Smoke download escaped isolated temp directory {isolated_download_dir!r}: "
+                    f"{target_path!r}"
+                )
     wave2b_verified = False
     w2b = v2_val.get("wave2b") if isinstance(v2_val, dict) else None
     if isinstance(w2b, dict):
@@ -1534,7 +1568,8 @@ def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixt
                         time.sleep(0.1)
                         continue
                     summary = verify_report(report, label, start_url,
-                                            expected_version, expected_revision, storage_phase)
+                                            expected_version, expected_revision, storage_phase,
+                                            expected_download_dir=download_dir)
                     try:
                         process.wait(timeout=GRACEFUL_EXIT_TIMEOUT_SECONDS)
                     except subprocess.TimeoutExpired as exc:

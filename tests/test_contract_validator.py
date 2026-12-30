@@ -768,6 +768,37 @@ class ContractValidatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractFailure, "verify-phase"):
             self.verify(bad_pin)
 
+    def test_rejects_download_escaping_isolated_temp_directory(self):
+        from pathlib import Path
+
+        isolated_dir = Path("/tmp/riarc-contract-test/wave2a-downloads")
+        ok_report = report("write")
+        ok_report["events"].insert(10, event(
+            "download_updated", 3,
+            download={
+                "download_id": 1,
+                "file_name": "favicon.png",
+                "state": 1,
+                "target_path": str(isolated_dir / "favicon.png"),
+            },
+        ))
+        verify_report(ok_report, "original", URL, storage_phase="write",
+                      expected_download_dir=isolated_dir)
+
+        escaped_report = report("write")
+        escaped_report["events"].insert(10, event(
+            "download_updated", 3,
+            download={
+                "download_id": 2,
+                "file_name": "favicon.png",
+                "state": 1,
+                "target_path": "/Users/example/Downloads/favicon.png",
+            },
+        ))
+        with self.assertRaisesRegex(ContractFailure, "escaped isolated temp directory"):
+            verify_report(escaped_report, "original", URL, storage_phase="write",
+                          expected_download_dir=isolated_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

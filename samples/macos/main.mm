@@ -1231,8 +1231,11 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 														  error:nil];
 			self.wave2ASavePageFileOK = [html containsString:@"save-page-marker"];
 			[self startWave2AContextMenuProbe];
-		} else if (self.wave2AStage == 9 && [dl[@"file_name"] containsString:@"favicon"]) {
+		} else if (self.wave2AStage == 9 && state == RI_DOWNLOAD_COMPLETED &&
+				   [dl[@"file_name"] containsString:@"favicon"]) {
 			self.wave2ASaveLinkDownloadSeen = YES;
+			NSMutableDictionary *w2a = self.v2Validation[@"wave2a"];
+			w2a[@"save_link_target_path"] = target;
 			[self startWave2ASubframeReloadProbe];
 		}
 	}
@@ -3736,6 +3739,15 @@ static NSData *BuildSmokePNGBytes(void) {
 										 outPrompt:&readPromptReset]);
 	w2a[@"download_prefs_dir_after_reset"] = readDirReset ?: @"";
 	w2a[@"download_prefs_prompt_after_reset"] = @(readPromptReset);
+
+	// Restore the isolated temporary download directory after verifying reset-to-default so
+	// subsequent probes (e.g. Save Link As) never write to the user's ~/Downloads directory.
+	w2a[@"download_prefs_reisolate_status"] = @([self.browser setDownloadPrefsForProfile:primary
+																			 downloadDir:dlDir
+																	   promptForDownload:0]);
+	NSString *readDirReisolated = nil;
+	[self.browser getDownloadPrefsForProfile:primary outDir:&readDirReisolated outPrompt:nil];
+	w2a[@"download_prefs_reisolate_dir"] = readDirReisolated ?: @"";
 
 	// 2. Expanded permission ContentSettings round-trip (clipboard + auto-downloads)
 	ri_site_permission_setting clipSetting = RI_SITE_PERMISSION_ASK;
