@@ -278,9 +278,12 @@ enum ArcImporter {
 		var sourceItemIDToRiArcID: [String: UUID] = [:]
 
 		let wantSpaces = selectedCategories.contains(.spacesAndTabs)
-		let wantFavorites = selectedCategories.contains(.favorites) || wantSpaces
-		let wantPinned = selectedCategories.contains(.pinnedTabs) || selectedCategories.contains(.folders) || wantSpaces
-		let wantToday = selectedCategories.contains(.todayTabs) || wantSpaces
+		let wantFavorites = selectedCategories.contains(.favorites)
+		let wantPinned = selectedCategories.contains(.pinnedTabs)
+			|| selectedCategories.contains(.folders)
+			|| selectedCategories.contains(.splitViews)
+		let wantToday = selectedCategories.contains(.todayTabs)
+		let wantSpaceContainers = wantSpaces || wantPinned || wantToday
 
 		func isProfileSelected(_ spec: ProfileSpec) -> Bool {
 			guard let selectedSourceProfileKeys else { return true }
@@ -357,7 +360,7 @@ enum ArcImporter {
 		}
 
 		// Spaces & their pinned/today containers (respecting Arc's authoritative space order).
-		let spacePairs = orderedSpacePairs(from: root, primaryContainer: primaryContainer)
+		let spacePairs = wantSpaceContainers ? orderedSpacePairs(from: root, primaryContainer: primaryContainer) : []
 
 		var importedSpaces: [SpaceRecord] = []
 		var spaceIDMap: [String: UUID] = [:]
@@ -983,9 +986,9 @@ enum ArcImporter {
 		sourceIDMap: inout [String: UUID]
 	) {
 		guard let spaceID = context.spaceID else { return }
-		let wantFolders = context.selectedCategories.contains(.folders) || context.selectedCategories.contains(.spacesAndTabs)
-		let wantPinnedTabs = context.selectedCategories.contains(.pinnedTabs) || context.selectedCategories.contains(.spacesAndTabs)
-		let wantSplits = context.selectedCategories.contains(.splitViews) || context.selectedCategories.contains(.spacesAndTabs)
+		let wantFolders = context.selectedCategories.contains(.folders)
+		let wantPinnedTabs = context.selectedCategories.contains(.pinnedTabs)
+		let wantSplits = context.selectedCategories.contains(.splitViews)
 
 		for childID in childIDs {
 			guard visited.insert(childID).inserted,
@@ -1084,6 +1087,7 @@ enum ArcImporter {
 					sourceIDMap: &sourceIDMap
 				)
 			} else if let splitDict = dataDict["splitView"] as? [String: Any] {
+				guard wantPinnedTabs || wantSplits else { continue }
 				let splitChildIDs = resolveSplitViewChildIDs(itemDict: itemDict, splitDict: splitDict)
 				var splitTabs: [SidebarItemRecord] = []
 				var splitSourceIDs: [String] = []
@@ -1190,7 +1194,7 @@ enum ArcImporter {
 		provenance: inout [ImportProvenanceRecord],
 		sourceIDMap: inout [String: UUID]
 	) {
-		let wantSplits = context.selectedCategories.contains(.splitViews) || context.selectedCategories.contains(.spacesAndTabs)
+		let wantSplits = context.selectedCategories.contains(.splitViews)
 		for childID in childIDs {
 			guard visited.insert(childID).inserted,
 			      let itemDict = itemsByID[childID] else {

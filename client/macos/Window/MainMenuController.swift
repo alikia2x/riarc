@@ -97,7 +97,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	private let spacesDynamicEndMarker: NSMenuItem
 	private let archiveDynamicStartMarker: NSMenuItem
 	private let archiveDynamicEndMarker: NSMenuItem
-	private let extensionsDynamicStartMarker: NSMenuItem
 	private let extensionsDynamicEndMarker: NSMenuItem
 	private var resetPinnedTabMenuItem: NSMenuItem
 	private var warnBeforeQuittingMenuItem: NSMenuItem
@@ -234,9 +233,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		self.spacesDynamicEndMarker = NSMenuItem.separator()
 		self.archiveDynamicStartMarker = NSMenuItem.separator()
 		self.archiveDynamicEndMarker = NSMenuItem.separator()
-		let extStart = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-		extStart.isHidden = true
-		self.extensionsDynamicStartMarker = extStart
 		self.extensionsDynamicEndMarker = NSMenuItem.separator()
 		self.resetPinnedTabMenuItem = NSMenuItem(title: "Reset Pinned Tab", action: nil, keyEquivalent: "")
 		self.warnBeforeQuittingMenuItem = NSMenuItem(title: "Warn Before Quitting", action: nil, keyEquivalent: "")
@@ -722,7 +718,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		add(.sleepTab, to: tabs, titleOverride: "Sleep Tab", shortcutID: "sleepTab")
 		tabs.addItem(NSMenuItem.separator())
 		add(.clearTodayTabs, to: tabs, titleOverride: "Clear Today", shortcutID: "clearTodayTabs")
-		resetPinnedTabMenuItem = add(.resetPinnedTab, to: tabs, titleOverride: "Reset Pinned Tab")
+		resetPinnedTabMenuItem = add(.resetPinnedTab, to: tabs, titleOverride: "Reset Pinned Tab", shortcutID: "resetPinnedTab")
 		add(.resetAllTabsInSpace, to: tabs, titleOverride: "Reset all tabs in this Space")
 		tabsMenuItem.submenu = tabs
 		mainMenu.addItem(tabsMenuItem)
@@ -778,7 +774,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		let extensionsMenuItem = NSMenuItem()
 		let extensions = extensionsMenu
 		extensions.delegate = self
-		extensions.addItem(extensionsDynamicStartMarker)
 		extensions.addItem(extensionsDynamicEndMarker)
 		let addExtensionItem = extensions.addItem(
 			withTitle: "Add Extension…",
@@ -1082,17 +1077,15 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	}
 
 	func rebuildDynamicExtensionsSection() {
-		guard let startIndex = extensionsMenu.items.firstIndex(where: { $0 === extensionsDynamicStartMarker }),
-		      let endIndex = extensionsMenu.items.firstIndex(where: { $0 === extensionsDynamicEndMarker }),
-		      endIndex > startIndex else {
+		guard let endIndex = extensionsMenu.items.firstIndex(where: { $0 === extensionsDynamicEndMarker }) else {
 			return
 		}
-		for index in stride(from: endIndex - 1, through: startIndex + 1, by: -1) {
+		for index in stride(from: endIndex - 1, through: 0, by: -1) {
 			extensionsMenu.removeItem(at: index)
 		}
 
 		let extensions = resolvedInstalledExtensions()
-		var insertIndex = startIndex + 1
+		var insertIndex = 0
 		if extensions.isEmpty {
 			let emptyItem = NSMenuItem(title: "No Extensions Installed", action: nil, keyEquivalent: "")
 			emptyItem.isEnabled = false
@@ -1342,7 +1335,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	}
 
 	@objc func setAsDefaultBrowser(_ sender: Any?) {
-		SettingsWindowController.shared.viewModel.requestSetAsDefaultBrowser()
+		SettingsWindowController.shared(for: preferences).viewModel.requestSetAsDefaultBrowser()
 	}
 
 	@objc func revealRiArcData(_ sender: Any?) {
@@ -1371,7 +1364,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			return
 		}
 		presentSettings(tab: .general)
-		SettingsWindowController.shared.viewModel.checkForUpdates()
+		SettingsWindowController.shared(for: preferences).viewModel.checkForUpdates()
 	}
 
 	@objc func openGeneralSettings(_ sender: Any?) {
@@ -1539,7 +1532,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			actionDelegate.menuOpenSettings(tab: tab)
 			return
 		}
-		let controller = SettingsWindowController.shared
+		let controller = SettingsWindowController.shared(for: preferences)
 		controller.actionDelegate = settingsAdapter
 		if orderFront {
 			controller.show(tab: tab)

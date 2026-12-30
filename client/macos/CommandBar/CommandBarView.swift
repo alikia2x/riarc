@@ -16,6 +16,7 @@ extension CommandBarDelegate {
 
 final class CommandBarView: NSView {
 	weak var delegate: CommandBarDelegate?
+	var onPresentationChanged: ((Bool) -> Void)?
 	static let topInsetRatio: CGFloat = 1.0 / 3.0
 	static let compactWidth: CGFloat = 760
 	static let panelRadius: CGFloat = 12
@@ -96,7 +97,12 @@ final class CommandBarView: NSView {
 	}
 
 	override var isHidden: Bool {
-		didSet { if isHidden { model.isPresented = false } }
+		didSet {
+			if isHidden { model.isPresented = false }
+			if oldValue != isHidden {
+				onPresentationChanged?(!isHidden)
+			}
+		}
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

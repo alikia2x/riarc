@@ -8,13 +8,16 @@ private let tabSwitcherThumbnailQueue = DispatchQueue(
 extension BrowserSessionCoordinator {
 	func wireTabSwitcher() {
 		tabSwitcherController.onStateChanged = { [weak self] in
-			self?.syncTabSwitcherHUD()
+			guard let self, !self.isRefreshingTabSwitcherItems else { return }
+			self.syncTabSwitcherHUD()
 		}
 		tabSwitcherController.onHUDRevealed = { [weak self] in
-			self?.captureActiveTabThumbnailIfNeeded(forceRefresh: false)
+			guard let self, !self.isRefreshingTabSwitcherItems else { return }
+			self.captureActiveTabThumbnailIfNeeded(forceRefresh: false)
 		}
 		tabSwitcherController.onKeyboardSelectionChanged = { [weak self] in
-			self?.layout.tabSwitcherHUD.recordKeyboardSelectionChange()
+			guard let self, !self.isRefreshingTabSwitcherItems else { return }
+			self.layout.tabSwitcherHUD.recordKeyboardSelectionChange()
 		}
 		tabSwitcherController.onCommit = { [weak self] targetID in
 			guard let self, !self.isStopped else { return }
@@ -27,7 +30,7 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		tabSwitcherController.onCancel = { [weak self] in
-			guard let self else { return }
+			guard let self, !self.isRefreshingTabSwitcherItems else { return }
 			self.removeTabSwitcherFlagsMonitor()
 			if !self.isStopped, let attached = self.state.activeAttachedHandle {
 				_ = self.api.pointee.tab_focus?(attached)
@@ -81,14 +84,22 @@ extension BrowserSessionCoordinator {
 			switch event.keyCode {
 			case 13: // Ctrl+W: close highlighted tab live inside Tab Switcher
 				if tabSwitcherController.items.indices.contains(tabSwitcherController.selectedIndex) {
-					let targetID = tabSwitcherController.items[tabSwitcherController.selectedIndex].id
+					let previousIndex = tabSwitcherController.selectedIndex
+					let targetID = tabSwitcherController.items[previousIndex].id
+					isClosingTabInsideTabSwitcher = true
 					closeItem(targetID)
+					isClosingTabInsideTabSwitcher = false
 					if tabSwitcherController.isActive {
-						let updated = buildTabSwitcherItems()
-						if updated.count < 2 {
+						if webPlatformModalController.pendingBeforeUnloadCloseItemIDs.values.contains(targetID)
+							|| ArcModalPresenter.isPresented(in: window) {
 							cancelTabSwitcher()
 						} else {
-							syncTabSwitcherHUD()
+							let updated = buildTabSwitcherItems()
+							if updated.count < 2 {
+								cancelTabSwitcher()
+							} else {
+								refreshTabSwitcherItemsInPlace(updated, preferredIndex: previousIndex)
+							}
 						}
 					}
 				}
@@ -159,6 +170,29 @@ extension BrowserSessionCoordinator {
 
 	func cancelTabSwitcher() {
 		tabSwitcherController.cancel()
+	}
+
+	private func refreshTabSwitcherItemsInPlace(_ updated: [TabSwitcherItem], preferredIndex: Int) {
+		guard updated.count >= 2 else {
+			cancelTabSwitcher()
+			return
+		}
+		let targetIndex = max(0, min(preferredIndex, updated.count - 1))
+		isRefreshingTabSwitcherItems = true
+		tabSwitcherController.cancel()
+		let restarted = tabSwitcherController.handleTabPress(backward: false, makeItems: { updated })
+		if restarted {
+			let delta = targetIndex - tabSwitcherController.selectedIndex
+			_ = tabSwitcherController.stepSelection(delta: delta)
+		}
+		isRefreshingTabSwitcherItems = false
+		if restarted {
+			installTabSwitcherFlagsMonitorIfNeeded()
+			syncTabSwitcherHUD()
+		} else {
+			removeTabSwitcherFlagsMonitor()
+			syncTabSwitcherHUD()
+		}
 	}
 
 	func syncTabSwitcherHUD() {

@@ -162,21 +162,35 @@ final class FloatingThemePickerCardContainerView: NSView {
 
 final class FloatingThemePickerPanel: NSPanel {
 	var onDismissRequest: (() -> Void)?
+	var onKeyStatusChanged: ((Bool) -> Void)?
 	weak var shadowContainerView: FloatingThemePickerCardContainerView?
 
 	override var canBecomeKey: Bool { true }
 	override var canBecomeMain: Bool { false }
+
+	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+	override func becomeKey() {
+		super.becomeKey()
+		onKeyStatusChanged?(true)
+	}
+
+	override func resignKey() {
+		super.resignKey()
+		onKeyStatusChanged?(false)
+	}
 
 	func updateShadowAppearance(isDark: Bool) {
 		shadowContainerView?.updateShadowStyle(isDark: isDark)
 	}
 
 	override func cancelOperation(_ sender: Any?) {
+		guard !IMECompositionGuard.hasActiveMarkedText(in: self) else { return }
 		onDismissRequest?()
 	}
 
 	override func keyDown(with event: NSEvent) {
-		if event.keyCode == 53 {
+		if !IMECompositionGuard.hasActiveMarkedText(in: self), event.keyCode == 53 {
 			onDismissRequest?()
 			return
 		}

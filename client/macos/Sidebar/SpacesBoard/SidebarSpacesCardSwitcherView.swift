@@ -24,6 +24,14 @@ struct SidebarSpacesCardSwitcherView: View {
 	@State private var activeTabDrag: SpaceCardDropPlanner.DragPayload?
 	@State private var activeTabDropDestination: SpaceCardDropPlanner.DropDestination?
 
+	private var activeColors: BrowserColors {
+		let theme = model.previewedTheme ?? model.snapshot.activeTheme
+		return SidebarAppearance.adaptiveColors(
+			for: theme,
+			systemColorScheme: SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
+		)
+	}
+
 	private var previews: [SpaceCardPreviewData] {
 		model.spaceCardPreviews()
 	}
@@ -98,6 +106,7 @@ struct SidebarSpacesCardSwitcherView: View {
 
 					SpaceBoardNewSpaceButton(
 						diameter: Self.newSpaceButtonDiameter,
+						isDark: activeColors.isDark,
 						reduceMotion: reduceMotion
 					) {
 						model.beginCreateSpace()
@@ -238,15 +247,11 @@ struct SidebarSpacesCardSwitcherView: View {
 
 private struct SpaceBoardNewSpaceButton: View {
 	let diameter: CGFloat
+	let isDark: Bool
 	let reduceMotion: Bool
 	let action: () -> Void
 
-	@Environment(\.colorScheme) private var colorScheme
 	@State private var hovered = false
-
-	private var isDark: Bool {
-		colorScheme == .dark
-	}
 
 	var body: some View {
 		Button(action: action) {

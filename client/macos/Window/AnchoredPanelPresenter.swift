@@ -324,13 +324,72 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 
 	private static var keyPanelIDsByParent: [ObjectIdentifier: Set<ObjectIdentifier>] = [:]
 	private static var autoHideLockCountByParent: [ObjectIdentifier: Int] = [:]
+	private static var externalAutoHideLockOwnersByParent: [ObjectIdentifier: Set<ObjectIdentifier>] = [:]
 
 	static func hasKeyOwnedPanel(for parentWindow: NSWindow) -> Bool {
 		!(keyPanelIDsByParent[ObjectIdentifier(parentWindow)]?.isEmpty ?? true)
 	}
 
 	static func floatingSidebarAutoHideLockCount(for parentWindow: NSWindow) -> Int {
-		autoHideLockCountByParent[ObjectIdentifier(parentWindow)] ?? 0
+		let key = ObjectIdentifier(parentWindow)
+		return (autoHideLockCountByParent[key] ?? 0) + (externalAutoHideLockOwnersByParent[key]?.count ?? 0)
+	}
+
+	static func registerOwnedPanelKeyState(
+		ownerID: ObjectIdentifier,
+		parentWindow: NSWindow,
+		isKey: Bool,
+		restoreWebFocus: Bool = true
+	) {
+		let parentKey = ObjectIdentifier(parentWindow)
+		let hadKey = !(keyPanelIDsByParent[parentKey]?.isEmpty ?? true)
+		var set = keyPanelIDsByParent[parentKey] ?? []
+		if isKey { set.insert(ownerID) } else { set.remove(ownerID) }
+		keyPanelIDsByParent[parentKey] = set.isEmpty ? nil : set
+		let hasKey = !set.isEmpty
+		if hadKey != hasKey {
+			onOwnedPanelKeyStateChanged?(parentWindow, hasKey)
+			NotificationCenter.default.post(
+				name: ownedPanelKeyStateDidChangeNotification,
+				object: parentWindow,
+				userInfo: [
+					"hasKeyOwnedPanel": hasKey,
+					"restoreWebFocus": restoreWebFocus
+				]
+			)
+		}
+	}
+
+	static func setExternalFloatingSidebarAutoHideLock(
+		ownerID: ObjectIdentifier,
+		parentWindow: NSWindow,
+		locked: Bool
+	) {
+		let key = ObjectIdentifier(parentWindow)
+		let previousTotal = floatingSidebarAutoHideLockCount(for: parentWindow)
+		var owners = externalAutoHideLockOwnersByParent[key] ?? []
+		if locked {
+			owners.insert(ownerID)
+		} else {
+			owners.remove(ownerID)
+		}
+		externalAutoHideLockOwnersByParent[key] = owners.isEmpty ? nil : owners
+		let nextTotal = floatingSidebarAutoHideLockCount(for: parentWindow)
+		if previousTotal == 0 && nextTotal > 0 {
+			onFloatingSidebarAutoHideLockChanged?(parentWindow, true)
+			NotificationCenter.default.post(
+				name: floatingSidebarAutoHideLockDidChangeNotification,
+				object: parentWindow,
+				userInfo: ["locked": true]
+			)
+		} else if previousTotal > 0 && nextTotal == 0 {
+			onFloatingSidebarAutoHideLockChanged?(parentWindow, false)
+			NotificationCenter.default.post(
+				name: floatingSidebarAutoHideLockDidChangeNotification,
+				object: parentWindow,
+				userInfo: ["locked": false]
+			)
+		}
 	}
 
 	let configuration: AnchoredPanelConfiguration
@@ -355,6 +414,7 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 	private var observers: [NSObjectProtocol] = []
 	private var menuTrackingDepth: Int = 0
 	private var isDismissing = false
+	private var isPresentingKeyPanel = false
 
 	var activePanel: AnchoredPanel? { isVisible ? panel : nil }
 	var contentLayer: CALayer? { stageView?.hostedContentView?.layer ?? stageView?.layer }
@@ -455,14 +515,40 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 		CATransaction.commit()
 	}
 
+	func resizeCard(
+		to newCardSize: NSSize,
+		preservingTopEdge: Bool = true,
+		clampingToScreenOf parentWindow: NSWindow? = nil,
+		margin: CGFloat = 8
+	) {
+		guard isVisible, panel != nil else { return }
+		let current = activeCardFrameInScreen
+		guard !current.isEmpty else { return }
+		let targetWidth = newCardSize.width.rounded(.up)
+		let targetHeight = newCardSize.height.rounded(.up)
+		guard abs(current.width - targetWidth) > 0.5 || abs(current.height - targetHeight) > 0.5 else {
+			return
+		}
+		let newY = preservingTopEdge ? (current.maxY - targetHeight) : current.origin.y
+		let raw = NSRect(x: current.origin.x, y: newY, width: targetWidth, height: targetHeight)
+		let visibleScreen = AnchoredPlacementSolver.visibleScreenFrame(
+			forAnchorRect: current,
+			parentWindow: parentWindow ?? attachedParentWindow
+		)
+		let clamped = AnchoredPlacementSolver.clampedCardFrame(raw, to: visibleScreen, margin: margin)
+		updateCardFrameInScreen(clamped)
+	}
+
 	func hide(notify: Bool = false, reason: DismissReason = .explicit) {
 		guard hasActiveResources || panel?.isVisible == true, !isDismissing else { return }
 		isDismissing = true
 		isVisible = false
+		isPresentingKeyPanel = false
 		anchorControlView = nil
 		menuTrackingDepth = 0
 		removeDismissObservers()
-		updateKeyStatePin(isKey: false)
+		let restoreWebFocus = (reason != .appResignedActive && reason != .parentClosed)
+		updateKeyStatePin(isKey: false, restoreWebFocus: restoreWebFocus)
 		releaseAutoHideLock()
 		if let panel {
 			attachedParentWindow?.removeChildWindow(panel)
@@ -535,11 +621,20 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 			return event
 		case .outsideCardOrEscape:
 			if event.type == .keyDown {
-				let isEscape = (event.keyCode == 53)
-				hide(notify: true, reason: .escapeKey)
-				return isEscape ? nil : event
+				let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+				if event.keyCode == 53 && mods.isEmpty {
+					hide(notify: true, reason: .escapeKey)
+					return nil
+				}
+				return event
+			}
+			guard event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown else {
+				return event
 			}
 			if isEventInsideActiveCard(event) { return event }
+			guard shouldDismissOnOutsideClick(clickedWindow: event.window, locationInWindow: event.locationInWindow) else {
+				return event
+			}
 			let swallow = evaluateToggleAnchorSuppression(for: event)
 			hide(notify: true, reason: .outsideClick)
 			return swallow ? nil : event
@@ -610,7 +705,13 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 
 		if showWindow && NSApp.activationPolicy() != .prohibited {
 			if configuration.keyWithoutMain {
+				isPresentingKeyPanel = true
+				updateKeyStatePin(isKey: true)
 				panel.makeKeyAndOrderFront(nil)
+				isPresentingKeyPanel = false
+				if !panel.isKeyWindow {
+					updateKeyStatePin(isKey: false, restoreWebFocus: false)
+				}
 			} else {
 				panel.orderFront(nil)
 			}
@@ -675,13 +776,20 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 	private func installDismissObservers(for parentWindow: NSWindow?, installEventMonitors: Bool) {
 		removeDismissObservers()
 		if installEventMonitors {
-			let localMask: NSEvent.EventTypeMask = (configuration.dismissMode == .outsideCardClickOnly)
-				? [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-				: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
+			let localMask: NSEvent.EventTypeMask
+			switch configuration.dismissMode {
+			case .anyInteraction:
+				localMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
+			case .outsideCardOrEscape:
+				localMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+			case .outsideCardClickOnly:
+				localMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+			}
 			localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: localMask) { [weak self] event in
 				self?.handleLocalEvent(event) ?? event
 			}
-			if configuration.dismissMode == .outsideCardClickOnly && NSApp.activationPolicy() != .prohibited {
+			if (configuration.dismissMode == .outsideCardClickOnly || configuration.dismissMode == .outsideCardOrEscape)
+				&& NSApp.activationPolicy() != .prohibited {
 				globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
 					guard let self, self.isVisible, !self.isPinnedByInspector,
 					      !(self.configuration.allowChildMenuWindows && self.menuTrackingDepth > 0) else { return }
@@ -707,7 +815,12 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 		if let parentWindow {
 			if configuration.dismissOnParentResignKey {
 				observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: parentWindow, queue: .main) { [weak self] _ in
-					self?.hide(notify: true, reason: .parentResignedKey)
+					guard let self else { return }
+					if self.configuration.keyWithoutMain {
+						if self.isPresentingKeyPanel { return }
+						if let panel = self.panel, (panel.isKeyWindow || NSApp?.keyWindow === panel) { return }
+					}
+					self.hide(notify: true, reason: .parentResignedKey)
 				})
 			}
 			observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: parentWindow, queue: .main) { [weak self] _ in
@@ -723,7 +836,7 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 		observers.removeAll()
 	}
 
-	private func updateKeyStatePin(isKey: Bool) {
+	private func updateKeyStatePin(isKey: Bool, restoreWebFocus: Bool = true) {
 		guard configuration.keyWithoutMain, let parent = keyPinnedParentWindow else { return }
 		let parentKey = ObjectIdentifier(parent)
 		let selfKey = ObjectIdentifier(self)
@@ -739,7 +852,10 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 			NotificationCenter.default.post(
 				name: Self.ownedPanelKeyStateDidChangeNotification,
 				object: parent,
-				userInfo: ["hasKeyOwnedPanel": hasKey]
+				userInfo: [
+					"hasKeyOwnedPanel": hasKey,
+					"restoreWebFocus": restoreWebFocus
+				]
 			)
 		}
 	}
@@ -750,9 +866,10 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 		guard let parentWindow else { return }
 		lockedAutoHideParentWindow = parentWindow
 		let key = ObjectIdentifier(parentWindow)
+		let previousTotal = Self.floatingSidebarAutoHideLockCount(for: parentWindow)
 		let next = (Self.autoHideLockCountByParent[key] ?? 0) + 1
 		Self.autoHideLockCountByParent[key] = next
-		if next == 1 {
+		if previousTotal == 0 {
 			onFloatingSidebarAutoHideLockChanged?(parentWindow, true)
 			Self.onFloatingSidebarAutoHideLockChanged?(parentWindow, true)
 			NotificationCenter.default.post(
@@ -767,9 +884,11 @@ final class AnchoredPanelPresenter: NSObject, NSWindowDelegate {
 		guard let parentWindow = lockedAutoHideParentWindow else { return }
 		lockedAutoHideParentWindow = nil
 		let key = ObjectIdentifier(parentWindow)
+		let previousTotal = Self.floatingSidebarAutoHideLockCount(for: parentWindow)
 		let next = max(0, (Self.autoHideLockCountByParent[key] ?? 1) - 1)
 		Self.autoHideLockCountByParent[key] = next == 0 ? nil : next
-		if next == 0 {
+		let nextTotal = Self.floatingSidebarAutoHideLockCount(for: parentWindow)
+		if previousTotal > 0 && nextTotal == 0 {
 			onFloatingSidebarAutoHideLockChanged?(parentWindow, false)
 			Self.onFloatingSidebarAutoHideLockChanged?(parentWindow, false)
 			NotificationCenter.default.post(

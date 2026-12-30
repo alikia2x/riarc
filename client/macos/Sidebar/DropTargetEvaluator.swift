@@ -184,6 +184,7 @@ struct RestingGeometrySnapshot: Equatable, Sendable {
 	let spaceHeaderRect: CGRect?
 	let treeDocumentRows: [TreeDocumentRowGeometry]
 	let dividerRect: CGRect?
+	let treeViewportRect: CGRect?
 	let spaceBarSlots: [SpaceBarSlotGeometry]
 	let stagePaneRects: [StagePaneGeometry]
 	let maxSplitPaneCount: Int
@@ -198,6 +199,7 @@ struct RestingGeometrySnapshot: Equatable, Sendable {
 		spaceHeaderRect: CGRect? = nil,
 		treeDocumentRows: [TreeDocumentRowGeometry] = [],
 		dividerRect: CGRect? = nil,
+		treeViewportRect: CGRect? = nil,
 		spaceBarSlots: [SpaceBarSlotGeometry] = [],
 		stagePaneRects: [StagePaneGeometry] = [],
 		maxSplitPaneCount: Int = DropTargetEvaluator.maxSplitPaneCount
@@ -211,6 +213,7 @@ struct RestingGeometrySnapshot: Equatable, Sendable {
 		self.spaceHeaderRect = spaceHeaderRect
 		self.treeDocumentRows = treeDocumentRows
 		self.dividerRect = dividerRect
+		self.treeViewportRect = treeViewportRect
 		self.spaceBarSlots = spaceBarSlots
 		self.stagePaneRects = stagePaneRects
 		self.maxSplitPaneCount = max(2, maxSplitPaneCount)
@@ -226,6 +229,7 @@ struct RestingGeometrySnapshot: Equatable, Sendable {
 		spaceHeaderRect: CGRect?? = nil,
 		treeDocumentRows: [TreeDocumentRowGeometry]? = nil,
 		dividerRect: CGRect?? = nil,
+		treeViewportRect: CGRect?? = nil,
 		spaceBarSlots: [SpaceBarSlotGeometry]? = nil,
 		stagePaneRects: [StagePaneGeometry]? = nil
 	) -> RestingGeometrySnapshot {
@@ -239,6 +243,7 @@ struct RestingGeometrySnapshot: Equatable, Sendable {
 			spaceHeaderRect: spaceHeaderRect ?? self.spaceHeaderRect,
 			treeDocumentRows: treeDocumentRows ?? self.treeDocumentRows,
 			dividerRect: dividerRect ?? self.dividerRect,
+			treeViewportRect: treeViewportRect ?? self.treeViewportRect,
 			spaceBarSlots: spaceBarSlots ?? self.spaceBarSlots,
 			stagePaneRects: stagePaneRects ?? self.stagePaneRects,
 			maxSplitPaneCount: maxSplitPaneCount
@@ -276,8 +281,8 @@ enum DropTargetEvaluator {
 	static let siblingMidpointHysteresis: CGFloat = 4.0
 	static let folderTopZoneFraction: CGFloat = 0.25
 	static let folderBottomZoneFraction: CGFloat = 0.75
-	static let rowSplitEdgeFraction: CGFloat = 0.30
-	static let rowSplitVerticalMarginFraction: CGFloat = 0.20
+	static let rowSplitEdgeFraction: CGFloat = 0.22
+	static let rowSplitVerticalMarginFraction: CGFloat = 0.30
 	static let stageSplitEdgeFraction: CGFloat = 0.22
 	static let maxSplitPaneCount: Int = 4
 
@@ -342,6 +347,11 @@ enum DropTargetEvaluator {
 		// 6. Stage pane split drop zones (tabs only, 22% leading/trailing edges, < 4 panes).
 		if let paneHit = snapshot.stagePaneRects.first(where: { $0.rect.contains(point) }) {
 			return evaluateStagePane(paneHit, point: point, payload: payload, snapshot: snapshot)
+		}
+
+		// 7. Open space inside the tab list (empty Today section, below last row > 6pt, or empty Space).
+		if let openAreaTarget = evaluateOpenTreeArea(point: point, payload: payload, snapshot: snapshot) {
+			return openAreaTarget
 		}
 
 		return nil
@@ -571,7 +581,30 @@ enum DropTargetEvaluator {
 			return .rowAfter(row.itemID)
 		}
 
-		// Tab / Split row: 30% leading/trailing horizontal split zone inside middle vertical band
+		// Seam hysteresis between adjacent siblings runs before rowSplit so vertical dragging
+		// across row seams never flickers into split-drop targets.
+		if rowIndex > 0 {
+			let prevRow = rows[rowIndex - 1]
+			if previousTarget == .rowAfter(prevRow.itemID),
+			   prevRow.section == row.section,
+			   prevRow.parentFolderID == row.parentFolderID,
+			   canTargetTreeRow(prevRow, payload: payload),
+			   point.y - row.rect.minY <= siblingMidpointHysteresis {
+				return .rowAfter(prevRow.itemID)
+			}
+		}
+		if rowIndex + 1 < rows.count {
+			let nextRow = rows[rowIndex + 1]
+			if previousTarget == .rowBefore(nextRow.itemID),
+			   nextRow.section == row.section,
+			   nextRow.parentFolderID == row.parentFolderID,
+			   canTargetTreeRow(nextRow, payload: payload),
+			   row.rect.maxY - point.y <= siblingMidpointHysteresis {
+				return .rowBefore(nextRow.itemID)
+			}
+		}
+
+		// Tab / Split row: 22% leading/trailing horizontal split zone inside middle 40% vertical band
 		// (tabs only, never folders, < 4 panes).
 		let inVerticalSplitBand = vFrac >= rowSplitVerticalMarginFraction
 			&& vFrac <= (1.0 - rowSplitVerticalMarginFraction)
@@ -595,28 +628,6 @@ enum DropTargetEvaluator {
 			}
 		}
 
-		// Seam hysteresis between adjacent siblings (prevents flicker across rowA.maxY / rowB.minY).
-		if rowIndex > 0 {
-			let prevRow = rows[rowIndex - 1]
-			if previousTarget == .rowAfter(prevRow.itemID),
-			   prevRow.section == row.section,
-			   prevRow.parentFolderID == row.parentFolderID,
-			   canTargetTreeRow(prevRow, payload: payload),
-			   point.y - row.rect.minY <= siblingMidpointHysteresis {
-				return .rowAfter(prevRow.itemID)
-			}
-		}
-		if rowIndex + 1 < rows.count {
-			let nextRow = rows[rowIndex + 1]
-			if previousTarget == .rowBefore(nextRow.itemID),
-			   nextRow.section == row.section,
-			   nextRow.parentFolderID == row.parentFolderID,
-			   canTargetTreeRow(nextRow, payload: payload),
-			   row.rect.maxY - point.y <= siblingMidpointHysteresis {
-				return .rowBefore(nextRow.itemID)
-			}
-		}
-
 		// Intra-row 4pt midpoint hysteresis between `.rowBefore` and `.rowAfter`.
 		let midY = row.rect.midY
 		if previousTarget == .rowBefore(row.itemID),
@@ -629,6 +640,58 @@ enum DropTargetEvaluator {
 		}
 
 		return point.y < midY ? .rowBefore(row.itemID) : .rowAfter(row.itemID)
+	}
+
+	private static func evaluateOpenTreeArea(
+		point: CGPoint,
+		payload: DragPayload,
+		snapshot: RestingGeometrySnapshot
+	) -> EvaluatedDropTarget? {
+		let inExplicitViewport = snapshot.treeViewportRect?.contains(point) == true
+		let inColumnFallback: Bool = {
+			guard snapshot.treeViewportRect == nil else { return false }
+			let columnRef = snapshot.dividerRect ?? snapshot.treeDocumentRows.last?.rect
+			guard let col = columnRef, point.x >= col.minX && point.x <= col.maxX else {
+				return false
+			}
+			if let dividerRect = snapshot.dividerRect {
+				return point.y >= dividerRect.maxY
+					|| (point.y < dividerRect.minY && (snapshot.spaceHeaderRect.map { point.y >= $0.maxY } ?? true))
+			}
+			if let lastRow = snapshot.treeDocumentRows.last {
+				return point.y > lastRow.rect.maxY
+			}
+			return false
+		}()
+		guard inExplicitViewport || inColumnFallback else { return nil }
+
+		if let dividerRect = snapshot.dividerRect {
+			if point.y < dividerRect.minY {
+				if payload.itemKind == .folder && payload.sourceSection != .pinned {
+					return nil
+				}
+				return .sectionEnd(section: .pinned, parentFolderID: nil)
+			}
+			if point.y >= dividerRect.maxY {
+				guard payload.itemKind == .tab else { return nil }
+				if let firstToday = snapshot.treeDocumentRows.first(where: { $0.section == .today }),
+				   point.y < firstToday.rect.minY,
+				   canTargetTreeRow(firstToday, payload: payload) {
+					return .rowBefore(firstToday.itemID)
+				}
+				return .sectionEnd(section: .today, parentFolderID: nil)
+			}
+		}
+
+		if payload.itemKind == .tab {
+			return .sectionEnd(section: .today, parentFolderID: nil)
+		}
+		if payload.itemKind == .folder,
+		   payload.sourceSection == .pinned,
+		   snapshot.treeDocumentRows.allSatisfy({ $0.section == .pinned }) {
+			return .sectionEnd(section: .pinned, parentFolderID: nil)
+		}
+		return nil
 	}
 
 	private static func evaluateStagePane(

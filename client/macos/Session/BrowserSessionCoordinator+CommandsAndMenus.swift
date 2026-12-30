@@ -614,6 +614,19 @@ extension BrowserSessionCoordinator {
 			}
 			return true
 		}
+		if credentialPopoverController.isPopoverShown {
+			if let prompt = credentialPopoverModel.prompt {
+				switch prompt {
+				case .password(let pw):
+					_ = respondToPasswordPrompt(requestID: pw.requestID, decision: RI_PASSWORD_PROMPT_DISMISS)
+				case .autofill(let af):
+					_ = respondToAutofillPrompt(requestID: af.requestID, decision: RI_AUTOFILL_PROMPT_DISMISS)
+				}
+			} else {
+				credentialPopoverController.dismiss()
+			}
+			return true
+		}
 		if ArcModalPresenter.cancelActiveModal(in: window) {
 			return true
 		}
@@ -973,11 +986,24 @@ extension BrowserSessionCoordinator {
 	}
 
 	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?) {
-		previewingTheme = nil
+		let wasActiveSpace = (state.activeSpace?.id == spaceID)
+		if wasActiveSpace {
+			previewingTheme = theme
+			lastAppliedSpaceTheme = theme
+		}
 		do {
 			try updateSpaceTheme(spaceID, theme: theme, iconName: iconName)
 		} catch {
 			reportStoreError(error, operation: "update space theme")
+		}
+		if previewingTheme != nil {
+			previewingTheme = nil
+			let resolvedTheme = state.activeSpace?.theme ?? .default
+			if lastAppliedSpaceTheme != resolvedTheme {
+				lastAppliedSpaceTheme = resolvedTheme
+				layout.applyTheme(resolvedTheme, animated: false)
+				layout.sidebar.applyTheme(resolvedTheme, animated: false)
+			}
 		}
 	}
 
@@ -1267,7 +1293,7 @@ extension BrowserSessionCoordinator {
 			mainMenuController.presentSettings(tab: tab, orderFront: showWindow)
 			return
 		}
-		let controller = SettingsWindowController.shared
+		let controller = SettingsWindowController.shared(for: preferences)
 		if showWindow {
 			controller.show(tab: tab)
 		} else if let tab {

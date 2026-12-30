@@ -349,6 +349,11 @@ final class ArcLayoutChromeController {
 	private(set) var isBezelProgressActive = false
 	private(set) var bezelProgressFraction: CGFloat = 0
 	private var lastStageShadowPathSize: CGSize = .zero
+	private var nativeFullScreenTransitionOverride: Bool?
+
+	func setNativeFullScreenTransition(_ entering: Bool?) {
+		nativeFullScreenTransitionOverride = entering
+	}
 
 	init() {
 		configureChromeViews()
@@ -399,7 +404,8 @@ final class ArcLayoutChromeController {
 		tint: NSView,
 		isHTML5FullScreen: Bool
 	) {
-		let inNativeFullScreen = host.window?.styleMask.contains(.fullScreen) == true
+		let inNativeFullScreen = nativeFullScreenTransitionOverride
+			?? (host.window?.styleMask.contains(.fullScreen) == true)
 		let activeCornerRadius: CGFloat = inNativeFullScreen
 			? 0
 			: Self.resolvedWindowCornerRadius(hostCornerRadius: host.superview?.layer?.cornerRadius)
@@ -494,11 +500,14 @@ final class ArcLayoutChromeController {
 		topStageInset: CGFloat
 	) {
 		if active {
+			bezelProgressView.setLoading(false, animated: false)
 			bezelProgressView.isHidden = true
 			for indicator in paneBezelProgressViews.values {
+				indicator.setLoading(false, animated: false)
 				indicator.isHidden = true
 			}
 		} else if usesPerPaneBezelProgress(stage: stage) {
+			bezelProgressView.setLoading(false, animated: false)
 			bezelProgressView.isHidden = true
 			syncSplitPaneBezelProgressViews(
 				stage: stage,
@@ -509,8 +518,17 @@ final class ArcLayoutChromeController {
 				isHTML5FullScreen: false,
 				animated: false
 			)
+		} else if isBezelProgressActive {
+			updateBezelProgressAppearance(theme: theme, effectiveAppearance: effectiveAppearance)
+			bezelProgressView.updateStageGeometry(
+				stageFrame: stage.frame,
+				containerHeight: host.bounds.height,
+				topBezelHeight: topStageInset
+			)
+			bezelProgressView.setLoading(true, animated: false)
 		} else {
-			bezelProgressView.isHidden = !isBezelProgressActive
+			bezelProgressView.setLoading(false, animated: false)
+			bezelProgressView.isHidden = true
 		}
 	}
 
@@ -527,6 +545,7 @@ final class ArcLayoutChromeController {
 	) {
 		if usesPerPaneBezelProgress(stage: stage) {
 			bezelProgressView.setLoading(false, animated: false)
+			bezelProgressView.isHidden = true
 			updateBezelProgressAppearance(theme: theme, effectiveAppearance: effectiveAppearance)
 			syncSplitPaneBezelProgressViews(
 				stage: stage,
@@ -557,7 +576,12 @@ final class ArcLayoutChromeController {
 			containerHeight: host.bounds.height,
 			topBezelHeight: topStageInset
 		)
-		bezelProgressView.setLoading(isLoading, animated: animated)
+		if isHTML5FullScreen {
+			bezelProgressView.setLoading(false, animated: false)
+			bezelProgressView.isHidden = true
+		} else {
+			bezelProgressView.setLoading(isLoading, animated: animated)
+		}
 	}
 
 	func updateSplitPaneLoadingStates(
@@ -637,6 +661,7 @@ final class ArcLayoutChromeController {
 				anyLoading = true
 			}
 			if isHTML5FullScreen {
+				indicator.setLoading(false, animated: false)
 				indicator.isHidden = true
 			} else {
 				indicator.setLoading(paneLoading, animated: animated)

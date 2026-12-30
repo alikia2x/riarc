@@ -11,20 +11,27 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 	private var context: SidebarOutlineRenderContext?
 	private(set) var isHovered = false
 	private var isFaviconHovered = false
+	private var isTrailingHovered = false
 	private var isRightClickHighlighted = false
 	private(set) var isRenaming = false
 	private var didFinishRename = false
+	private var optionModifierOverride: Bool?
 	private let faviconTooltipOwnerID = UUID()
+	private let trailingTooltipOwnerID = UUID()
 
+	var onToggleMute: ((UUID) -> Void)?
 	var onCloseItem: ((UUID) -> Void)?
 	var onRemoveFromSplit: ((UUID) -> Void)?
 	var onMiddleClick: ((UUID) -> Void)?
 	var onCommitRename: ((UUID, String?) -> Void)?
 	var onCancelRename: ((UUID) -> Void)?
+	var onRestoreWebFocus: (() -> Void)?
 
 	private let faviconView = TabRowGlyphView(frame: .zero)
 	private let titleLabel = NSTextField(labelWithString: "")
 	let inlineRenameField = OmnibarNSTextField(frame: .zero)
+	private let audioButton = SidebarTrailingIconButton(frame: .zero)
+	private let audioNoDrag = SidebarNoDragRegionView(frame: .zero)
 	private let closeButton = SidebarTrailingIconButton(frame: .zero)
 	private let closeNoDrag = SidebarNoDragRegionView(frame: .zero)
 	private let cautionBorderView = SidebarCautionBorderView(frame: .zero)
@@ -71,18 +78,32 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		inlineRenameField.delegate = self
 		inlineRenameField.isHidden = true
 		inlineRenameField.unregisterDraggedTypes()
-		inlineRenameField.onDidBecomeFirstResponder = { field in
+		inlineRenameField.onDidBecomeFirstResponder = { [weak self] field in
 			field.currentEditor()?.unregisterDraggedTypes()
+			self?.applyRenameSelectionStyle(to: field)
 		}
 		addSubview(inlineRenameField)
 
+		audioButton.onClick = { [weak self] in
+			guard let self else { return }
+			self.onToggleMute?(self.itemID)
+		}
+		addSubview(audioNoDrag)
+		addSubview(audioButton)
+
 		closeButton.onClick = { [weak self] in
 			guard let self, let node = self.node else { return }
-			if NSEvent.modifierFlags.contains(.option) || (node.section == .pinned && !node.isLive) {
+			ArcTooltipController.shared.hideImmediately()
+			if self.isOptionHeld || (node.section == .pinned && !node.isLive) {
 				self.onRemoveFromSplit?(node.id)
 			} else {
 				self.onCloseItem?(node.id)
 			}
+		}
+		closeButton.onHoverChanged = { [weak self] inside in
+			guard let self else { return }
+			self.isTrailingHovered = inside
+			self.updateTooltips()
 		}
 		addSubview(closeNoDrag)
 		addSubview(closeButton)
@@ -114,15 +135,61 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		let changed = (self.isHovered != hovered) || (self.isFaviconHovered != faviconHovered)
 		self.isHovered = hovered
 		self.isFaviconHovered = hovered && faviconHovered
+		if !hovered {
+			self.isTrailingHovered = false
+			self.optionModifierOverride = nil
+			resetTrailingButtonHover(audioButton)
+			resetTrailingButtonHover(closeButton)
+		}
 		if changed {
 			applyVisualState()
 			needsLayout = true
-			updateFaviconTooltip()
+			updateTooltips()
 		}
 	}
 
+	func refreshModifierVisuals(optionHeld: Bool? = nil) {
+		optionModifierOverride = optionHeld
+		guard isHovered && !isRenaming else { return }
+		applyVisualState()
+		updateTooltips()
+	}
+
+	func cancelAllTooltips() {
+		ArcTooltipController.shared.cancelOrHide(ownerID: faviconTooltipOwnerID)
+		ArcTooltipController.shared.cancelOrHide(ownerID: trailingTooltipOwnerID)
+	}
+
+	func resetButtonHoverStates() {
+		isTrailingHovered = false
+		resetTrailingButtonHover(audioButton)
+		resetTrailingButtonHover(closeButton)
+	}
+
+	private func resetTrailingButtonHover(_ button: SidebarTrailingIconButton) {
+		if let synthetic = NSEvent.otherEvent(
+			with: .applicationDefined,
+			location: .zero,
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: 0,
+			context: nil,
+			subtype: 0,
+			data1: 0,
+			data2: 0
+		) {
+			button.mouseExited(with: synthetic)
+		}
+		button.layer?.backgroundColor = NSColor.clear.cgColor
+	}
+
+	private var isOptionHeld: Bool {
+		optionModifierOverride ?? NSEvent.modifierFlags.contains(.option)
+	}
+
 	func isPointInSubcontrol(_ pointInSlot: NSPoint) -> Bool {
-		!closeButton.isHidden && closeButton.frame.contains(pointInSlot)
+		(!audioButton.isHidden && audioButton.frame.contains(pointInSlot))
+			|| (!closeButton.isHidden && closeButton.frame.contains(pointInSlot))
 	}
 
 	func isPointInFavicon(_ pointInSlot: NSPoint) -> Bool {
@@ -152,16 +219,35 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		}
 	}
 
-	func cancelRenameIfNeeded() {
+	private func resignInlineRenameFirstResponderIfNeeded() {
+		guard let window = inlineRenameField.window else { return }
+		if window.firstResponder === inlineRenameField || window.firstResponder === inlineRenameField.currentEditor() {
+			window.makeFirstResponder(nil)
+		}
+	}
+
+	private func applyRenameSelectionStyle(to field: NSTextField) {
+		guard let ctx = context else { return }
+		let active = isHighlightedActive
+		OmnibarFieldEditor.applySelectionStyle(
+			to: field,
+			textColor: active ? ctx.colors.activeTabText : ctx.colors.tabTitleText,
+			selectionFillColor: ctx.colors.commandSelectionColor(for: ctx.theme),
+			selectionTextColor: ctx.colors.commandSelectionTextColor(for: ctx.theme)
+		)
+	}
+
+	func cancelRenameIfNeeded(resignFirstResponder: Bool = true) {
 		guard isRenaming else { return }
 		didFinishRename = true
 		isRenaming = false
 		middleClickTarget.isDraggable = true
 		applyVisualState()
 		needsLayout = true
+		if resignFirstResponder { resignInlineRenameFirstResponderIfNeeded() }
 	}
 
-	func commitInlineRename() {
+	func commitInlineRename(resignFirstResponder: Bool = true) {
 		guard isRenaming, !didFinishRename else { return }
 		didFinishRename = true
 		isRenaming = false
@@ -169,15 +255,30 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		let trimmed = inlineRenameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 		applyVisualState()
 		needsLayout = true
+		if resignFirstResponder { resignInlineRenameFirstResponderIfNeeded() }
 		onCommitRename?(itemID, trimmed.isEmpty ? nil : trimmed)
 	}
 
-	func controlTextDidEndEditing(_ obj: Notification) { commitInlineRename() }
+	func controlTextDidChange(_ obj: Notification) {
+		guard let field = obj.object as? NSTextField, !IMECompositionGuard.hasActiveMarkedText(in: field) else { return }
+		applyRenameSelectionStyle(to: field)
+	}
+
+	func controlTextDidEndEditing(_ obj: Notification) { commitInlineRename(resignFirstResponder: false) }
 
 	func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
 		if textView.hasMarkedText() { return false }
-		if commandSelector == #selector(NSResponder.insertNewline(_:)) { commitInlineRename(); return true }
-		if commandSelector == #selector(NSResponder.cancelOperation(_:)) { cancelRenameIfNeeded(); onCancelRename?(itemID); return true }
+		if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+			commitInlineRename(resignFirstResponder: true)
+			onRestoreWebFocus?()
+			return true
+		}
+		if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+			cancelRenameIfNeeded(resignFirstResponder: true)
+			onCancelRename?(itemID)
+			onRestoreWebFocus?()
+			return true
+		}
 		return false
 	}
 
@@ -233,26 +334,56 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		inlineRenameField.font = font
 		inlineRenameField.textColor = fg
 
+		let showAudio = (node.isAudible || node.isMuted) && !isRenaming
+		audioButton.isHidden = !showAudio
+		audioNoDrag.isHidden = !showAudio
+		if showAudio {
+			audioButton.configure(
+				symbol: node.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", pointSize: 9.5,
+				foreground: active ? colors.activeTabSecondaryText : (node.isMuted ? colors.mutedText : colors.secondaryText),
+				hoverFill: colors.closeHover, accessibilityLabel: node.isMuted ? "Unmute Tab" : "Mute Tab"
+			)
+		} else {
+			resetTrailingButtonHover(audioButton)
+		}
+
 		let showClose = isHovered && !isRenaming && !isDragged && !ctx.hasActiveDrag
 		closeButton.isHidden = !showClose
 		closeNoDrag.isHidden = !showClose
 		if showClose {
 			let isPinned = node.section == .pinned
-			let optHeld = NSEvent.modifierFlags.contains(.option)
+			let optHeld = isOptionHeld
 			closeButton.configure(
 				symbol: (isPinned && node.isLive && !optHeld) ? "minus" : "xmark", pointSize: 10,
 				foreground: active ? colors.activeTabSecondaryText : colors.closeIcon, hoverFill: colors.closeHover,
 				accessibilityLabel: optHeld ? "Remove from Split" : (isPinned && node.isLive ? "Close and Keep Pinned" : "Close Tab")
 			)
+		} else {
+			isTrailingHovered = false
+			resetTrailingButtonHover(closeButton)
 		}
 	}
 
-	private func updateFaviconTooltip() {
-		guard let ctx = context, !ctx.isFrozenSnapshot else { return }
+	private func updateTooltips() {
+		guard let node, let ctx = context, !ctx.isFrozenSnapshot else { return }
 		if isResettableFaviconHovered {
 			ArcTooltipController.shared.scheduleShow(ownerID: faviconTooltipOwnerID, content: ArcTooltipContent(title: "Back to Pinned URL"), anchorView: faviconView, placement: .below, theme: ctx.theme, effectiveAppearance: effectiveAppearance)
 		} else {
 			ArcTooltipController.shared.cancelOrHide(ownerID: faviconTooltipOwnerID)
+		}
+		if isTrailingHovered && !closeButton.isHidden {
+			let optHeld = isOptionHeld
+			let tip: ArcTooltipContent
+			if optHeld || (node.section == .pinned && !node.isLive) {
+				tip = ArcTooltipContent(title: "Remove from Split")
+			} else if node.section == .pinned {
+				tip = ArcTooltipContent.action("Close and Keep Pinned", commandID: "closeTab")
+			} else {
+				tip = ArcTooltipContent.action("Archive this tab", commandID: "closeTab")
+			}
+			ArcTooltipController.shared.scheduleShow(ownerID: trailingTooltipOwnerID, content: tip, anchorView: closeButton, placement: .below, theme: ctx.theme, effectiveAppearance: effectiveAppearance)
+		} else {
+			ArcTooltipController.shared.cancelOrHide(ownerID: trailingTooltipOwnerID)
 		}
 	}
 
@@ -264,6 +395,8 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		layer?.backgroundColor = NSColor.clear.cgColor
 		layer?.shadowOpacity = 0
 		cautionBorderView.isHidden = true
+		audioButton.isHidden = true
+		audioNoDrag.isHidden = true
 		closeButton.isHidden = true
 		closeNoDrag.isHidden = true
 		titleLabel.font = NSFont.systemFont(ofSize: SidebarAppearance.splitTabTitleFontSize, weight: .regular)
@@ -286,10 +419,19 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		let padX: CGFloat = 7
 		faviconView.frame = NSRect(x: padX, y: (bounds.height - 16) * 0.5, width: 16, height: 16)
 		var trailingX = bounds.width - padX
+		var rightCursor = bounds.width - 4
+		let buttonSize: CGFloat = 20
 		if !closeButton.isHidden {
-			let closeSize: CGFloat = 20
-			let frame = NSRect(x: max(faviconView.frame.maxX + 2, bounds.width - closeSize - 4), y: (bounds.height - closeSize) * 0.5, width: closeSize, height: closeSize)
-			closeButton.frame = frame; closeNoDrag.frame = frame; trailingX = frame.minX - 2
+			let frame = NSRect(x: max(faviconView.frame.maxX + 2, rightCursor - buttonSize), y: (bounds.height - buttonSize) * 0.5, width: buttonSize, height: buttonSize)
+			closeButton.frame = frame; closeNoDrag.frame = frame
+			rightCursor = frame.minX - 2
+			trailingX = rightCursor
+		}
+		if !audioButton.isHidden {
+			let frame = NSRect(x: max(faviconView.frame.maxX + 2, rightCursor - buttonSize), y: (bounds.height - buttonSize) * 0.5, width: buttonSize, height: buttonSize)
+			audioButton.frame = frame; audioNoDrag.frame = frame
+			rightCursor = frame.minX - 2
+			trailingX = rightCursor
 		}
 		let textX = faviconView.frame.maxX + 5
 		let textW = max(0, trailingX - textX)

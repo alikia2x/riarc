@@ -141,6 +141,7 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 	var onCommitRename: ((UUID, String) -> Void)?
 	var onCancelRename: ((UUID) -> Void)?
+	var onRestoreWebFocus: (() -> Void)?
 
 	private let pillView = NSView(frame: .zero)
 	private let folderIconView = ArcFolderIconNSView(frame: .zero)
@@ -213,12 +214,25 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		super.prepareForReuse()
 		isRowHovered = false
 		if isRenaming {
+			didFinishRename = true
 			isRenaming = false
 			inlineRenameField.isHidden = true
+			resignInlineRenameFirstResponderIfNeeded()
 		}
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		alphaValue = 1.0
+		layer?.opacity = 1.0
 		layer?.removeAllAnimations()
 		layer?.transform = CATransform3DIdentity
+		CATransaction.commit()
+	}
+
+	private func resignInlineRenameFirstResponderIfNeeded() {
+		guard let window = inlineRenameField.window else { return }
+		if window.firstResponder === inlineRenameField || window.firstResponder === inlineRenameField.currentEditor() {
+			window.makeFirstResponder(nil)
+		}
 	}
 
 	func configure(node: SidebarTreeNode, context: SidebarOutlineRenderContext, isHovered: Bool) {
@@ -227,8 +241,10 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		self.context = context
 		self.isRowHovered = isHovered
 		if !sameNode && isRenaming {
+			didFinishRename = true
 			isRenaming = false
 			inlineRenameField.isHidden = true
+			resignInlineRenameFirstResponderIfNeeded()
 		}
 
 		middleClickTarget.itemID = node.id
@@ -260,7 +276,7 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		focusInlineRenameField()
 	}
 
-	func commitInlineRename() {
+	func commitInlineRename(resignFirstResponder: Bool = true) {
 		guard isRenaming, !didFinishRename, let node else { return }
 		didFinishRename = true
 		isRenaming = false
@@ -268,6 +284,7 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		let trimmed = inlineRenameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 		applyVisualState()
 		needsLayout = true
+		if resignFirstResponder { resignInlineRenameFirstResponderIfNeeded() }
 		if !trimmed.isEmpty && trimmed != node.title {
 			onCommitRename?(node.id, trimmed)
 		} else {
@@ -275,13 +292,14 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		}
 	}
 
-	func cancelInlineRename() {
+	func cancelInlineRename(resignFirstResponder: Bool = true) {
 		guard isRenaming, let id = node?.id else { return }
 		didFinishRename = true
 		isRenaming = false
 		middleClickTarget.isDraggable = true
 		applyVisualState()
 		needsLayout = true
+		if resignFirstResponder { resignInlineRenameFirstResponderIfNeeded() }
 		onCancelRename?(id)
 	}
 
@@ -314,17 +332,19 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 	}
 
 	func controlTextDidEndEditing(_ obj: Notification) {
-		commitInlineRename()
+		commitInlineRename(resignFirstResponder: false)
 	}
 
 	func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
 		if textView.hasMarkedText() { return false }
 		if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-			commitInlineRename()
+			commitInlineRename(resignFirstResponder: true)
+			onRestoreWebFocus?()
 			return true
 		}
 		if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-			cancelInlineRename()
+			cancelInlineRename(resignFirstResponder: true)
+			onRestoreWebFocus?()
 			return true
 		}
 		return false

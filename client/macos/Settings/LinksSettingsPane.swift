@@ -143,7 +143,7 @@ struct LinksSettingsPane: View {
 									Text("No routes yet")
 										.font(.system(size: 13, weight: .medium))
 										.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-									Text("Route links like github.com, *.figma.com, or linear.app/team/* to any Space or Little Arc.")
+									Text(verbatim: "Route links like github.com, *.figma.com, or linear.app/team/* to any Space or Little Arc.")
 										.font(.system(size: 11.5))
 										.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 										.fixedSize(horizontal: false, vertical: true)
@@ -268,7 +268,7 @@ struct LinksSettingsPane: View {
 				}
 
 				if showValidationWarning {
-					Text("Enter a domain or path pattern without spaces (for example, github.com or *.figma.com).")
+					Text(verbatim: "Enter a domain or path pattern without spaces (for example, github.com or *.figma.com).")
 						.font(.system(size: 11))
 						.foregroundColor(.orange)
 						.padding(.leading, 130)

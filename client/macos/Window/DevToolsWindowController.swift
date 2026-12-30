@@ -46,10 +46,12 @@ final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 	let devtoolsHostView = StageWebSubviewHost()
 	let showWindow: Bool
 	weak var delegate: DevToolsWindowDelegate?
+	var onDetachDevToolsView: (() -> Void)?
 
 	private(set) var isClosingProgrammatically = false
 	private(set) var didRequestClose = false
 	private(set) var lastPresentedKeyWindow = false
+	private var isHandlingWindowShouldClose = false
 
 	init(
 		tabHandle: EngineTabHandle,
@@ -111,14 +113,26 @@ final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 		}
 	}
 
+	func detachHostedDevToolsViews() {
+		onDetachDevToolsView?()
+		for subview in devtoolsHostView.subviews {
+			subview.isHidden = true
+			subview.removeFromSuperview()
+		}
+	}
+
 	func dismissProgrammatically() {
 		isClosingProgrammatically = true
 		delegate = nil
+		detachHostedDevToolsViews()
+		onDetachDevToolsView = nil
 		if let devWindow = devToolsWindow {
 			devWindow.devToolsController = nil
 			devWindow.delegate = nil
 			devWindow.orderOut(nil)
-			devWindow.close()
+			if !isHandlingWindowShouldClose {
+				devWindow.close()
+			}
 		}
 	}
 
@@ -127,6 +141,9 @@ final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 	}
 
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
+		isHandlingWindowShouldClose = true
+		defer { isHandlingWindowShouldClose = false }
+		detachHostedDevToolsViews()
 		if !isClosingProgrammatically && !didRequestClose {
 			didRequestClose = true
 			delegate?.devToolsWindowDidRequestClose(self)
@@ -135,6 +152,7 @@ final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 	}
 
 	func windowWillClose(_ notification: Notification) {
+		detachHostedDevToolsViews()
 		if !isClosingProgrammatically && !didRequestClose {
 			didRequestClose = true
 			delegate?.devToolsWindowDidRequestClose(self)

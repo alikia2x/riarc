@@ -82,10 +82,17 @@ extension SidebarDragCoordinator {
 		activePayload = payload
 
 		var snapshot = activeSnapshot ?? captureRestingSnapshot(in: sidebar, trigger: nil)
-		// Trigger 3 reconciliation: if a Space Bar spring-load switched activeSpaceID, re-snapshot cleanly.
+		// Trigger 3 reconciliation: if a Space Bar spring-load switched activeSpaceID, refresh
+		// StageSplitDropOverlayView and re-snapshot the live incoming space view (plus post-layout tick).
 		if snapshot.activeSpaceID != sidebar.model.snapshot.activeSpaceID,
 		   let newSpaceID = sidebar.model.snapshot.activeSpaceID {
+			if let activeID = activeNativeDragItemID {
+				sidebar.onDragSessionChanged?(activeID, activeNativeDragToken)
+			}
+			sidebar.layoutHostedContentIfNeeded()
+			sidebar.window?.layoutIfNeeded()
 			snapshot = resnapshot(in: sidebar, trigger: .spaceBarSpringLoad(spaceID: newSpaceID), now: now)
+			scheduleDeferredResnapshot(in: sidebar, trigger: .spaceBarSpringLoad(spaceID: newSpaceID))
 		}
 
 		let localPoint = sidebar.convert(locationInWindow, from: nil)
@@ -98,7 +105,19 @@ extension SidebarDragCoordinator {
 		   isPointInEmptyFavoritesRevealBand(topDownPoint, snapshot: snapshot) {
 			sidebar.model.revealEmptyFavoritesFromTopEdge()
 			sidebar.layoutHostedContentIfNeeded()
+			sidebar.window?.layoutIfNeeded()
 			snapshot = resnapshot(in: sidebar, trigger: .emptyFavoritesReveal, now: now)
+			scheduleDeferredResnapshot(in: sidebar, trigger: .emptyFavoritesReveal)
+		} else if payload.itemKind == .tab,
+		          sidebar.model.favorites.isEmpty,
+		          sidebar.model.shouldShowEmptyFavoritesDropZone,
+		          let favView = findLiveFavoritesView(in: sidebar),
+		          favView.bounds.height > 1 {
+			let liveRect = topDownRect(of: favView, in: sidebar)
+			if let captured = snapshot.emptyFavoritesZoneRect,
+			   abs(captured.height - liveRect.height) > 1.0 || abs(captured.minY - liveRect.minY) > 1.0 {
+				snapshot = resnapshot(in: sidebar, trigger: .emptyFavoritesReveal, now: now)
+			}
 		}
 
 		let lockActive = hysteresisGate.isLockActive(at: now)
@@ -112,6 +131,12 @@ extension SidebarDragCoordinator {
 		   !snapshot.spaceBarSlots.contains(where: { $0.rect.contains(topDownPoint) }) {
 			let scrollOffsetY = max(0, outlineContainer.scrollView.contentView.bounds.origin.y)
 			let docPoint = CGPoint(x: topDownPoint.x, y: topDownPoint.y + scrollOffsetY)
+			let docViewportRect = CGRect(
+				x: scrollRect.minX,
+				y: scrollRect.minY + scrollOffsetY,
+				width: scrollRect.width,
+				height: scrollRect.height
+			)
 			let docSnapshot = RestingGeometrySnapshot(
 				revision: snapshot.revision,
 				activeProfileID: snapshot.activeProfileID,
@@ -119,6 +144,7 @@ extension SidebarDragCoordinator {
 				lastResnapshotTrigger: snapshot.lastResnapshotTrigger,
 				treeDocumentRows: snapshot.treeDocumentRows,
 				dividerRect: snapshot.dividerRect,
+				treeViewportRect: docViewportRect,
 				maxSplitPaneCount: snapshot.maxSplitPaneCount
 			)
 			evaluated = DropTargetEvaluator.evaluate(
@@ -183,10 +209,11 @@ extension SidebarDragCoordinator {
 		}
 
 		guard let target else {
+			model.favoritesGridDragExited()
 			model.setDropTarget(nil)
 			return
 		}
-		let mapped = Self.toSidebarDropTarget(target)
+		let mapped = Self.toSidebarDisplayDropTarget(target, in: model)
 		switch target {
 		case .favoriteBefore, .favoriteAfter, .favoriteAppend:
 			model.favoritesGridDragUpdated(target: mapped)
@@ -207,6 +234,44 @@ extension SidebarDragCoordinator {
 		activeSnapshot = next
 		hysteresisGate.recordResnapshot(trigger: trigger, at: now)
 		return next
+	}
+
+	private func scheduleDeferredResnapshot(
+		in sidebar: SidebarContainerView,
+		trigger: SnapshotRevalidationTrigger,
+		remainingRetries: Int = 1
+	) {
+		cancelDeferredResnapshot()
+		let work = DispatchWorkItem { [weak self, weak sidebar] in
+			guard let self, let sidebar, sidebar.model.hasActiveDrag else { return }
+			self.deferredResnapshotWorkItem = nil
+			sidebar.layoutHostedContentIfNeeded()
+			sidebar.window?.layoutIfNeeded()
+			if let container = self.findOutlineContainer(in: sidebar) {
+				if case .folderSpringLoad = trigger {
+					container.syncFromModel(animated: false)
+				}
+				container.layoutSubtreeIfNeeded()
+			}
+			let favView = self.findLiveFavoritesView(in: sidebar)
+			favView?.layoutSubtreeIfNeeded()
+			let captured = self.resnapshot(in: sidebar, trigger: trigger, now: CACurrentMediaTime())
+			if case .emptyFavoritesReveal = trigger,
+			   remainingRetries > 0,
+			   sidebar.model.favorites.isEmpty,
+			   sidebar.model.shouldShowEmptyFavoritesDropZone,
+			   (favView?.bounds.height ?? 0) <= 1 {
+				self.scheduleDeferredResnapshot(in: sidebar, trigger: trigger, remainingRetries: remainingRetries - 1)
+				return
+			}
+			_ = captured
+			if let pointer = self.lastPointerInWindow,
+			   self.activeSeamDestination == .sidebar {
+				_ = self.evaluateInternalDrag(atWindowPoint: pointer, now: CACurrentMediaTime())
+			}
+		}
+		deferredResnapshotWorkItem = work
+		DispatchQueue.main.async(execute: work)
 	}
 
 	private func scheduleFolderSpringLoad(folderID: UUID) {
@@ -231,8 +296,14 @@ extension SidebarDragCoordinator {
 		      node.isCollapsed else { return }
 		pendingSpringLoadFolderID = nil
 		sidebar.model.toggleFolderCollapsed(folderID)
+		if let container = findOutlineContainer(in: sidebar) {
+			container.syncFromModel(animated: false)
+			container.layoutSubtreeIfNeeded()
+		}
 		sidebar.layoutHostedContentIfNeeded()
+		sidebar.window?.layoutIfNeeded()
 		_ = resnapshot(in: sidebar, trigger: .folderSpringLoad(folderID: folderID))
+		scheduleDeferredResnapshot(in: sidebar, trigger: .folderSpringLoad(folderID: folderID))
 	}
 
 	func cancelFolderSpringLoad() {
@@ -278,14 +349,14 @@ extension SidebarDragCoordinator {
 		let profileID = model.snapshot.activeProfile?.id ?? model.snapshot.activeSpace?.profileID ?? UUID()
 		let spaceID = model.snapshot.activeSpaceID
 
-		let favView = findSubview(ofType: FavoritesCollectionView.self, in: sidebar)
+		let favView = findLiveFavoritesView(in: sidebar)
 		let favSlots = favView?.favoriteSlotGeometries(inTopDownSuperviewHeight: height) ?? []
 		let emptyFavRect: CGRect? = (model.favorites.isEmpty && model.shouldShowEmptyFavoritesDropZone)
-			? (favView.map { topDownRect(of: $0, in: sidebar) }
+			? (favView.flatMap { $0.bounds.height > 1 ? topDownRect(of: $0, in: sidebar) : nil }
 				?? CGRect(x: FavoritesCollectionView.horizontalPadding, y: SidebarHeaderView.height, width: max(1, sidebar.bounds.width - FavoritesCollectionView.horizontalPadding * 2), height: FavoritesCollectionView.emptyDropZoneHeight))
 			: nil
 
-		let headerView = findSubview(ofType: SpaceHeaderView.self, in: sidebar)
+		let headerView = findLiveSpaceHeaderView(in: sidebar)
 		let headerRect = headerView.flatMap { $0.isHeaderVisible ? topDownRect(of: $0, in: sidebar) : nil }
 			?? model.spaceHeaderFrameInSidebar
 
@@ -395,6 +466,20 @@ extension SidebarDragCoordinator {
 		}
 	}
 
+	/// Maps an evaluated target for live sidebar cell highlighting: single-tab split targets use
+	/// `.splitWith(targetID)` so `SidebarTabRowCellView` and `OutlineRowNode` render the visible
+	/// split-drop indicator, while existing multi-pane split rows retain exact `.splitAt` slot indices.
+	static func toSidebarDisplayDropTarget(
+		_ target: EvaluatedDropTarget,
+		in model: SidebarViewModel
+	) -> SidebarDropTarget {
+		if case .rowSplit(let targetID, _, _) = target,
+		   model.node(for: targetID)?.splitGroupID == nil {
+			return .splitWith(targetID)
+		}
+		return toSidebarDropTarget(target)
+	}
+
 	static func extractExternalURLString(from pasteboard: NSPasteboard) -> String? {
 		if let urlStr = pasteboard.string(forType: .URL)?.trimmingCharacters(in: .whitespacesAndNewlines),
 		   let parsed = URL(string: urlStr),
@@ -425,14 +510,38 @@ extension SidebarDragCoordinator {
 		return CGRect(x: r.minX, y: max(0, sidebar.bounds.height - r.maxY), width: r.width, height: r.height)
 	}
 
-	private func findOutlineContainer(in root: NSView) -> SidebarOutlineContainerView? {
-		findSubview(ofType: SidebarOutlineContainerView.self, in: root)
+	private func findOutlineContainer(in sidebar: SidebarContainerView) -> SidebarOutlineContainerView? {
+		findLiveSubview(ofType: SidebarOutlineContainerView.self, in: sidebar) { view in
+			view.outlineView.model === sidebar.model && view.outlineView.model?.isFrozenSnapshot != true
+		} ?? findLiveSubview(ofType: SidebarOutlineContainerView.self, in: sidebar) { view in
+			view.outlineView.model?.isFrozenSnapshot != true
+		}
 	}
 
-	private func findSubview<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
-		if let match = root as? T, !match.isHidden { return match }
-		for sub in root.subviews {
-			if let found = findSubview(ofType: type, in: sub) { return found }
+	private func findLiveFavoritesView(in sidebar: SidebarContainerView) -> FavoritesCollectionView? {
+		findLiveSubview(ofType: FavoritesCollectionView.self, in: sidebar) { view in
+			view.model === sidebar.model && view.model?.isFrozenSnapshot != true
+		} ?? findLiveSubview(ofType: FavoritesCollectionView.self, in: sidebar) { view in
+			view.model?.isFrozenSnapshot != true
+		}
+	}
+
+	private func findLiveSpaceHeaderView(in sidebar: SidebarContainerView) -> SpaceHeaderView? {
+		findLiveSubview(ofType: SpaceHeaderView.self, in: sidebar) { view in
+			!view.isOutgoingTransition && view.model === sidebar.model && view.model?.isFrozenSnapshot != true
+		} ?? findLiveSubview(ofType: SpaceHeaderView.self, in: sidebar) { view in
+			!view.isOutgoingTransition && view.model?.isFrozenSnapshot != true
+		}
+	}
+
+	private func findLiveSubview<T: NSView>(
+		ofType type: T.Type,
+		in root: NSView,
+		matching predicate: (T) -> Bool
+	) -> T? {
+		if let match = root as? T, !match.isHidden, predicate(match) { return match }
+		for sub in root.subviews.reversed() {
+			if let found = findLiveSubview(ofType: type, in: sub, matching: predicate) { return found }
 		}
 		return nil
 	}

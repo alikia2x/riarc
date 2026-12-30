@@ -71,7 +71,10 @@ extension SidebarHistoryStreamContentView {
 				.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
 				.padding(.top, 2)
 				.padding(.bottom, 16)
-				.arcOverlayScrollbars()
+				.arcOverlayScrollbars(
+					isDark: embedded ? colors.isDark : (colorScheme == .dark),
+					subtleSidebarScroller: true
+				)
 			}
 			.mask(HistoryScrollEdgeFadeMask())
 			.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 380)

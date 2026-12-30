@@ -39,7 +39,11 @@ struct ThemePolarPoint: Equatable {
 	}
 
 	static func maxPadRadius(in size: CGSize) -> Double {
-		max(1.0, Double(min(size.width, size.height)) * SidebarThemePickerPopover.wheelRadiusRatio)
+		let widthBound = Double(size.width) * SidebarThemePickerPopover.wheelRadiusRatio
+		let heightBound = size.height > 140
+			? (Double(size.height) * 0.5 - Double(SidebarThemePickerPopover.padControlVerticalClearance))
+			: (Double(size.height) * SidebarThemePickerPopover.wheelRadiusRatio)
+		return max(1.0, min(widthBound, heightBound))
 	}
 
 	func point(in size: CGSize) -> CGPoint {

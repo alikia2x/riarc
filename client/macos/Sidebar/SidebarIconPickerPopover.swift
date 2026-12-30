@@ -898,6 +898,25 @@ enum SidebarIconPickerLayout {
 	static let emojiScrollHeight: CGFloat = 214
 	static let emojiGridWidth: CGFloat = CGFloat(emojiColumns) * emojiCellSize + CGFloat(emojiColumns - 1) * emojiSpacing
 	static let emojiHorizontalInset: CGFloat = (popoverWidth - emojiGridWidth) * 0.5
+
+	// Canonical popover heights for anchored hosts that lock card size.
+	static let iconTabHeight: CGFloat = 274
+	static let emojiTabHeight: CGFloat = 325
+	static let emojiCategoryBarHeight: CGFloat = 37
+	static let folderTintBarHeight: CGFloat = 39
+
+	static func preferredSize(for tab: SidebarIconPickerTab, hasFolderTint: Bool) -> CGSize {
+		let baseHeight = (tab == .emoji) ? emojiTabHeight : iconTabHeight
+		return CGSize(width: popoverWidth, height: baseHeight + (hasFolderTint ? folderTintBarHeight : 0))
+	}
+
+	static func resolvedInitialTab(for selectedIcon: String) -> SidebarIconPickerTab {
+		let current = selectedIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+		if current.isEmpty || SidebarIconPickerCatalog.isValidSystemSymbol(current) {
+			return .icon
+		}
+		return .emoji
+	}
 }
 
 struct SidebarIconPickerPopover: View {
@@ -909,6 +928,7 @@ struct SidebarIconPickerPopover: View {
 	var onSelect: (String) -> Void
 	var onReset: (() -> Void)?
 	var onTintChange: ((String?) -> Void)?
+	var onPreferredSizeChange: ((CGSize) -> Void)?
 
 	@Environment(\.colorScheme) private var environmentColorScheme
 	@State private var activeTab: SidebarIconPickerTab
@@ -926,7 +946,8 @@ struct SidebarIconPickerPopover: View {
 		initialTab: SidebarIconPickerTab? = nil,
 		onSelect: @escaping (String) -> Void,
 		onReset: (() -> Void)? = nil,
-		onTintChange: ((String?) -> Void)? = nil
+		onTintChange: ((String?) -> Void)? = nil,
+		onPreferredSizeChange: ((CGSize) -> Void)? = nil
 	) {
 		self._selectedIcon = selectedIcon
 		self.colorTintHex = colorTintHex
@@ -936,18 +957,9 @@ struct SidebarIconPickerPopover: View {
 		self.onSelect = onSelect
 		self.onReset = onReset
 		self.onTintChange = onTintChange
+		self.onPreferredSizeChange = onPreferredSizeChange
 
-		let resolvedInitial: SidebarIconPickerTab
-		if let initialTab {
-			resolvedInitial = initialTab
-		} else {
-			let current = selectedIcon.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-			if current.isEmpty || SidebarIconPickerCatalog.isValidSystemSymbol(current) {
-				resolvedInitial = .icon
-			} else {
-				resolvedInitial = .emoji
-			}
-		}
+		let resolvedInitial = initialTab ?? SidebarIconPickerLayout.resolvedInitialTab(for: selectedIcon.wrappedValue)
 		self._activeTab = State(initialValue: resolvedInitial)
 	}
 
@@ -989,6 +1001,11 @@ struct SidebarIconPickerPopover: View {
 			}
 		}
 		.frame(width: SidebarIconPickerLayout.popoverWidth)
+		.onValueChange(of: activeTab) { newTab in
+			onPreferredSizeChange?(
+				SidebarIconPickerLayout.preferredSize(for: newTab, hasFolderTint: colorTintHex != nil)
+			)
+		}
 	}
 
 	private var headerBar: some View {
@@ -1079,7 +1096,10 @@ struct SidebarIconPickerPopover: View {
 	}
 
 	private var emojiGridBody: some View {
-		VStack(spacing: 0) {
+		let scrollHeight = trimmedQuery.isEmpty
+			? SidebarIconPickerLayout.emojiScrollHeight
+			: (SidebarIconPickerLayout.emojiScrollHeight + SidebarIconPickerLayout.emojiCategoryBarHeight)
+		return VStack(spacing: 0) {
 			if !trimmedQuery.isEmpty && filteredEmojis.isEmpty {
 				VStack(spacing: 6) {
 					Image(systemName: "magnifyingglass")
@@ -1090,7 +1110,7 @@ struct SidebarIconPickerPopover: View {
 						.foregroundColor(.secondary)
 				}
 				.frame(maxWidth: .infinity)
-				.frame(height: SidebarIconPickerLayout.emojiScrollHeight)
+				.frame(height: scrollHeight)
 			} else {
 				ArcEmojiPickerGridRepresentable(
 					sections: emojiSections,
@@ -1110,7 +1130,7 @@ struct SidebarIconPickerPopover: View {
 				)
 				.frame(
 					width: SidebarIconPickerLayout.popoverWidth,
-					height: SidebarIconPickerLayout.emojiScrollHeight
+					height: scrollHeight
 				)
 			}
 

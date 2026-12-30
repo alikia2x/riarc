@@ -40,7 +40,8 @@ struct ArcModalSecureField: NSViewRepresentable {
 	func updateNSView(_ nsView: NSSecureTextField, context: Context) {
 		context.coordinator.parent = self
 		applyStyle(to: nsView)
-		if nsView.stringValue != text {
+		let isComposing = IMECompositionGuard.hasActiveMarkedText(in: nsView)
+		if !isComposing && nsView.stringValue != text {
 			nsView.stringValue = text
 		}
 	}
@@ -58,6 +59,12 @@ struct ArcModalSecureField: NSViewRepresentable {
 				.font: NSFont.systemFont(ofSize: fontSize, weight: .regular)
 			]
 		)
+		if let editor = field.currentEditor() as? NSTextView {
+			editor.drawsBackground = false
+			editor.backgroundColor = .clear
+			editor.textColor = textColor
+			editor.insertionPointColor = .controlAccentColor
+		}
 	}
 
 	final class Coordinator: NSObject, NSTextFieldDelegate {
@@ -69,6 +76,9 @@ struct ArcModalSecureField: NSViewRepresentable {
 
 		func controlTextDidChange(_ obj: Notification) {
 			guard let field = obj.object as? NSSecureTextField else { return }
+			if IMECompositionGuard.hasActiveMarkedText(in: field) {
+				return
+			}
 			let value = field.stringValue
 			if parent.text != value {
 				parent.text = value
@@ -76,6 +86,9 @@ struct ArcModalSecureField: NSViewRepresentable {
 		}
 
 		func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+			if textView.hasMarkedText() || IMECompositionGuard.hasActiveMarkedText(in: textView.window) {
+				return false
+			}
 			if commandSelector == #selector(NSResponder.insertNewline(_:)) {
 				parent.onSubmit()
 				return true
@@ -321,11 +334,25 @@ struct JsDialogModalView: View {
 					.fixedSize(horizontal: false, vertical: true)
 
 				if !messageText.isEmpty {
-					Text(messageText)
-						.font(.system(size: 13))
-						.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
-						.lineSpacing(2)
-						.fixedSize(horizontal: false, vertical: true)
+					ViewThatFits(in: .vertical) {
+						Text(messageText)
+							.font(.system(size: 13))
+							.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+							.lineSpacing(2)
+							.fixedSize(horizontal: false, vertical: true)
+							.frame(maxWidth: .infinity, alignment: .leading)
+
+						ScrollView(.vertical, showsIndicators: true) {
+							Text(messageText)
+								.font(.system(size: 13))
+								.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+								.lineSpacing(2)
+								.fixedSize(horizontal: false, vertical: true)
+								.frame(maxWidth: .infinity, alignment: .leading)
+						}
+						.frame(height: 260)
+					}
+					.frame(maxHeight: 260)
 				}
 			}
 

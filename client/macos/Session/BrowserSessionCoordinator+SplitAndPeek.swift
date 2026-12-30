@@ -487,7 +487,12 @@ extension BrowserSessionCoordinator {
 		return group
 	}
 
-	func addItemToSplit(_ itemID: UUID, with targetItemID: UUID, atSlotIndex slotIndex: Int? = nil) {
+	func addItemToSplit(
+		_ itemID: UUID,
+		with targetItemID: UUID,
+		atSlotIndex slotIndex: Int? = nil,
+		orientation: SplitOrientation = .horizontal
+	) {
 		guard itemID != targetItemID,
 		      let dragged = state.item(for: itemID), let target = state.item(for: targetItemID),
 		      dragged.kind == .tab, target.kind == .tab,
@@ -520,7 +525,12 @@ extension BrowserSessionCoordinator {
 					_ = try store.addItemToSplitGroup(groupID: existingGroup.id, itemID: itemID, at: idx)
 				} else {
 					let orderedIDs = (slotIndex == 0) ? [itemID, targetItemID] : [targetItemID, itemID]
-					_ = try store.createSplitGroup(itemIDs: orderedIDs, anchorItemID: targetItemID, createdAt: now())
+					_ = try store.createSplitGroup(
+						itemIDs: orderedIDs,
+						orientation: orientation,
+						anchorItemID: targetItemID,
+						createdAt: now()
+					)
 				}
 			}
 		}
@@ -685,9 +695,9 @@ extension BrowserSessionCoordinator {
 	@discardableResult
 	func commitStageSplitDrop(draggedItemID: UUID, target: StageSplitDropTarget) -> Bool {
 		switch target {
-		case let .createSplit(anchorItemID, slotIndex):
+		case let .createSplit(anchorItemID, slotIndex, orientation):
 			guard draggedItemID != anchorItemID else { return false }
-			addItemToSplit(draggedItemID, with: anchorItemID, atSlotIndex: slotIndex)
+			addItemToSplit(draggedItemID, with: anchorItemID, atSlotIndex: slotIndex, orientation: orientation)
 			if let gID = state.splitGroup(forItem: draggedItemID)?.id, gID == state.splitGroup(forItem: anchorItemID)?.id {
 				activateItem(draggedItemID)
 				return true

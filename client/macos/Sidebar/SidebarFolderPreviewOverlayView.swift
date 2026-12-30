@@ -56,6 +56,7 @@ final class SidebarFolderPreviewModel: ObservableObject {
 		}
 	}
 	@Published var selectedIndex: Int = 0
+	@Published var keyboardSelectionToken: Int = 0
 	@Published var colors: BrowserColors = BrowserColors(isDark: false)
 	@Published var presentationToken: Int = 0
 
@@ -96,6 +97,7 @@ final class SidebarFolderPreviewModel: ObservableObject {
 			return
 		}
 		selectedIndex = (selectedIndex + delta + count) % count
+		keyboardSelectionToken &+= 1
 	}
 
 	func clampSelection() {
@@ -135,8 +137,11 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	private weak var previousFirstResponder: NSResponder?
 	private var panelTracking: NSTrackingArea?
 	private var outsideClickMonitor: Any?
+	private var windowResignKeyObserver: NSObjectProtocol?
+	private var appResignActiveObserver: NSObjectProtocol?
 	private var anchorX: CGFloat = 0
 	private var anchorMidYFromTop: CGFloat = 0
+	private var bridgeApexInWindow: NSPoint?
 	private var activeTheme: SpaceTheme = .default
 	private(set) var isSearchFieldFocused = false
 	private(set) var panelFrame: NSRect = .zero
@@ -208,6 +213,63 @@ final class SidebarFolderPreviewOverlayView: NSView {
 
 	deinit {
 		removeOutsideClickMonitor()
+		removeLifecycleObservers()
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			removeOutsideClickMonitor()
+			removeLifecycleObservers()
+		}
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		if let window {
+			installLifecycleObservers(for: window)
+		} else {
+			removeLifecycleObservers()
+		}
+	}
+
+	private func installLifecycleObservers(for window: NSWindow) {
+		removeLifecycleObservers()
+		windowResignKeyObserver = NotificationCenter.default.addObserver(
+			forName: NSWindow.didResignKeyNotification,
+			object: window,
+			queue: .main
+		) { [weak self] _ in
+			guard let self, !self.isHidden else { return }
+			if let onRequestDismiss = self.onRequestDismiss {
+				onRequestDismiss(false)
+			} else {
+				self.hide(restoreFocus: false)
+			}
+		}
+		appResignActiveObserver = NotificationCenter.default.addObserver(
+			forName: NSApplication.didResignActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			guard let self, !self.isHidden else { return }
+			if let onRequestDismiss = self.onRequestDismiss {
+				onRequestDismiss(false)
+			} else {
+				self.hide(restoreFocus: false)
+			}
+		}
+	}
+
+	private func removeLifecycleObservers() {
+		if let windowResignKeyObserver {
+			NotificationCenter.default.removeObserver(windowResignKeyObserver)
+			self.windowResignKeyObserver = nil
+		}
+		if let appResignActiveObserver {
+			NotificationCenter.default.removeObserver(appResignActiveObserver)
+			self.appResignActiveObserver = nil
+		}
 	}
 
 	override func viewDidChangeEffectiveAppearance() {
@@ -326,9 +388,41 @@ final class SidebarFolderPreviewOverlayView: NSView {
 			}
 		}
 		isHidden = true
+		bridgeApexInWindow = nil
 		previewModel.folderID = nil
 		previewModel.query = ""
 		removeOutsideClickMonitor()
+	}
+
+	func updateBridgeApex(_ pointInWindow: NSPoint?) {
+		bridgeApexInWindow = pointInWindow
+	}
+
+	func isPointInHoverBridge(windowPoint: NSPoint, apexInWindow: NSPoint? = nil) -> Bool {
+		guard !isHidden else { return false }
+		let local = convert(windowPoint, from: nil)
+		if panelFrame.insetBy(dx: -8, dy: -8).contains(local) {
+			return true
+		}
+		let resolvedApex: NSPoint
+		if let customApex = apexInWindow ?? bridgeApexInWindow {
+			let apexLocal = convert(customApex, from: nil)
+			resolvedApex = NSPoint(
+				x: min(panelFrame.minX - 8, max(0, apexLocal.x)),
+				y: apexLocal.y
+			)
+		} else {
+			let apexY = bounds.height - anchorMidYFromTop
+			resolvedApex = NSPoint(x: max(0, min(anchorX - 160, 16)), y: apexY)
+		}
+		let cardTopLeft = NSPoint(x: panelFrame.minX, y: panelFrame.maxY)
+		let cardBottomLeft = NSPoint(x: panelFrame.minX, y: panelFrame.minY)
+		return FolderHoverBridgeGeometry.isPointInBridgeTriangle(
+			point: local,
+			apex: resolvedApex,
+			cardTopLeft: cardTopLeft,
+			cardBottomLeft: cardBottomLeft
+		)
 	}
 
 	func containsWindowPoint(_ pointInWindow: NSPoint) -> Bool {
@@ -337,16 +431,10 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		if panelFrame.insetBy(dx: -8, dy: -8).contains(local) {
 			return true
 		}
-		let apexY = bounds.height - anchorMidYFromTop
-		let apex = NSPoint(x: max(0, anchorX - 24), y: apexY)
-		let cardTopLeft = NSPoint(x: panelFrame.minX, y: panelFrame.maxY)
-		let cardBottomLeft = NSPoint(x: panelFrame.minX, y: panelFrame.minY)
-		return FolderHoverBridgeGeometry.isPointInBridgeTriangle(
-			point: local,
-			apex: apex,
-			cardTopLeft: cardTopLeft,
-			cardBottomLeft: cardBottomLeft
-		)
+		// Only treat points in the sidebar-to-card gap as auxiliary overlay hits so clicks/drags
+		// on sidebar rows inside the diagonal bridge remain interactive.
+		guard local.x >= max(0, anchorX - 24) else { return false }
+		return isPointInHoverBridge(windowPoint: pointInWindow)
 	}
 
 	private func capturePreviousFirstResponder(_ candidate: NSResponder?) {
@@ -403,13 +491,18 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		updatePanelTracking()
 	}
 
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		updatePanelTracking()
+	}
+
 	private func updatePanelTracking() {
 		if let panelTracking {
 			panel.removeTrackingArea(panelTracking)
 		}
 		let area = NSTrackingArea(
 			rect: panel.bounds,
-			options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+			options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
 			owner: self
 		)
 		panel.addTrackingArea(area)
@@ -433,7 +526,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 
 	private func installOutsideClickMonitor() {
 		guard outsideClickMonitor == nil else { return }
-		outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+		outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
 			guard let self, !self.isHidden, event.window === self.window else { return event }
 			let local = self.convert(event.locationInWindow, from: nil)
 			if !self.panelFrame.contains(local) {
@@ -527,9 +620,13 @@ private struct SidebarFolderPreviewCardView: View {
 								.id(tab.id)
 							}
 						}
+						.frame(maxWidth: .infinity, alignment: .leading)
 						.padding(6)
+						.arcOverlayScrollbars(isDark: colors.isDark)
 					}
-					.onValueChange(of: model.selectedIndex) { idx in
+					.frame(maxWidth: .infinity, maxHeight: .infinity)
+					.onValueChange(of: model.keyboardSelectionToken) { _ in
+						let idx = model.selectedIndex
 						if rows.indices.contains(idx) {
 							proxy.scrollTo(rows[idx].id)
 						}
@@ -587,13 +684,14 @@ private struct FolderPreviewTabRowView: View {
 				Spacer(minLength: 0)
 			}
 			.padding(.horizontal, 8)
-			.frame(height: SidebarFolderPreviewOverlayView.rowHeight)
+			.frame(maxWidth: .infinity, minHeight: SidebarFolderPreviewOverlayView.rowHeight, maxHeight: SidebarFolderPreviewOverlayView.rowHeight, alignment: .leading)
 			.background(
 				RoundedRectangle(cornerRadius: 8, style: .continuous)
 					.fill(isSelected ? Color(nsColor: colors.hover) : Color.clear)
 			)
 			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		}
+		.frame(maxWidth: .infinity, alignment: .leading)
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { onHover($0) }

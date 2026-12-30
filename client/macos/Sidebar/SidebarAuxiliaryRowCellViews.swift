@@ -76,8 +76,8 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 		isDividerHovered = false
 		isTidyHovered = false
 		isClearHovered = false
-		tidyButton.cancelTooltip()
-		clearButton.cancelTooltip()
+		tidyButton.resetHoverState()
+		clearButton.resetHoverState()
 	}
 
 	override func updateTrackingAreas() {
@@ -94,15 +94,46 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 	}
 
 	override func mouseEntered(with event: NSEvent) {
-		isDividerHovered = true
-		refreshVisuals(animated: true)
+		updatePointerHover(pointInCell: convert(event.locationInWindow, from: nil))
+	}
+
+	override func mouseMoved(with event: NSEvent) {
+		updatePointerHover(pointInCell: convert(event.locationInWindow, from: nil))
 	}
 
 	override func mouseExited(with event: NSEvent) {
+		clearHoverState()
+	}
+
+	func clearHoverState() {
+		let hadHover = isDividerHovered || isTidyHovered || isClearHovered
 		isDividerHovered = false
 		isTidyHovered = false
 		isClearHovered = false
+		tidyButton.resetHoverState()
+		clearButton.resetHoverState()
+		if hadHover {
+			refreshVisuals(animated: true)
+		}
+	}
+
+	func updatePointerHover(pointInCell: NSPoint?) {
+		guard let pointInCell else {
+			clearHoverState()
+			return
+		}
+		let insideCell = bounds.contains(pointInCell)
+		isDividerHovered = insideCell
+		let showsTidy = currentContext.map {
+			SidebarViewModel.shouldShowTidyButton(todayCount: $0.todayCount) && $0.isSidebarHovered
+		} ?? false
+		let nextTidyHovered = insideCell && showsTidy && !tidyButton.isHidden && tidyButton.frame.contains(pointInCell)
+		let nextClearHovered = insideCell && !clearButton.isHidden && clearButton.frame.contains(pointInCell)
+		isTidyHovered = nextTidyHovered
+		isClearHovered = nextClearHovered
 		refreshVisuals(animated: true)
+		tidyButton.setPointerHovered(nextTidyHovered)
+		clearButton.setPointerHovered(nextClearHovered)
 	}
 
 	func isPointInActionControl(_ pointInCell: NSPoint) -> Bool {
@@ -299,6 +330,54 @@ private final class SidebarDividerHoverButton: NSView {
 		ArcTooltipController.shared.cancelOrHide(ownerID: tooltipOwnerID)
 	}
 
+	func resetHoverState() {
+		isHovered = false
+		layer?.backgroundColor = NSColor.clear.cgColor
+		needsDisplay = true
+		cancelTooltip()
+	}
+
+	func setPointerHovered(_ hovered: Bool) {
+		let effectiveHovered = hovered && isEnabledState
+		if isHovered == effectiveHovered {
+			if effectiveHovered, let tooltipContent {
+				ArcTooltipController.shared.scheduleShow(
+					ownerID: tooltipOwnerID,
+					content: tooltipContent,
+					anchorView: self,
+					placement: .below,
+					theme: theme,
+					effectiveAppearance: effectiveAppearance
+				)
+			}
+			return
+		}
+		isHovered = effectiveHovered
+		layer?.backgroundColor = (showsHoverPill && effectiveHovered)
+			? BrowserAppearance.resolveSRGB(colors.hover).cgColor
+			: NSColor.clear.cgColor
+		needsDisplay = true
+		if effectiveHovered {
+			if let tooltipContent {
+				ArcTooltipController.shared.scheduleShow(
+					ownerID: tooltipOwnerID,
+					content: tooltipContent,
+					anchorView: self,
+					placement: .below,
+					theme: theme,
+					effectiveAppearance: effectiveAppearance
+				)
+			}
+		} else {
+			cancelTooltip()
+		}
+	}
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard isEnabledState, alphaValue > 0.01 else { return nil }
+		return super.hitTest(point)
+	}
+
 	override func updateTrackingAreas() {
 		super.updateTrackingAreas()
 		if let trackingArea { removeTrackingArea(trackingArea) }
@@ -308,28 +387,17 @@ private final class SidebarDividerHoverButton: NSView {
 	}
 
 	override func mouseEntered(with event: NSEvent) {
-		guard isEnabledState else { return }
-		isHovered = true
-		layer?.backgroundColor = showsHoverPill ? BrowserAppearance.resolveSRGB(colors.hover).cgColor : NSColor.clear.cgColor
-		needsDisplay = true
-		onHoverChanged?(true)
-		if let tooltipContent {
-			ArcTooltipController.shared.scheduleShow(
-				ownerID: tooltipOwnerID,
-				content: tooltipContent,
-				anchorView: self,
-				placement: .below,
-				theme: theme,
-				effectiveAppearance: effectiveAppearance
-			)
+		if !isEnabledState, let divider = superview as? SidebarSectionDividerCellView {
+			divider.updatePointerHover(pointInCell: divider.convert(event.locationInWindow, from: nil))
+			return
 		}
+		guard isEnabledState else { return }
+		setPointerHovered(true)
+		onHoverChanged?(true)
 	}
 
 	override func mouseExited(with event: NSEvent) {
-		isHovered = false
-		layer?.backgroundColor = NSColor.clear.cgColor
-		needsDisplay = true
-		cancelTooltip()
+		setPointerHovered(false)
 		onHoverChanged?(false)
 	}
 

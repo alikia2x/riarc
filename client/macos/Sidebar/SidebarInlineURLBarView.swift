@@ -58,6 +58,7 @@ final class SidebarInlineURLBarView: NSView {
 	private let tintView = NSView()
 	let panelContent = NSView()
 	private weak var inputField: NSTextField?
+	private var isPreparingShow = false
 	private var anchorRect: NSRect?
 	private(set) var panelFrame = NSRect.zero
 	private var lastShadowPathSize: CGSize = .zero
@@ -281,7 +282,11 @@ final class SidebarInlineURLBarView: NSView {
 		model.onChange = { [weak self] value in self?.textChanged(value) }
 		model.onSubmit = { [weak self] in
 			guard let self else { return }
-			delegate?.commandBarSubmit(self.model.text, newTab: self.model.newTab)
+			delegate?.commandBarSubmit(self.model.effectiveSubmissionText, newTab: self.model.newTab, disposition: .defaultAction)
+		}
+		model.onSubmitWithDisposition = { [weak self] disposition in
+			guard let self else { return }
+			delegate?.commandBarSubmit(self.model.effectiveSubmissionText, newTab: self.model.newTab, disposition: disposition)
 		}
 		model.onDismiss = { [weak self] in self?.dismiss() }
 		model.onFieldReady = { [weak self] field in self?.inputField = field }
@@ -320,8 +325,10 @@ final class SidebarInlineURLBarView: NSView {
 			hoverState.hoveredIndex = nil
 		}
 		syncListHeight()
-		needsLayout = true
-		layoutSubtreeIfNeeded()
+		if !isPreparingShow {
+			needsLayout = true
+			layoutSubtreeIfNeeded()
+		}
 	}
 
 	func markSuggestionsPending() { model.markPending() }
@@ -372,6 +379,8 @@ final class SidebarInlineURLBarView: NSView {
 		if content.appearance?.name != targetAppearance?.name {
 			content.appearance = targetAppearance
 		}
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		panelContent.layer?.backgroundColor = NSColor.clear.cgColor
 		tintView.layer?.backgroundColor = style.surfaceFill.cgColor
 		panelContent.layer?.borderColor = style.borderColor.cgColor
@@ -379,6 +388,7 @@ final class SidebarInlineURLBarView: NSView {
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
 		panel.layer?.shadowRadius = 24
 		panel.layer?.shadowOffset = CGSize(width: 0, height: -8)
+		CATransaction.commit()
 	}
 
 	static func resolvedPanelWidth(
@@ -512,17 +522,19 @@ final class SidebarInlineURLBarView: NSView {
 	) {
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
+		isPreparingShow = true
 		self.anchorRect = anchorRect
 		hoverState.hoveredIndex = nil
 		isHidden = false
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
 		updateAppearance()
+		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
+		isPreparingShow = false
 		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()
 		CATransaction.commit()
 		focusInput(initialValue: value)
-		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
 	}
 
 	private func focusInput(initialValue: String) {
@@ -561,6 +573,7 @@ final class SidebarInlineURLBarView: NSView {
 	}
 
 	func dismiss() {
+		guard !isHidden else { return }
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		hoverState.hoveredIndex = nil
@@ -668,6 +681,7 @@ private struct SidebarInlineURLBarContent: View {
 					onClearInlineCompletion: { model.clearInlineCompletion() },
 					onMoveSelection: { delta in model.moveSelection(by: delta) },
 					onSubmit: { model.submit() },
+					onSubmitWithDisposition: { disposition in model.submit(disposition: disposition) },
 					onCancel: { model.onDismiss?() },
 					onFieldReady: { field in model.onFieldReady?(field) }
 				)

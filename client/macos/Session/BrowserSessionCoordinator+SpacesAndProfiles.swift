@@ -220,6 +220,13 @@ extension BrowserSessionCoordinator {
 			originatingWindowID: primaryWindowID
 		) else { return }
 		if state.activeSpace?.id == spaceID {
+			previewingTheme = nil
+			let committedTheme = state.activeSpace?.theme ?? theme
+			if lastAppliedSpaceTheme != committedTheme {
+				lastAppliedSpaceTheme = committedTheme
+				layout.applyTheme(committedTheme, animated: false)
+				layout.sidebar.applyTheme(committedTheme, animated: false)
+			}
 			syncStagePanesOnly()
 		}
 		refresh()

@@ -18,10 +18,11 @@ struct SidebarView: View {
 		ZStack {
 			if model.isLibraryPresented {
 				SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
+					.compositingGroup()
 					.transition(
 						reduceMotion
 							? .identity
-							: .move(edge: .leading).combined(with: .opacity)
+							: .asymmetric(insertion: .opacity, removal: .identity)
 					)
 			} else {
 				let miniPlayerItem = model.isCreatingSpace ? nil : model.miniPlayerItem
@@ -95,6 +96,12 @@ struct SidebarView: View {
 								HStack {
 									Spacer(minLength: 0)
 									SidebarPlusActionPopover(model: model, sidebarWidth: proxy.size.width)
+										.background(
+											PlusPopoverLifecycleBridge(
+												model: model,
+												reduceMotion: reduceMotion
+											)
+										)
 								}
 								.padding(.trailing, SidebarAppearance.outerHorizontalPadding)
 								.padding(.bottom, SidebarSpaceSwitcherView.height + 2)
@@ -110,10 +117,11 @@ struct SidebarView: View {
 					.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.isLibraryHoverStackPresented)
 					.animation(reduceMotion ? nil : SidebarPlusActionPopover.transitionAnimation(), value: model.isPlusPopoverPresented)
 				}
+				.compositingGroup()
 				.transition(
 					reduceMotion
 						? .identity
-						: .move(edge: .trailing).combined(with: .opacity)
+						: .asymmetric(insertion: .opacity, removal: .identity)
 				)
 			}
 		}
@@ -132,6 +140,147 @@ struct SidebarView: View {
 				model.libraryHoverStackHoverChanged(false)
 			}
 		}
+	}
+}
+
+private struct PlusPopoverLifecycleBridge: NSViewRepresentable {
+	let model: SidebarViewModel
+	let reduceMotion: Bool
+
+	func makeNSView(context: Context) -> PlusPopoverLifecycleView {
+		let view = PlusPopoverLifecycleView(frame: .zero)
+		view.model = model
+		view.reduceMotion = reduceMotion
+		return view
+	}
+
+	func updateNSView(_ nsView: PlusPopoverLifecycleView, context: Context) {
+		nsView.model = model
+		nsView.reduceMotion = reduceMotion
+	}
+}
+
+private final class PlusPopoverLifecycleView: NSView {
+	private static let autoHideLockOwner = SidebarAutoHideLockOwner.custom("plusActionPopover")
+
+	weak var model: SidebarViewModel?
+	var reduceMotion: Bool = false
+
+	private weak var lockedLayoutContainer: ArcLayoutContainerView?
+	private var outsideClickMonitor: Any?
+	private var windowResignKeyObserver: NSObjectProtocol?
+	private var appResignActiveObserver: NSObjectProtocol?
+
+	override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+	deinit {
+		teardown()
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			teardown()
+		}
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		guard let window else {
+			teardown()
+			return
+		}
+		if let layout = window.contentView as? ArcLayoutContainerView {
+			if lockedLayoutContainer !== layout {
+				lockedLayoutContainer?.overlayController.releaseSidebarAutoHideLock(Self.autoHideLockOwner)
+				lockedLayoutContainer = layout
+				layout.overlayController.acquireSidebarAutoHideLock(Self.autoHideLockOwner)
+			}
+		}
+		installOutsideClickMonitor(for: window)
+		installLifecycleObservers(for: window)
+	}
+
+	private func dismissPopover() {
+		guard let model, model.isPlusPopoverPresented else { return }
+		if reduceMotion {
+			model.isPlusPopoverPresented = false
+		} else {
+			withAnimation(SidebarPlusActionPopover.transitionAnimation()) {
+				model.isPlusPopoverPresented = false
+			}
+		}
+	}
+
+	private func installOutsideClickMonitor(for window: NSWindow) {
+		guard outsideClickMonitor == nil else { return }
+		outsideClickMonitor = NSEvent.addLocalMonitorForEvents(
+			matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+		) { [weak self] event in
+			guard let self, let win = self.window, event.window === win else { return event }
+			guard self.model?.isPlusPopoverPresented == true else { return event }
+			let cardRectInWindow = self.convert(self.bounds, to: nil)
+			if cardRectInWindow.contains(event.locationInWindow) {
+				return event
+			}
+			if let sidebar = self.enclosingSidebarContainer() {
+				let plusButton = sidebar.spaceBarView.plusButton
+				let plusRectInWindow = plusButton.convert(plusButton.bounds, to: nil)
+				if plusRectInWindow.contains(event.locationInWindow) {
+					return event
+				}
+			}
+			self.dismissPopover()
+			return event
+		}
+	}
+
+	private func installLifecycleObservers(for window: NSWindow) {
+		removeLifecycleObservers()
+		windowResignKeyObserver = NotificationCenter.default.addObserver(
+			forName: NSWindow.didResignKeyNotification,
+			object: window,
+			queue: .main
+		) { [weak self] _ in
+			self?.dismissPopover()
+		}
+		appResignActiveObserver = NotificationCenter.default.addObserver(
+			forName: NSApplication.didResignActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			self?.dismissPopover()
+		}
+	}
+
+	private func removeLifecycleObservers() {
+		if let windowResignKeyObserver {
+			NotificationCenter.default.removeObserver(windowResignKeyObserver)
+			self.windowResignKeyObserver = nil
+		}
+		if let appResignActiveObserver {
+			NotificationCenter.default.removeObserver(appResignActiveObserver)
+			self.appResignActiveObserver = nil
+		}
+	}
+
+	private func teardown() {
+		if let outsideClickMonitor {
+			NSEvent.removeMonitor(outsideClickMonitor)
+			self.outsideClickMonitor = nil
+		}
+		removeLifecycleObservers()
+		lockedLayoutContainer?.overlayController.releaseSidebarAutoHideLock(Self.autoHideLockOwner)
+		lockedLayoutContainer = nil
+	}
+
+	private func enclosingSidebarContainer() -> SidebarContainerView? {
+		var cursor = superview
+		while let view = cursor {
+			if let sidebar = view as? SidebarContainerView { return sidebar }
+			cursor = view.superview
+		}
+		return nil
 	}
 }
 

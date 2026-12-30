@@ -50,6 +50,12 @@ enum RealWindowUIInvariantTests {
 		testInvariant5_FolderDragSteadyScaleAndSpaceBarHysteresis()
 		testInvariant6_CommandBarInstantPresentationAndFiveSeamCJKIME()
 		testInvariant7_ModalAlertConstantScaleVerticalSlideAndFocusLockCleanup()
+		testInvariant8_AnchoredKeyPanelSurvivalAndIconPickerEmojiResize()
+		testInvariant9_FolderSpringLoadMidDragPreservesActiveDrag()
+		testInvariant10_TrackpadSpaceSwipeConsumedIdleVisualCleanup()
+		testInvariant11_DropIntoEmptyTodayOrBelowLastRowResolvesToSectionEnd()
+		testInvariant12_PeekActionRailClickHitsButtonInsteadOfBackdrop()
+		testInvariant13_InlineRenameResignsFirstResponderOnEnterAndEscape()
 	}
 
 	// MARK: - Fixtures
@@ -1488,6 +1494,490 @@ enum RealWindowUIInvariantTests {
 		precondition(
 			layout.overlayController.focusLockOwners.isEmpty && !layout.overlayController.hasActiveFocusLock,
 			"Dismissing modal alert must release all focus locks without leaks (remaining: \(layout.overlayController.focusLockOwners))"
+		)
+	}
+
+	// MARK: - Invariant 8: Key-Capable Anchored Popover Survival & Icon/Emoji Tab Resize
+
+	static func testInvariant8_AnchoredKeyPanelSurvivalAndIconPickerEmojiResize() {
+		let driver = RealWindowTestDriver(size: NSSize(width: 960, height: 640))
+		defer { driver.teardown() }
+
+		let container = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+		let anchorButton = NSView(frame: NSRect(x: 24, y: 420, width: 32, height: 32))
+		container.addSubview(anchorButton)
+		driver.mount(container)
+
+		let profileID = UUID()
+		let space = makeSpace(profileID: profileID, name: "Work", iconName: "star")
+		let iconPicker = SidebarOutlineIconPickerPresenter()
+		defer { iconPicker.dismiss() }
+
+		iconPicker.presentSpaceIconPicker(
+			for: space,
+			anchorView: anchorButton,
+			theme: .default,
+			appearance: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
+		)
+		driver.pumpMainRunLoop(for: 0.02)
+
+		guard let anchored = iconPicker.presenter, let panel = anchored.panel else {
+			preconditionFailure("SidebarOutlineIconPickerPresenter must create an AnchoredPanelPresenter and panel")
+		}
+		precondition(anchored.isVisible, "Icon Picker must remain visible immediately after presentation")
+		precondition(panel.allowsKeyWindow, "Icon Picker panel must be key-capable")
+
+		// Simulating parent window resigning key (as occurs on makeKeyAndOrderFront) must NOT self-dismiss.
+		NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: driver.window)
+		driver.pumpMainRunLoop(for: 0.01)
+		precondition(
+			anchored.isVisible,
+			"Key-capable Icon Picker must NOT self-dismiss on parent NSWindow.didResignKeyNotification"
+		)
+
+		// Typing characters and dragging near panel edges must NOT dismiss the popover.
+		let typeEvent = driver.makeKeyEvent(keyCode: 0, characters: "a", charactersIgnoringModifiers: "a")
+		_ = anchored.handleLocalEvent(typeEvent)
+		precondition(anchored.isVisible, "Typing a character must NOT dismiss Icon Picker")
+
+		let edgeDragEvent = NSEvent.mouseEvent(
+			with: .leftMouseDragged,
+			location: NSPoint(x: 2, y: 2),
+			modifierFlags: [],
+			timestamp: ProcessInfo.processInfo.systemUptime,
+			windowNumber: panel.windowNumber,
+			context: nil,
+			eventNumber: 1,
+			clickCount: 1,
+			pressure: 1.0
+		)!
+		_ = anchored.handleLocalEvent(edgeDragEvent)
+		precondition(anchored.isVisible, "Dragging near card edge must NOT dismiss Icon Picker")
+
+		// Icon tab initial height matches iconTabHeight; switching to Emoji tab resizes card cleanly with zero 51pt clipping.
+		let initialHeight = anchored.activeCardFrameInScreen.height
+		let expectedIconHeight = SidebarIconPickerLayout.preferredSize(for: .icon, hasFolderTint: false).height
+		let expectedEmojiSize = SidebarIconPickerLayout.preferredSize(for: .emoji, hasFolderTint: false)
+		precondition(
+			abs(initialHeight - expectedIconHeight) <= 2.0,
+			"Icon Picker initial card height must match Icon tab height (\(expectedIconHeight)), got \(initialHeight)"
+		)
+
+		anchored.resizeCard(to: expectedEmojiSize, preservingTopEdge: true)
+		let resizedCard = anchored.activeCardFrameInScreen
+		precondition(
+			abs(resizedCard.height - expectedEmojiSize.height) <= 1.0,
+			"Switching Icon Picker to Emoji tab must grow card height to \(expectedEmojiSize.height)pt (got \(resizedCard.height)pt)"
+		)
+		if let stageView = anchored.stageView {
+			precondition(
+				abs(stageView.cardFrame.height - expectedEmojiSize.height) <= 1.0,
+				"AnchoredPanelStageView cardFrame must update to Emoji tab height without 51pt clipping"
+			)
+		}
+
+		// Also verify .outsideCardOrEscape survives ordinary keystrokes and edge drags while dismissing on plain Escape.
+		var escapeConfig = AnchoredPanelConfiguration()
+		escapeConfig.keyWithoutMain = true
+		escapeConfig.dismissMode = .outsideCardOrEscape
+		escapeConfig.dismissOnParentResignKey = true
+		let escapePresenter = AnchoredPanelPresenter(configuration: escapeConfig)
+		defer { escapePresenter.closeAndRelease() }
+
+		var dismissReasons: [AnchoredPanelPresenter.DismissReason] = []
+		escapePresenter.onDismiss = { dismissReasons.append($0) }
+		escapePresenter.present(
+			cardContentView: NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 180)),
+			cardFrameInScreen: NSRect(x: 120, y: 120, width: 220, height: 180),
+			parentWindow: driver.window,
+			anchorControlView: anchorButton,
+			isDark: false
+		)
+		precondition(escapePresenter.isVisible)
+		_ = escapePresenter.handleLocalEvent(typeEvent)
+		precondition(escapePresenter.isVisible, ".outsideCardOrEscape must not dismiss on ordinary typing keystrokes")
+		let escEvent = driver.makeKeyEvent(keyCode: 53, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}")
+		_ = escapePresenter.handleLocalEvent(escEvent)
+		precondition(!escapePresenter.isVisible && dismissReasons == [.escapeKey], ".outsideCardOrEscape must dismiss on plain Escape")
+	}
+
+	// MARK: - Invariant 9: Folder Spring-Load Mid-Drag Preserves Active Drag
+
+	static func testInvariant9_FolderSpringLoadMidDragPreservesActiveDrag() {
+		let driver = RealWindowTestDriver(size: NSSize(width: 280, height: 540))
+		defer { driver.teardown() }
+
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 540))
+		driver.mount(sidebar)
+
+		let profileID = UUID()
+		let profile = ProfileRecord(id: profileID, engineKey: "main", name: "Main")
+		let space = makeSpace(profileID: profileID, name: "Work")
+		let spaceItem = SidebarSpaceItem(
+			id: space.id, profileID: profileID, profileName: profile.name,
+			name: space.name, iconName: space.iconName, theme: .default, isActive: true
+		)
+		let childTab = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Nested Doc",
+			urlString: "https://nested.example/", isLive: true, depth: 1, section: .pinned
+		)
+		let folder = SidebarTreeNode(
+			id: UUID(), kind: .folder, title: "Specs",
+			isCollapsed: true, depth: 0, section: .pinned, children: [childTab]
+		)
+		let draggedTab = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Draft PR",
+			urlString: "https://pr.example/", isLive: true, depth: 0, section: .today
+		)
+
+		sidebar.update(SidebarSnapshot(
+			activeItemID: draggedTab.id,
+			activeSpace: space,
+			activeProfile: profile,
+			spaces: [spaceItem],
+			profiles: [profile],
+			activeSpaceID: space.id,
+			activeTheme: .default,
+			pinnedNodes: [folder],
+			todayNodes: [draggedTab],
+			animated: false
+		))
+		driver.flushLayoutAndDisplay()
+
+		_ = sidebar.model.beginDrag(draggedTab.id)
+		precondition(sidebar.model.draggedItemID == draggedTab.id && sidebar.model.hasActiveDrag, "Drag must start cleanly")
+
+		// Folder spring-load toggling collapsed state mid-drag must NEVER clear draggedItemID.
+		sidebar.model.toggleFolderCollapsed(folder.id)
+		precondition(
+			sidebar.model.draggedItemID == draggedTab.id && sidebar.model.hasActiveDrag,
+			"Folder spring-load via toggleFolderCollapsed must preserve draggedItemID mid-drag"
+		)
+
+		sidebar.model.expandFolderForDragSpringLoad(folder.id)
+		precondition(
+			sidebar.model.draggedItemID == draggedTab.id && sidebar.model.hasActiveDrag,
+			"expandFolderForDragSpringLoad must preserve draggedItemID mid-drag"
+		)
+
+		sidebar.model.finishDrag()
+		precondition(sidebar.model.draggedItemID == nil && !sidebar.model.hasActiveDrag)
+	}
+
+	// MARK: - Invariant 10: Trackpad Space Swipe Consumed-Idle Visual & Lock Cleanup
+
+	static func testInvariant10_TrackpadSpaceSwipeConsumedIdleVisualCleanup() {
+		let driver = RealWindowTestDriver(size: NSSize(width: 280, height: 540))
+		defer { driver.teardown() }
+
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 540))
+		var swipeActiveTransitions: [Bool] = []
+		sidebar.onSpaceSwipeActiveChanged = { active in
+			swipeActiveTransitions.append(active)
+		}
+		driver.mount(sidebar)
+
+		let profileID = UUID()
+		let profile = ProfileRecord(id: profileID, engineKey: "main", name: "Main")
+		let spaceA = makeSpace(profileID: profileID, name: "Work", iconName: "briefcase", sortOrder: 0)
+		let spaceB = makeSpace(profileID: profileID, name: "Play", iconName: "sparkles", sortOrder: 1)
+		let items = [
+			SidebarSpaceItem(id: spaceA.id, profileID: profileID, profileName: profile.name, name: spaceA.name, iconName: spaceA.iconName, theme: .default, isActive: true),
+			SidebarSpaceItem(id: spaceB.id, profileID: profileID, profileName: profile.name, name: spaceB.name, iconName: spaceB.iconName, theme: .ocean, isActive: false)
+		]
+
+		sidebar.update(SidebarSnapshot(
+			activeSpace: spaceA,
+			activeProfile: profile,
+			spaces: items,
+			profiles: [profile],
+			activeSpaceID: spaceA.id,
+			activeTheme: .default,
+			animated: false
+		))
+		driver.flushLayoutAndDisplay()
+
+		// 1. Begin horizontal trackpad swipe past threshold so live tracking & auto-hide lock engage.
+		let t0: TimeInterval = 100.0
+		_ = sidebar.processScrollSwipe(deltaX: 0, deltaY: 0, phase: .began, momentumPhase: [], timestamp: t0)
+		_ = sidebar.processScrollSwipe(deltaX: -24, deltaY: 0, phase: .changed, momentumPhase: [], timestamp: t0 + 0.016)
+		precondition(
+			abs(sidebar.liveSwipeTranslationX) > 1.0 && swipeActiveTransitions.last == true,
+			"Horizontal swipe past deadzone must engage live swipe tracking and auto-hide lock"
+		)
+
+		// 2. Return finger back to within +-0.5pt of origin and release (.consumedIdle path).
+		let returnDelta = -sidebar.liveSwipeTranslationX
+		_ = sidebar.processScrollSwipe(deltaX: returnDelta, deltaY: 0, phase: .changed, momentumPhase: [], timestamp: t0 + 0.032)
+		_ = sidebar.processScrollSwipe(deltaX: 0, deltaY: 0, phase: .ended, momentumPhase: [], timestamp: t0 + 0.048)
+
+		precondition(
+			abs(sidebar.liveSwipeTranslationX) < 0.01,
+			"Returning swipe near +-0.5pt (.consumedIdle) must reset liveSwipeTranslationX to 0 (got \(sidebar.liveSwipeTranslationX))"
+		)
+		precondition(!sidebar.isHorizontalSpaceSwipeActive, ".consumedIdle must clear isHorizontalSpaceSwipeActive")
+		precondition(!sidebar.isSwipeClipLayerVisible, ".consumedIdle must hide swipeClipLayer")
+		precondition(!sidebar.hasSwipeContentMask, ".consumedIdle must remove swipeContentMaskLayer")
+		precondition(
+			swipeActiveTransitions.last == false,
+			".consumedIdle must release the .spaceSwipe floating sidebar auto-hide lock (transitions=\(swipeActiveTransitions))"
+		)
+	}
+
+	// MARK: - Invariant 11: Drop Into Empty Today Section or Below Last Row
+
+	static func testInvariant11_DropIntoEmptyTodayOrBelowLastRowResolvesToSectionEnd() {
+		let profileID = UUID()
+		let spaceID = UUID()
+		let pinnedTabID = UUID()
+		let todayTabID = UUID()
+		let draggedTabID = UUID()
+		let draggedFolderID = UUID()
+
+		let tabPayload = DragPayload(
+			itemID: draggedTabID,
+			itemKind: .tab,
+			sourceProfileID: profileID,
+			sourceSpaceID: spaceID,
+			sourceSection: .pinned
+		)
+		let folderPayload = DragPayload(
+			itemID: draggedFolderID,
+			itemKind: .folder,
+			sourceProfileID: profileID,
+			sourceSpaceID: spaceID,
+			sourceSection: .pinned
+		)
+
+		// Case A: Empty Today section (Pinned row + divider, zero Today rows).
+		let emptyTodaySnapshot = RestingGeometrySnapshot(
+			activeProfileID: profileID,
+			activeSpaceID: spaceID,
+			treeDocumentRows: [
+				.init(
+					itemID: pinnedTabID,
+					kind: .tab,
+					section: .pinned,
+					rect: CGRect(x: 0, y: 0, width: 240, height: 36)
+				)
+			],
+			dividerRect: CGRect(x: 0, y: 40, width: 240, height: 18),
+			treeViewportRect: CGRect(x: 0, y: 0, width: 240, height: 420)
+		)
+		let emptyTodayDrop = DropTargetEvaluator.evaluate(
+			point: CGPoint(x: 120, y: 180),
+			payload: tabPayload,
+			snapshot: emptyTodaySnapshot,
+			previousTarget: nil,
+			hysteresisLockActive: false
+		)
+		precondition(
+			emptyTodayDrop == .sectionEnd(section: .today, parentFolderID: nil),
+			"Dropping a tab into empty Today section must resolve to .sectionEnd(.today, nil), got \(String(describing: emptyTodayDrop))"
+		)
+		let emptyTodayFolderDrop = DropTargetEvaluator.evaluate(
+			point: CGPoint(x: 120, y: 180),
+			payload: folderPayload,
+			snapshot: emptyTodaySnapshot,
+			previousTarget: nil,
+			hysteresisLockActive: false
+		)
+		precondition(
+			emptyTodayFolderDrop == nil,
+			"Dropping a folder into empty Today section must be rejected (got \(String(describing: emptyTodayFolderDrop)))"
+		)
+
+		// Case B: Populated Today section, dropping >6pt below the last Today row.
+		let populatedTodaySnapshot = RestingGeometrySnapshot(
+			activeProfileID: profileID,
+			activeSpaceID: spaceID,
+			treeDocumentRows: [
+				.init(
+					itemID: pinnedTabID,
+					kind: .tab,
+					section: .pinned,
+					rect: CGRect(x: 0, y: 0, width: 240, height: 36)
+				),
+				.init(
+					itemID: todayTabID,
+					kind: .tab,
+					section: .today,
+					rect: CGRect(x: 0, y: 64, width: 240, height: 36)
+				)
+			],
+			dividerRect: CGRect(x: 0, y: 40, width: 240, height: 18),
+			treeViewportRect: CGRect(x: 0, y: 0, width: 240, height: 420)
+		)
+		for probeY in [CGFloat(124), 260, 400] {
+			let dropBelow = DropTargetEvaluator.evaluate(
+				point: CGPoint(x: 120, y: probeY),
+				payload: tabPayload,
+				snapshot: populatedTodaySnapshot,
+				previousTarget: nil,
+				hysteresisLockActive: false
+			)
+			precondition(
+				dropBelow == .sectionEnd(section: .today, parentFolderID: nil),
+				"Dropping tab at y=\(probeY) (>6pt below last Today row) must resolve to .sectionEnd(.today, nil), got \(String(describing: dropBelow))"
+			)
+		}
+	}
+
+	// MARK: - Invariant 12: Peek Action Rail Click Hits Button Instead of Backdrop
+
+	static func testInvariant12_PeekActionRailClickHitsButtonInsteadOfBackdrop() {
+		let driver = RealWindowTestDriver(size: NSSize(width: 960, height: 640))
+		defer { driver.teardown() }
+
+		let peek = StagePeekContainerView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+		var dismissCount = 0
+		peek.model.urlString = "https://example.com/article"
+		peek.model.title = "Example Article"
+		peek.model.canOpenInSplit = true
+		peek.model.isPresented = true
+		peek.model.onDismiss = { dismissCount += 1 }
+		peek.isHidden = false
+		driver.mount(peek)
+		driver.pumpMainRunLoop(for: 0.02)
+		driver.flushLayoutAndDisplay()
+
+		let railFrame = peek.actionRailHostingView.frame
+		precondition(!railFrame.isEmpty, "Peek actionRailHostingView must have non-empty frame")
+
+		let bleed = StagePeekActionRailView.shadowBleed
+		let buttonSize = StagePeekActionRailView.buttonSize
+		let spacing = StagePeekActionRailView.buttonSpacing
+		let radius = buttonSize * 0.5
+		let buttonCount = 4
+
+		// Every circular rail button center must hit-test inside actionRailHostingView (never falling through to backdrop).
+		for index in 0..<buttonCount {
+			let centerInRail = NSPoint(
+				x: bleed + radius,
+				y: bleed + radius + CGFloat(index) * (buttonSize + spacing)
+			)
+			let centerInWindow = driver.windowPoint(from: centerInRail, in: peek.actionRailHostingView)
+			let hit = driver.hitTest(windowPoint: centerInWindow)
+			precondition(
+				hit != nil && (hit === peek.actionRailHostingView || hit!.isDescendant(of: peek.actionRailHostingView)),
+				"Peek action rail button \(index) must hit-test actionRailHostingView, not backdrop (got \(String(describing: hit)))"
+			)
+			precondition(hit !== peek, "Peek action rail button \(index) must NOT fall through to backdrop StagePeekContainerView")
+		}
+
+		// Clicking empty backdrop to the left of the Peek card hits StagePeekContainerView and dismisses Peek.
+		let backdropPoint = driver.windowPoint(from: NSPoint(x: 12, y: peek.bounds.midY), in: peek)
+		let backdropHit = driver.hitTest(windowPoint: backdropPoint)
+		precondition(backdropHit === peek, "Empty backdrop outside card and rail must hit StagePeekContainerView")
+		peek.mouseDown(with: driver.makeMouseEvent(type: .leftMouseDown, windowPoint: backdropPoint, clickCount: 1))
+		precondition(dismissCount == 1, "Clicking empty Peek backdrop must invoke onDismiss once (got \(dismissCount))")
+	}
+
+	// MARK: - Invariant 13: Inline Rename Resigns First Responder Cleanly on Enter & Escape
+
+	static func testInvariant13_InlineRenameResignsFirstResponderOnEnterAndEscape() {
+		let arcWindow = ArcWindow()
+		let driver = RealWindowTestDriver(existingWindow: arcWindow, size: NSSize(width: 280, height: 540))
+		defer { driver.teardown() }
+
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 540))
+		driver.mount(sidebar)
+
+		let profileID = UUID()
+		let profile = ProfileRecord(id: profileID, engineKey: "main", name: "Main")
+		let space = makeSpace(profileID: profileID, name: "Work")
+		let spaceItem = SidebarSpaceItem(
+			id: space.id, profileID: profileID, profileName: profile.name,
+			name: space.name, iconName: space.iconName, theme: .default, isActive: true
+		)
+		let tab1 = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Design Spec",
+			urlString: "https://spec.example/", isLive: true, depth: 0, section: .pinned
+		)
+		let tab2 = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Release Notes",
+			urlString: "https://notes.example/", isLive: true, depth: 0, section: .today
+		)
+
+		sidebar.update(SidebarSnapshot(
+			activeItemID: tab1.id,
+			activeSpace: space,
+			activeProfile: profile,
+			spaces: [spaceItem],
+			profiles: [profile],
+			activeSpaceID: space.id,
+			activeTheme: .default,
+			pinnedNodes: [tab1],
+			todayNodes: [tab2],
+			animated: false
+		))
+		driver.flushLayoutAndDisplay()
+		precondition(
+			waitUntil {
+				guard let outline = RealWindowTestDriver.findSubview(ofType: SidebarOutlineView.self, in: sidebar) else {
+					return false
+				}
+				return outline.nodeStore.item(for: .tab(tab2.id)) != nil
+			},
+			"SidebarOutlineView must mount both tabs"
+		)
+		guard let outline = RealWindowTestDriver.findSubview(ofType: SidebarOutlineView.self, in: sidebar),
+		      let item1 = outline.nodeStore.item(for: .tab(tab1.id)),
+		      let item2 = outline.nodeStore.item(for: .tab(tab2.id)) else {
+			preconditionFailure("Expected mounted SidebarOutlineView and tab items")
+		}
+		driver.flushLayoutAndDisplay()
+
+		let row1 = outline.row(forItem: item1)
+		let row2 = outline.row(forItem: item2)
+		guard let cell1 = outline.view(atColumn: 0, row: row1, makeIfNecessary: false) as? SidebarTabRowCellView,
+		      let cell2 = outline.view(atColumn: 0, row: row2, makeIfNecessary: false) as? SidebarTabRowCellView else {
+			preconditionFailure("Expected live SidebarTabRowCellView instances for tab1 and tab2")
+		}
+
+		// Part A: Commit inline rename with Enter resigns first responder cleanly.
+		var committedTitle: String?
+		var webFocusRestoredOnEnter = false
+		cell1.onCommitRename = { _, title in committedTitle = title }
+		cell1.onRestoreWebFocus = { webFocusRestoredOnEnter = true }
+		cell1.beginInlineRename()
+		driver.pumpMainRunLoop(for: 0.01)
+		guard let editor1 = cell1.inlineRenameField.currentEditor() as? NSTextView else {
+			preconditionFailure("Active inline rename on cell1 must install an NSTextView field editor")
+		}
+		precondition(arcWindow.firstResponder === editor1, "cell1 field editor must be window firstResponder during rename")
+
+		cell1.inlineRenameField.stringValue = "Updated Spec"
+		let enterHandled = cell1.control(cell1.inlineRenameField, textView: editor1, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+		precondition(enterHandled, "Enter must be handled by inline rename delegate")
+		precondition(!cell1.isRenaming, "cell1 must exit renaming state on Enter")
+		precondition(committedTitle == "Updated Spec", "Enter must commit edited title (got \(committedTitle ?? "nil"))")
+		precondition(webFocusRestoredOnEnter, "Enter must request web-focus restoration")
+		precondition(
+			arcWindow.firstResponder !== cell1.inlineRenameField && arcWindow.firstResponder !== cell1.inlineRenameField.currentEditor(),
+			"Enter must resign first responder from inlineRenameField"
+		)
+
+		// Part B: Cancel inline rename with Escape resigns first responder cleanly.
+		var cancelledID: UUID?
+		var webFocusRestoredOnEscape = false
+		cell2.onCancelRename = { id in cancelledID = id }
+		cell2.onRestoreWebFocus = { webFocusRestoredOnEscape = true }
+		cell2.beginInlineRename()
+		driver.pumpMainRunLoop(for: 0.01)
+		guard let editor2 = cell2.inlineRenameField.currentEditor() as? NSTextView else {
+			preconditionFailure("Active inline rename on cell2 must install an NSTextView field editor")
+		}
+		precondition(arcWindow.firstResponder === editor2, "cell2 field editor must be window firstResponder during rename")
+
+		let escHandled = cell2.control(cell2.inlineRenameField, textView: editor2, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+		precondition(escHandled, "Escape must be handled by inline rename delegate")
+		precondition(!cell2.isRenaming, "cell2 must exit renaming state on Escape")
+		precondition(cancelledID == tab2.id, "Escape must fire cancel callback for tab2")
+		precondition(webFocusRestoredOnEscape, "Escape must request web-focus restoration")
+		precondition(
+			arcWindow.firstResponder !== cell2.inlineRenameField && arcWindow.firstResponder !== cell2.inlineRenameField.currentEditor(),
+			"Escape must resign first responder from inlineRenameField"
 		)
 	}
 }

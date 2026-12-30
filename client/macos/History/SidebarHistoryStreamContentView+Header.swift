@@ -159,19 +159,19 @@ extension SidebarHistoryStreamContentView {
 					.font(.system(size: 11, weight: .medium))
 					.foregroundColor(Color.red.opacity(colors.isDark ? 0.88 : 0.82))
 				}
-			} else {
-				Button("Reset") {
-					if let anim = HistoryLayoutMetrics.expandAnimation(reduceMotion: reduceMotion) {
-						withAnimation(anim) { filterState.resetAllViewOptions() }
-					} else {
-						filterState.resetAllViewOptions()
-					}
-				}
-				.buttonStyle(.plain)
-				.focusable(false)
-				.font(.system(size: 11, weight: .medium))
-				.foregroundColor(secondaryInk)
 			}
+
+			Button("Reset") {
+				if let anim = HistoryLayoutMetrics.expandAnimation(reduceMotion: reduceMotion) {
+					withAnimation(anim) { filterState.resetAllViewOptions() }
+				} else {
+					filterState.resetAllViewOptions()
+				}
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.font(.system(size: 11, weight: .medium))
+			.foregroundColor(secondaryInk)
 		}
 		.padding(.horizontal, 4)
 		.padding(.top, 1)

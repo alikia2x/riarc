@@ -182,6 +182,18 @@ enum WindowEditableTextFocusCoordinator {
 			return false
 		}
 
+		if event.type == .leftMouseDown,
+		   let spaceHeader = nearestAncestor(of: owningControl, as: SpaceHeaderView.self),
+		   spaceHeader.isRenaming,
+		   owningControl === spaceHeader.inlineRenameField,
+		   !spaceHeader.leadingGlyphView.isHidden {
+			let pointInPill = spaceHeader.pillView.convert(event.locationInWindow, from: nil)
+			let iconHitRect = spaceHeader.leadingGlyphView.frame.insetBy(dx: -4, dy: -4)
+			if iconHitRect.contains(pointInPill) {
+				return false
+			}
+		}
+
 		if let layout = window.contentView as? ArcLayoutContainerView,
 		   layout.overlayController.shouldExemptEditableTextResign(
 			owningControl: owningControl,
@@ -198,6 +210,17 @@ enum WindowEditableTextFocusCoordinator {
 		}
 
 		return window.makeFirstResponder(nil)
+	}
+
+	private static func nearestAncestor<T: NSView>(of view: NSView, as type: T.Type) -> T? {
+		var cursor: NSView? = view
+		while let current = cursor {
+			if let match = current as? T {
+				return match
+			}
+			cursor = current.superview
+		}
+		return nil
 	}
 
 	private static func hasAncestor(of view: NSView, matching predicate: (NSView) -> Bool) -> Bool {

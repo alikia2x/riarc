@@ -468,8 +468,15 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 	static let fixedContentSize = NSSize(width: 720, height: 560)
 	private static let toolbarIdentifier = NSToolbar.Identifier("org.riarc.settings.toolbar")
 
-	let preferences: BrowserPreferences
-	let viewModel: SettingsViewModel
+	static func shared(for preferences: BrowserPreferences) -> SettingsWindowController {
+		if shared.preferences !== preferences {
+			shared.rebindPreferences(preferences)
+		}
+		return shared
+	}
+
+	private(set) var preferences: BrowserPreferences
+	private(set) var viewModel: SettingsViewModel
 	private let hostingView: NSHostingView<SettingsRootView>
 	private let toolbar: NSToolbar
 	private var hasCenteredWindow = false
@@ -478,6 +485,23 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		didSet {
 			viewModel.actionDelegate = actionDelegate
 		}
+	}
+
+	private func rebindPreferences(_ newPreferences: BrowserPreferences) {
+		preferences = newPreferences
+		let nextViewModel = SettingsViewModel(preferences: newPreferences)
+		nextViewModel.actionDelegate = actionDelegate
+		nextViewModel.onSelectTab = { [weak self] tab in
+			self?.applySelectedTab(tab, animated: true)
+		}
+		nextViewModel.onRequestCreateProfileModal = { [weak self] in
+			self?.presentCreateProfileModal()
+		}
+		nextViewModel.onRequestDeleteProfileModal = { [weak self] profile, confirmDelete in
+			self?.presentDeleteProfileModal(profile: profile, onConfirm: confirmDelete)
+		}
+		viewModel = nextViewModel
+		hostingView.rootView = SettingsRootView(viewModel: nextViewModel)
 	}
 
 	init(

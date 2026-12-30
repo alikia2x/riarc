@@ -17,10 +17,16 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 	var isOutgoingTransition: Bool = false
 
 	private var cancellables: Set<AnyCancellable> = []
+	private var pendingCombineSyncGeneration: UInt64 = 0
+	private var lastSyncedGeneration: UInt64 = 0
 	private var currentTheme: SpaceTheme = .default
 	var renameState = SidebarSpaceRenameState()
 	var didFinishInlineSession = false
 	var suppressCommitOnFocusLossForPicker = false
+	var wasAnyPickerOpen = false
+	var wasMenuOpen = false
+	var lastSingleClickToggledPinnedSpaceID: UUID?
+	var lastSingleClickPinnedTimestamp: TimeInterval = 0
 	private var lastObservedSpaceID: UUID?
 
 	var isHovered: Bool = false
@@ -136,7 +142,7 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		pillView.addSubview(ellipsisButton)
 
 		menuController.onStateChanged = { [weak self] in
-			self?.syncAppearance(animated: true)
+			self?.handleMenuControllerStateChanged()
 		}
 		menuController.onRequestRename = { [weak self] in
 			guard let self, let space = self.activeSpace else { return }
@@ -153,6 +159,7 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
 			menuController.dismissAllPickers(commitTheme: false, in: self)
+			lastSingleClickToggledPinnedSpaceID = nil
 			isHovered = false
 			isEllipsisHovered = false
 			isDoneHovered = false
@@ -196,8 +203,15 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 			lastObservedSpaceID = model.snapshot.activeSpace?.id
 
 			model.objectWillChange
-				.receive(on: RunLoop.main)
-				.sink { [weak self] _ in DispatchQueue.main.async { self?.syncFromModel() } }
+				.sink { [weak self] _ in
+					guard let self else { return }
+					self.pendingCombineSyncGeneration &+= 1
+					let gen = self.pendingCombineSyncGeneration
+					DispatchQueue.main.async { [weak self] in
+						guard let self, self.lastSyncedGeneration < gen else { return }
+						self.syncFromModel()
+					}
+				}
 				.store(in: &cancellables)
 			model.$popoverDismissToken
 				.dropFirst()
@@ -223,8 +237,8 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 			model.$pendingRenameSpaceID
 				.sink { [weak self] _ in self?.consumePendingRenameIfNeeded() }
 				.store(in: &cancellables)
+			syncFromModel()
 		}
-		syncFromModel()
 		consumePendingRenameIfNeeded()
 	}
 
@@ -237,9 +251,11 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 	}
 
 	func syncFromModel() {
+		lastSyncedGeneration = pendingCombineSyncGeneration
 		let currentSpace = activeSpace
 		if lastObservedSpaceID != currentSpace?.id {
 			lastObservedSpaceID = currentSpace?.id
+			lastSingleClickToggledPinnedSpaceID = nil
 			renameState.sync(activeSpace: currentSpace)
 			isDoneHovered = false
 			menuController.dismissAllPickers(commitTheme: false, in: self)
@@ -267,11 +283,11 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		let renaming = renameState.isRenaming
 
 		let hasIcon = !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-		if hasPinnedItems && (model?.snapshot.isPinnedSectionCollapsed == true) {
+		if !renaming && hasPinnedItems && (model?.snapshot.isPinnedSectionCollapsed == true) {
 			leadingGlyphView.isHidden = false
 			leadingGlyphView.mode = .chevronRight
 			leadingGlyphView.tintColor = colors.spaceHeaderText
-		} else if hasPinnedItems && isHovered && !renaming {
+		} else if !renaming && hasPinnedItems && isHovered {
 			leadingGlyphView.isHidden = false
 			leadingGlyphView.mode = .chevronDown
 			leadingGlyphView.tintColor = colors.spaceHeaderText

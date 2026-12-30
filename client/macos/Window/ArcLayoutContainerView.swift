@@ -15,6 +15,7 @@ final class ArcLayoutContainerView: NSView {
 	static let windowBorderWidth: CGFloat = ArcLayoutChromeController.windowBorderWidth
 	static let windowCornerRadius: CGFloat = ArcLayoutChromeController.windowCornerRadius
 	static let modernWindowCornerRadius: CGFloat = ArcLayoutChromeController.modernWindowCornerRadius
+	static let sidebarPresentationDidChangeNotification = Notification.Name("RiArcSidebarPresentationDidChange")
 
 	static func windowCornerMaskCapInset(for cornerRadius: CGFloat) -> CGFloat {
 		ArcLayoutChromeController.windowCornerMaskCapInset(for: cornerRadius)
@@ -113,6 +114,9 @@ final class ArcLayoutContainerView: NSView {
 	var isLibraryTransitionAnimating: Bool { libraryAnimation != nil }
 	private var isClosingLibraryFromApply = false
 	private(set) var isHTML5FullScreen = false
+	private var popoverObservers: [NSObjectProtocol] = []
+	private var fullScreenObservers: [NSObjectProtocol] = []
+	private var activeOwnedPopoverIDs: Set<ObjectIdentifier> = []
 
 	var isLibraryStageDismissOverlayVisible: Bool { !libraryStageDismissOverlay.isHidden }
 	var usesPerPaneBezelProgress: Bool { chromeController.usesPerPaneBezelProgress(stage: stage) }
@@ -203,6 +207,14 @@ final class ArcLayoutContainerView: NSView {
 		stage.onBackdropVisibilityChanged = { [weak self] in
 			self?.syncStageChromeVisibility()
 		}
+		stage.onPeekPresentationChanged = { [weak self] in
+			self?.updateSidebarResizeHandleLayout()
+		}
+		stage.findModel.onFirstResponderChanged = { [weak self] isFirstResponder in
+			self?.overlayController.syncFindBarFirstResponderFocusLock(
+				isFindFieldFirstResponder: isFirstResponder
+			)
+		}
 	}
 
 	private func wireSidebarAndOverlayCallbacks() {
@@ -233,6 +245,15 @@ final class ArcLayoutContainerView: NSView {
 				presentation: self.presentation,
 				theme: self.activeTheme
 			)
+			let shouldLockFolderPreview = anchor != nil
+				&& !self.overlayController.folderPreviewOverlay.isHidden
+				&& !self.presentation.pinned
+				&& self.presentation.visible
+			if shouldLockFolderPreview {
+				self.overlayController.acquireSidebarAutoHideLock(.folderPreview)
+			} else {
+				self.overlayController.releaseSidebarAutoHideLock(.folderPreview)
+			}
 		}
 		overlayController.wireOverlayCallbacks(
 			sidebar: sidebar,
@@ -243,6 +264,15 @@ final class ArcLayoutContainerView: NSView {
 				self?.sidebar.model.closeLibrary()
 			}
 		)
+		let existingAuxCheck = sidebar.isPointInAuxiliaryOverlay
+		sidebar.isPointInAuxiliaryOverlay = { [weak self] pointInWindow in
+			if existingAuxCheck?(pointInWindow) == true {
+				return true
+			}
+			guard let self else { return false }
+			return self.isWindowPointInsideOwnedPopoverOrPanel(pointInWindow)
+		}
+		installPopoverObservers()
 		sidebar.model.onLibraryPresentationChanged = { [weak self] presented in
 			self?.handleLibraryPresentationChanged(presented)
 		}
@@ -281,7 +311,110 @@ final class ArcLayoutContainerView: NSView {
 
 	override func viewDidMoveToWindow() {
 		super.viewDidMoveToWindow()
+		installFullScreenObservers(for: window)
 		syncWindowCornerChrome()
+	}
+
+	private func isWindowPointInsideOwnedPopoverOrPanel(_ pointInWindow: NSPoint) -> Bool {
+		guard let window, let children = window.childWindows, !children.isEmpty else {
+			return false
+		}
+		let screenPoint = window.convertPoint(toScreen: pointInWindow)
+		for child in children where child.isVisible && !child.ignoresMouseEvents {
+			if child.frame.contains(screenPoint) {
+				return true
+			}
+		}
+		return false
+	}
+
+	private func installPopoverObservers() {
+		removePopoverObservers()
+		let center = NotificationCenter.default
+		let didShow = center.addObserver(
+			forName: NSPopover.didShowNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] notification in
+			guard let self,
+			      let popover = notification.object as? NSPopover,
+			      let window = self.window,
+			      popover.contentViewController?.view.window?.parent === window else {
+				return
+			}
+			guard !self.presentation.pinned && self.presentation.visible else { return }
+			let id = ObjectIdentifier(popover)
+			if self.activeOwnedPopoverIDs.insert(id).inserted {
+				self.overlayController.acquireSidebarAutoHideLock(.custom("ownedPopover:\(UInt(bitPattern: id))"))
+			}
+		}
+		let didClose = center.addObserver(
+			forName: NSPopover.didCloseNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] notification in
+			guard let self, let popover = notification.object as? NSPopover else { return }
+			let id = ObjectIdentifier(popover)
+			if self.activeOwnedPopoverIDs.remove(id) != nil {
+				self.overlayController.releaseSidebarAutoHideLock(.custom("ownedPopover:\(UInt(bitPattern: id))"))
+			}
+		}
+		popoverObservers = [didShow, didClose]
+	}
+
+	private func removePopoverObservers() {
+		popoverObservers.forEach { NotificationCenter.default.removeObserver($0) }
+		popoverObservers.removeAll()
+		for id in activeOwnedPopoverIDs {
+			overlayController.releaseSidebarAutoHideLock(.custom("ownedPopover:\(UInt(bitPattern: id))"))
+		}
+		activeOwnedPopoverIDs.removeAll()
+	}
+
+	private func installFullScreenObservers(for window: NSWindow?) {
+		fullScreenObservers.forEach { NotificationCenter.default.removeObserver($0) }
+		fullScreenObservers.removeAll()
+		chromeController.setNativeFullScreenTransition(nil)
+		guard let window else { return }
+		let center = NotificationCenter.default
+		fullScreenObservers = [
+			center.addObserver(
+				forName: NSWindow.willEnterFullScreenNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				guard let self else { return }
+				self.chromeController.setNativeFullScreenTransition(true)
+				self.syncWindowCornerChrome()
+			},
+			center.addObserver(
+				forName: NSWindow.didEnterFullScreenNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				guard let self else { return }
+				self.chromeController.setNativeFullScreenTransition(nil)
+				self.syncWindowCornerChrome()
+			},
+			center.addObserver(
+				forName: NSWindow.willExitFullScreenNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				guard let self else { return }
+				self.chromeController.setNativeFullScreenTransition(false)
+				self.syncWindowCornerChrome()
+			},
+			center.addObserver(
+				forName: NSWindow.didExitFullScreenNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				guard let self else { return }
+				self.chromeController.setNativeFullScreenTransition(nil)
+				self.syncWindowCornerChrome()
+			}
+		]
 	}
 
 	override func viewDidChangeBackingProperties() {
@@ -318,6 +451,9 @@ final class ArcLayoutContainerView: NSView {
 		isHTML5FullScreen = active
 		if active {
 			overlayController.setHTML5FullScreen(true, sidebar: sidebar)
+			overlayController.permissionPopoverController.dismiss()
+			overlayController.toastController.dismissToast(animated: false)
+			overlayController.releaseAllFocusLocks(restoreWebFocusIfAppropriate: false)
 			sidebar.isHidden = true
 			sidebarResizeHandle.isHidden = true
 		} else {
@@ -333,6 +469,12 @@ final class ArcLayoutContainerView: NSView {
 		)
 		stage.setHTML5FullScreen(active, targetItemID: targetItemID)
 		syncStageChromeVisibility()
+		if changed {
+			NotificationCenter.default.post(
+				name: Self.sidebarPresentationDidChangeNotification,
+				object: self
+			)
+		}
 		if changed || bounds.width > 0 {
 			needsLayout = true
 			if bounds.width > 0 && bounds.height > 0 {
@@ -569,6 +711,8 @@ final class ArcLayoutContainerView: NSView {
 		let previousWidth = animatedSidebarWidth
 			?? self.presentation.effectiveWidth(containerWidth: bounds.width > 0 ? bounds.width : nil)
 		let targetWidth = resolvedPresentation.effectiveWidth(containerWidth: bounds.width > 0 ? bounds.width : nil)
+		let previousVisible = self.presentation.visible
+		let previousPinned = self.presentation.pinned
 		let geometryChanged = self.presentation.width != resolvedPresentation.width
 			|| self.presentation.pinned != resolvedPresentation.pinned
 			|| self.presentation.libraryPresented != resolvedPresentation.libraryPresented
@@ -658,6 +802,12 @@ final class ArcLayoutContainerView: NSView {
 		updateSidebarResizeHandleLayout()
 		if stage.permissionModel.isPresented {
 			syncPermissionPopover()
+		}
+		if previousVisible != resolvedPresentation.visible || previousPinned != resolvedPresentation.pinned {
+			NotificationCenter.default.post(
+				name: Self.sidebarPresentationDidChangeNotification,
+				object: self
+			)
 		}
 	}
 
@@ -829,6 +979,7 @@ final class ArcLayoutContainerView: NSView {
 	private func updateSidebarResizeHandleLayout(invalidateCursorRects: Bool = true) {
 		let shouldShow = !isHTML5FullScreen
 			&& !presentation.libraryPresented
+			&& !stage.peekModel.isPresented
 			&& presentation.visible
 		let visibilityChanged = (sidebarResizeHandle.isHidden == shouldShow)
 		sidebarResizeHandle.isHidden = !shouldShow
@@ -857,6 +1008,9 @@ final class ArcLayoutContainerView: NSView {
 	}
 
 	deinit {
+		removePopoverObservers()
+		fullScreenObservers.forEach { NotificationCenter.default.removeObserver($0) }
+		fullScreenObservers.removeAll()
 		overlayController.teardown()
 		dockingAnimation?.stop()
 		libraryAnimation?.stop()
@@ -886,7 +1040,18 @@ extension ArcLayoutContainerView: SidebarLayoutDelegate {
 		isResizingSidebar = resizing
 		var p = presentation
 		p.interacting = isResizingSidebar || isDraggingSidebarItem || overlayController.hasExternalSidebarAutoHideLock
-		apply(p, animated: false)
+		if !resizing && !p.pinned && !p.interacting && p.hasActiveTab && p.hovered {
+			let shouldRetain: Bool
+			if window?.isVisible == true {
+				shouldRetain = sidebar.shouldRetainHover(forTargetSidebarWidth: p.width)
+			} else {
+				shouldRetain = sidebar.shouldRetainHoverAfterInlineURLBar()
+			}
+			if !shouldRetain {
+				p.setHovered(false)
+			}
+		}
+		apply(p, animated: !resizing)
 	}
 
 	func sidebarDragInteractionChanged(_ dragging: Bool) {

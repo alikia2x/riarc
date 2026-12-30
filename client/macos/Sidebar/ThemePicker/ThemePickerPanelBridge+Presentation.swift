@@ -70,10 +70,19 @@ extension FloatingThemePickerPanelBridge.Coordinator {
 		panel.isMovableByWindowBackground = false
 		panel.animationBehavior = .none
 		panel.level = .popUpMenu
-		panel.collectionBehavior = [.transient, .ignoresCycle]
+		panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
 		panel.acceptsMouseMovedEvents = true
 		panel.shadowContainerView = cardContainer
 		panel.contentView = stageView
+		let panelOwnerID = ObjectIdentifier(panel)
+		panel.onKeyStatusChanged = { [weak parentWindow] isKey in
+			guard let parentWindow else { return }
+			AnchoredPanelPresenter.registerOwnedPanelKeyState(
+				ownerID: panelOwnerID,
+				parentWindow: parentWindow,
+				isKey: isKey
+			)
+		}
 		panel.onDismissRequest = { [weak self] in
 			self?.dismissPanel(updateBinding: true, animated: true)
 		}
@@ -96,10 +105,28 @@ extension FloatingThemePickerPanelBridge.Coordinator {
 		let shouldAnimate = NSApp.activationPolicy() != .prohibited
 			&& ArcMotion.shouldAnimate(window: parentWindow, animated: true)
 
+		AnchoredPanelPresenter.setExternalFloatingSidebarAutoHideLock(
+			ownerID: panelOwnerID,
+			parentWindow: parentWindow,
+			locked: true
+		)
 		panel.alphaValue = 1.0
 		parentWindow.addChildWindow(panel, ordered: .above)
 		if NSApp.activationPolicy() != .prohibited {
+			AnchoredPanelPresenter.registerOwnedPanelKeyState(
+				ownerID: panelOwnerID,
+				parentWindow: parentWindow,
+				isKey: true
+			)
 			panel.makeKeyAndOrderFront(nil)
+			if !panel.isKeyWindow {
+				AnchoredPanelPresenter.registerOwnedPanelKeyState(
+					ownerID: panelOwnerID,
+					parentWindow: parentWindow,
+					isKey: false,
+					restoreWebFocus: false
+				)
+			}
 		}
 		stageView.layoutSubtreeIfNeeded()
 
@@ -167,6 +194,20 @@ extension FloatingThemePickerPanelBridge.Coordinator {
 
 		if let closingPanel {
 			closingPanel.onDismissRequest = nil
+			closingPanel.onKeyStatusChanged = nil
+			if let closingParent {
+				let ownerID = ObjectIdentifier(closingPanel)
+				AnchoredPanelPresenter.registerOwnedPanelKeyState(
+					ownerID: ownerID,
+					parentWindow: closingParent,
+					isKey: false
+				)
+				AnchoredPanelPresenter.setExternalFloatingSidebarAutoHideLock(
+					ownerID: ownerID,
+					parentWindow: closingParent,
+					locked: false
+				)
+			}
 			let isHeadlessProhibited = NSApp.activationPolicy() == .prohibited
 			let shouldAnimateExit = animated
 				&& !isHeadlessProhibited

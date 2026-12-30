@@ -130,6 +130,9 @@ final class SpaceBarMenuAndPickerController {
 			onReset: { [weak self, weak bar] in
 				self?.dismissIconPicker(in: bar)
 				bar?.model?.updateSpaceTheme(spaceID, theme: space.theme, iconName: "")
+			},
+			onPreferredSizeChange: { [weak self] newSize in
+				self?.iconPickerPresenter?.resizeCard(to: newSize, preservingTopEdge: false)
 			}
 		)
 		.background(
@@ -146,9 +149,11 @@ final class SpaceBarMenuAndPickerController {
 		hosting.sizingOptions = []
 		hosting.safeAreaRegions = []
 		let fitting = hosting.fittingSize
+		let initialTab = SidebarIconPickerLayout.resolvedInitialTab(for: space.iconName)
+		let preferredSize = SidebarIconPickerLayout.preferredSize(for: initialTab, hasFolderTint: false)
 		let cardSize = NSSize(
-			width: max(SidebarIconPickerLayout.popoverWidth, fitting.width.rounded(.up)),
-			height: max(260, fitting.height.rounded(.up))
+			width: max(preferredSize.width, fitting.width.rounded(.up)),
+			height: max(preferredSize.height, fitting.height.rounded(.up))
 		)
 
 		let anchorInWindow = anchorView.convert(anchorView.bounds, to: nil)
@@ -223,10 +228,13 @@ final class SpaceBarMenuAndPickerController {
 				guard let self else { return }
 				if self.suppressThemeCommit {
 					self.suppressThemeCommit = false
+					self.themePickerSpaceID = nil
 					bar?.model?.previewTheme(nil)
 					return
 				}
-				bar?.model?.updateSpaceTheme(spaceID, theme: finalTheme, iconName: nil)
+				guard let targetSpaceID = self.themePickerSpaceID else { return }
+				self.themePickerSpaceID = nil
+				bar?.model?.updateSpaceTheme(targetSpaceID, theme: finalTheme, iconName: nil)
 			}
 		)
 
@@ -285,28 +293,33 @@ final class SpaceBarMenuAndPickerController {
 
 	private func dismissThemePicker(commit: Bool, in bar: SpaceBarView?) {
 		guard themePickerPresenter != nil else { return }
+		let targetSpaceID = themePickerSpaceID
+		let committedTheme = pendingDraftTheme
 		suppressThemeCommit = !commit
-		if !commit {
-			bar?.model?.previewTheme(nil)
-		}
+		themePickerSpaceID = nil
 		themePickerPresenter?.hide(notify: false)
 		themePickerPresenter = nil
-		themePickerSpaceID = nil
 		if iconPickerPresenter == nil {
 			activePickerSpaceID = nil
 		}
 		bar?.syncSlotViewsAppearance()
+		if commit, let targetSpaceID {
+			bar?.model?.updateSpaceTheme(targetSpaceID, theme: committedTheme, iconName: nil)
+		} else if !commit {
+			bar?.model?.previewTheme(nil)
+		}
 	}
 
 	private static func pickerPanelConfiguration(cornerRadius: CGFloat) -> AnchoredPanelConfiguration {
 		var config = AnchoredPanelConfiguration()
 		config.level = .popUpMenu
 		config.keyWithoutMain = true
+		config.dismissOnParentResignKey = false
 		config.hidesOnDeactivate = true
 		config.attachesAsChildWindow = true
 		config.locksFloatingSidebarAutoHide = true
 		config.shadowStyle = .evenOddCutout(padding: 24, cornerRadius: cornerRadius)
-		config.dismissMode = .outsideCardOrEscape
+		config.dismissMode = .outsideCardClickOnly
 		return config
 	}
 }

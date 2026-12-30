@@ -150,6 +150,7 @@ final class OutlineRowItem: NSObject {
 struct SidebarOutlineParentDiff {
 	let parent: OutlineRowItem?
 	let removedIndices: IndexSet
+	let movedIndices: [(from: Int, to: Int)]
 	let insertedIndices: IndexSet
 	let needsParentReload: Bool
 }
@@ -299,11 +300,25 @@ final class SidebarOutlineNodeStore {
 				inserted.insert(idx)
 			}
 		}
+		let needsReload = keptOldOrder != keptNewOrder
+		var moves: [(from: Int, to: Int)] = []
+		if needsReload {
+			var working = keptOldOrder
+			for targetIdx in keptNewOrder.indices {
+				let desired = keptNewOrder[targetIdx]
+				if let currentIdx = working.firstIndex(of: desired), currentIdx != targetIdx {
+					moves.append((from: currentIdx, to: targetIdx))
+					let moved = working.remove(at: currentIdx)
+					working.insert(moved, at: targetIdx)
+				}
+			}
+		}
 		return SidebarOutlineParentDiff(
 			parent: parent,
 			removedIndices: removed,
+			movedIndices: moves,
 			insertedIndices: inserted,
-			needsParentReload: keptOldOrder != keptNewOrder
+			needsParentReload: needsReload
 		)
 	}
 
@@ -344,18 +359,21 @@ final class SidebarOutlineNodeStore {
 					}
 				case .split(_, let nodes):
 					let count = max(1, nodes.count)
+					let depth = nodes.first?.depth ?? 0
+					let indent = CGFloat(depth) * SidebarAppearance.folderIndentWidth
+					let containerWidth = max(1, rowWidth - indent)
 					let containerHeight = SidebarAppearance.rowHeight
 					if let slotIndex = nodes.firstIndex(where: { $0.id == itemID }) {
-						let innerWidth = max(1, rowWidth - 4 - CGFloat(max(0, count - 1)))
+						let innerWidth = max(1, containerWidth - 4 - CGFloat(max(0, count - 1)))
 						let segmentWidth = innerWidth / CGFloat(count)
 						let segmentHeight = max(1, containerHeight - 4)
-						let segmentX = outerPadding + 2 + CGFloat(slotIndex) * (segmentWidth + 1)
+						let segmentX = outerPadding + indent + 2 + CGFloat(slotIndex) * (segmentWidth + 1)
 						let segmentY = cursorY + halfSpacing + 2
 						return SidebarResolvedItemLayout(
 							rectInTabListContent: CGRect(x: segmentX, y: segmentY, width: segmentWidth, height: segmentHeight),
 							style: .splitHalf,
 							cornerRadius: max(6, SidebarAppearance.rowRadius - 2),
-							depth: 0
+							depth: depth
 						)
 					}
 					cursorY += containerHeight + spacing

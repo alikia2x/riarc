@@ -99,12 +99,12 @@ struct FavoritesCollectionViewHost: NSViewRepresentable {
 
 	func makeNSView(context: Context) -> FavoritesCollectionView {
 		let view = FavoritesCollectionView(frame: .zero)
-		view.bind(model: model, availableWidth: availableWidth)
+		view.bind(model: model, availableWidth: availableWidth, observeModelChanges: false)
 		return view
 	}
 
 	func updateNSView(_ nsView: FavoritesCollectionView, context: Context) {
-		nsView.bind(model: model, availableWidth: availableWidth)
+		nsView.bind(model: model, availableWidth: availableWidth, observeModelChanges: false)
 		nsView.syncFromModel(animated: true)
 	}
 

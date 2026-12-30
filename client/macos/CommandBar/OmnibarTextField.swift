@@ -176,12 +176,30 @@ enum OmnibarFieldEditor {
 /// Reusable borderless AppKit `NSTextField` subclass with responder lifecycle hooks
 /// and built-in IME composition state inspection.
 class OmnibarNSTextField: NSTextField {
+	static let willBecomeFirstResponderNotification = Notification.Name("RiArcOmnibarNSTextFieldWillBecomeFirstResponder")
+	static let didEndFocusNotification = Notification.Name("RiArcOmnibarNSTextFieldDidEndFocus")
+
 	var onMoveToWindow: ((OmnibarNSTextField) -> Void)?
 	var onWillFocus: ((NSResponder?) -> Void)?
 	var onDidBecomeFirstResponder: ((OmnibarNSTextField) -> Void)?
 
 	var hasActiveMarkedText: Bool {
 		IMECompositionGuard.hasActiveMarkedText(in: self)
+	}
+
+	override var isHidden: Bool {
+		didSet {
+			if isHidden && !oldValue {
+				NotificationCenter.default.post(name: Self.didEndFocusNotification, object: self)
+			}
+		}
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			NotificationCenter.default.post(name: Self.didEndFocusNotification, object: self)
+		}
 	}
 
 	override func viewDidMoveToWindow() {
@@ -198,9 +216,12 @@ class OmnibarNSTextField: NSTextField {
 
 	override func becomeFirstResponder() -> Bool {
 		onWillFocus?(window?.firstResponder)
+		NotificationCenter.default.post(name: Self.willBecomeFirstResponderNotification, object: self)
 		let became = super.becomeFirstResponder()
 		if became {
 			onDidBecomeFirstResponder?(self)
+		} else {
+			NotificationCenter.default.post(name: Self.didEndFocusNotification, object: self)
 		}
 		return became
 	}
@@ -662,9 +683,14 @@ struct OmnibarTextField: NSViewRepresentable {
 					isApplyingProgrammaticUpdate = false
 					return true
 				}
-				return false
+				return true
 			}
-			if commandSelector == #selector(NSResponder.moveRight(_:)),
+			if commandSelector == #selector(NSResponder.insertBacktab(_:)) {
+				return true
+			}
+			if (commandSelector == #selector(NSResponder.moveRight(_:))
+				|| commandSelector == #selector(NSResponder.moveToEndOfLine(_:))
+				|| commandSelector == #selector(NSResponder.moveToEndOfParagraph(_:))),
 			   !parent.inlineCompletionSuffix.isEmpty,
 			   parent.onCommitInlineCompletion?() == true {
 				let endLoc = (textView.string as NSString).length

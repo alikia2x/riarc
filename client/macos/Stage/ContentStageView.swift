@@ -257,7 +257,12 @@ final class StageWebHostView: NSView {
 	}
 
 	private func syncHostZOrder() {
-		let shouldPlaceDevToolsAbovePage = devtoolsState.isOpen && devtoolsState.isDocked && devtoolsState.hideInspectedContents
+		let hasValidInspectedBounds = devtoolsState.hasInspectedBounds
+			&& devtoolsState.inspectedBounds.width > 0
+			&& devtoolsState.inspectedBounds.height > 0
+		let shouldPlaceDevToolsAbovePage = devtoolsState.isOpen
+			&& devtoolsState.isDocked
+			&& (devtoolsState.hideInspectedContents || !hasValidInspectedBounds)
 		guard let dtIndex = subviews.firstIndex(where: { $0 === devtoolsHostView }),
 		      let pageIndex = subviews.firstIndex(where: { $0 === pageHostView }) else {
 			return
@@ -409,7 +414,15 @@ final class StageOverlayHostView: NSView {
 		   !field.isHiddenOrHasHiddenAncestor {
 			findModel.pendingFocusRequest = false
 			window.makeFirstResponder(field)
-			field.currentEditor()?.selectAll(nil)
+			if let editor = field.currentEditor() as? NSTextView {
+				OmnibarFieldEditor.configureFieldEditor(editor, for: field)
+				if !IMECompositionGuard.hasActiveMarkedText(in: field) {
+					editor.selectAll(nil)
+				}
+			}
+			if field.currentEditor() != nil || window.firstResponder === field {
+				findModel.onFirstResponderChanged?(true)
+			}
 		} else {
 			findModel.pendingFocusRequest = true
 		}
@@ -564,6 +577,7 @@ final class ContentStageView: NSView {
 	var onSplitModeChanged: ((Bool) -> Void)?
 	var onSplitLayoutChanged: (() -> Void)?
 	var onBackdropVisibilityChanged: (() -> Void)?
+	var onPeekPresentationChanged: (() -> Void)?
 
 	override init(frame: NSRect) {
 		let webHost = StageWebHostView(frame: NSRect(origin: .zero, size: frame.size))
@@ -790,12 +804,17 @@ final class ContentStageView: NSView {
 	}
 
 	func setFindState(_ findState: TabFindState) {
-		if !findState.isVisible && overlayHostView.findModel.pendingFocusRequest {
-			overlayHostView.findModel.pendingFocusRequest = false
+		if !findState.isVisible {
+			if overlayHostView.findModel.pendingFocusRequest {
+				overlayHostView.findModel.pendingFocusRequest = false
+			}
+			overlayHostView.findModel.onFirstResponderChanged?(false)
 		}
 		guard overlayHostView.findModel.findState != findState else { return }
 		overlayHostView.findModel.findState = findState
-		overlayHostView.syncVisibilityAndLayout()
+		if !isHTML5FullScreen {
+			overlayHostView.syncVisibilityAndLayout()
+		}
 	}
 
 	func focusFindBar() {
@@ -893,6 +912,11 @@ final class ContentStageView: NSView {
 			for divider in splitDividerViews {
 				divider.isHidden = false
 			}
+		}
+		if active {
+			overlayHostView.isHidden = true
+		} else if !isCreateSpaceBackdropVisible {
+			overlayHostView.syncVisibilityAndLayout()
 		}
 		syncDeveloperModeBarAttachment()
 		needsLayout = true
@@ -1220,6 +1244,67 @@ final class ContentStageView: NSView {
 		applyDividerDragDelta(paneIndex: leftIndex, delta: deltaX)
 	}
 
+	static func resolvedHorizontalPaneWidths(
+		ratios: [Double],
+		availableWidth: CGFloat,
+		minPaneWidth: CGFloat = SplitGroupRecord.minPaneWidth
+	) -> [CGFloat] {
+		let count = ratios.count
+		guard count > 0 else { return [] }
+		guard availableWidth > 0 else { return Array(repeating: 0, count: count) }
+		let normalized = SplitGroupRecord.normalizedRatios(ratios, count: count)
+		let effectiveFloor = min(minPaneWidth, availableWidth / CGFloat(count))
+		var widths = normalized.map { availableWidth * CGFloat($0) }
+		var locked = Array(repeating: false, count: count)
+		while true {
+			var lockedSum: CGFloat = 0
+			var unlockedRatioSum: Double = 0
+			var newlyLocked = false
+			for index in 0..<count {
+				if locked[index] {
+					lockedSum += widths[index]
+				} else if widths[index] < effectiveFloor - 0.001 {
+					widths[index] = effectiveFloor
+					locked[index] = true
+					lockedSum += effectiveFloor
+					newlyLocked = true
+				} else {
+					unlockedRatioSum += normalized[index]
+				}
+			}
+			if !newlyLocked {
+				break
+			}
+			let remainingWidth = max(0, availableWidth - lockedSum)
+			let unlockedCount = locked.filter { !$0 }.count
+			for index in 0..<count where !locked[index] {
+				if unlockedRatioSum > 0 {
+					widths[index] = remainingWidth * CGFloat(normalized[index] / unlockedRatioSum)
+				} else if unlockedCount > 0 {
+					widths[index] = remainingWidth / CGFloat(unlockedCount)
+				} else {
+					widths[index] = 0
+				}
+			}
+		}
+
+		var rounded = Array(repeating: CGFloat(0), count: count)
+		var usedWidth: CGFloat = 0
+		let minRounded = effectiveFloor.rounded(.down)
+		for index in 0..<count {
+			if index == count - 1 {
+				rounded[index] = max(0, availableWidth - usedWidth)
+			} else {
+				let remainingPanesAfter = CGFloat(count - 1 - index)
+				let maxAllowed = max(minRounded, availableWidth - usedWidth - remainingPanesAfter * minRounded)
+				let candidate = min(maxAllowed, max(minRounded, widths[index].rounded()))
+				rounded[index] = candidate
+				usedWidth += candidate
+			}
+		}
+		return rounded
+	}
+
 	func applyDividerDragDelta(paneIndex: Int, delta: CGFloat) {
 		guard paneViews.count >= 2,
 		      splitRatios.indices.contains(paneIndex),
@@ -1228,6 +1313,16 @@ final class ContentStageView: NSView {
 		let containerBounds = splitContainerView.bounds.width > 0 ? splitContainerView.bounds : bounds
 		let totalAxis = (splitOrientation == .vertical) ? containerBounds.height : containerBounds.width
 		let availableAxis = max(1, totalAxis - totalDividerThickness)
+		if splitOrientation == .horizontal {
+			let clampedWidths = Self.resolvedHorizontalPaneWidths(
+				ratios: splitRatios,
+				availableWidth: availableAxis
+			)
+			let widthSum = clampedWidths.reduce(0, +)
+			if widthSum > 0 {
+				splitRatios = clampedWidths.map { Double($0 / widthSum) }
+			}
+		}
 		let deltaRatio = Double(delta / availableAxis)
 		let pairSum = splitRatios[paneIndex] + splitRatios[paneIndex + 1]
 		let minRatio = (splitOrientation == .horizontal)
@@ -1277,6 +1372,7 @@ final class ContentStageView: NSView {
 			}
 			peekContainerView.frame = bounds
 			if !wasPresented {
+				peekContainerView.updateAppearance()
 				peekContainerView.presentAnimated()
 			} else {
 				peekContainerView.syncVisibilityAndLayout()
@@ -1293,6 +1389,9 @@ final class ContentStageView: NSView {
 			}
 		} else {
 			peekContainerView.syncVisibilityAndLayout()
+		}
+		if wasPresented != isPresented {
+			onPeekPresentationChanged?()
 		}
 	}
 
@@ -1478,14 +1577,13 @@ final class ContentStageView: NSView {
 		}
 
 		let availableWidth = max(0, totalWidth - totalDividerThickness)
+		let paneWidths = Self.resolvedHorizontalPaneWidths(
+			ratios: normalized,
+			availableWidth: availableWidth
+		)
 		var x: CGFloat = 0
 		for (index, pane) in paneViews.enumerated() {
-			let paneWidth: CGFloat
-			if index == paneViews.count - 1 {
-				paneWidth = max(0, totalWidth - x)
-			} else {
-				paneWidth = max(0, (availableWidth * CGFloat(normalized[index])).rounded())
-			}
+			let paneWidth = paneWidths.indices.contains(index) ? paneWidths[index] : max(0, totalWidth - x)
 			let paneFrame = NSRect(x: x, y: 0, width: paneWidth, height: totalHeight)
 			if pane.frame != paneFrame {
 				pane.frame = paneFrame

@@ -9,6 +9,7 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 	}
 	var onHighlightChanged: ((SidebarHighlightTarget?) -> Void)?
 	var onRequestInlineRename: ((UUID) -> Void)?
+	var onMenuDidClose: (() -> Void)?
 
 	private var activeActions: [() -> Void] = []
 	private let iconPicker = SidebarOutlineIconPickerPresenter()
@@ -21,6 +22,9 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 	func menuDidClose(_ menu: NSMenu) {
 		isMenuOpen = false
 		onHighlightChanged?(nil)
+		DispatchQueue.main.async { [weak self] in
+			self?.onMenuDidClose?()
+		}
 	}
 
 	// MARK: - Entry Points
@@ -35,7 +39,15 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 		return menu
 	}
 
-	func buildSplitMenu(groupID: UUID, groupNodes: [SidebarTreeNode], clickedNode: SidebarTreeNode, anchorView: NSView, theme: SpaceTheme, appearance: NSAppearance) -> NSMenu? {
+	func buildSplitMenu(
+		groupID: UUID,
+		groupNodes: [SidebarTreeNode],
+		clickedNode: SidebarTreeNode,
+		anchorView: NSView,
+		anchorViewForPane: ((UUID) -> NSView?)? = nil,
+		theme: SpaceTheme,
+		appearance: NSAppearance
+	) -> NSMenu? {
 		guard let model else { return nil }
 		activeActions.removeAll()
 		let menu = NSMenu(title: "Split Options"); menu.autoenablesItems = false; menu.delegate = self
@@ -63,7 +75,8 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 			paneItem.image = SidebarTabMenuIconImage.image(for: pane)
 			let sub = NSMenu(title: pane.title)
 			sub.autoenablesItems = false
-			appendSplitPaneSubmenuItems(to: sub, pane: pane, model: model, anchorView: anchorView, theme: theme, appearance: appearance)
+			let paneAnchor = anchorViewForPane?(pane.id) ?? anchorView
+			appendSplitPaneSubmenuItems(to: sub, pane: pane, model: model, anchorView: paneAnchor, theme: theme, appearance: appearance)
 			paneItem.submenu = sub
 			menu.addItem(paneItem)
 		}

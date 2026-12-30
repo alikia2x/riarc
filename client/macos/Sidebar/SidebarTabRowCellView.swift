@@ -59,6 +59,7 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 	var onToggleMute: ((UUID) -> Void)?, onCloseItem: ((UUID) -> Void)?, onRemovePinned: ((UUID) -> Void)?
 	var onMiddleClick: ((UUID) -> Void)?, onCommitRename: ((UUID, String?) -> Void)?, onCancelRename: ((UUID) -> Void)?
+	var onRestoreWebFocus: (() -> Void)?
 
 	private let pillView = NSView(frame: .zero), splitPreviewDivider = NSView(frame: .zero), splitPreviewSlot = NSView(frame: .zero)
 	private let cautionBorderView = SidebarCautionBorderView(frame: .zero), faviconView = TabRowGlyphView(frame: .zero)
@@ -141,7 +142,14 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 	override func prepareForReuse() {
 		super.prepareForReuse()
 		isRowHovered = false; isFaviconHovered = false; isTrailingHovered = false
-		if isRenaming { isRenaming = false; inlineRenameField.isHidden = true }
+		resetTrailingButtonHover(audioButton)
+		resetTrailingButtonHover(closeButton)
+		if isRenaming {
+			didFinishRename = true
+			isRenaming = false
+			inlineRenameField.isHidden = true
+			resignInlineRenameFirstResponderIfNeeded()
+		}
 		cancelAllTooltips()
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
@@ -153,13 +161,42 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		CATransaction.commit()
 	}
 
+	private func resetTrailingButtonHover(_ button: SidebarTrailingIconButton) {
+		if let synthetic = NSEvent.otherEvent(
+			with: .applicationDefined,
+			location: .zero,
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: 0,
+			context: nil,
+			subtype: 0,
+			data1: 0,
+			data2: 0
+		) {
+			button.mouseExited(with: synthetic)
+		}
+		button.layer?.backgroundColor = NSColor.clear.cgColor
+	}
+
+	private func resignInlineRenameFirstResponderIfNeeded() {
+		guard let window = inlineRenameField.window else { return }
+		if window.firstResponder === inlineRenameField || window.firstResponder === inlineRenameField.currentEditor() {
+			window.makeFirstResponder(nil)
+		}
+	}
+
 	func configure(node: SidebarTreeNode, context: SidebarOutlineRenderContext, isHovered: Bool) {
 		let sameNode = self.node?.id == node.id
 		self.node = node
 		self.context = context
 		self.isRowHovered = isHovered
 		if !isHovered { isFaviconHovered = false; isTrailingHovered = false }
-		if !sameNode && isRenaming { isRenaming = false; inlineRenameField.isHidden = true }
+		if !sameNode && isRenaming {
+			didFinishRename = true
+			isRenaming = false
+			inlineRenameField.isHidden = true
+			resignInlineRenameFirstResponderIfNeeded()
+		}
 		middleClickTarget.itemID = node.id
 		middleClickTarget.supportsMiddleClick = true
 		middleClickTarget.isDraggable = !isRenaming
@@ -178,6 +215,8 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		} else {
 			self.isFaviconHovered = false
 			self.isTrailingHovered = false
+			resetTrailingButtonHover(audioButton)
+			resetTrailingButtonHover(closeButton)
 		}
 		if prevRow != self.isRowHovered || prevFav != self.isFaviconHovered {
 			applyVisualState()
@@ -220,7 +259,7 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		}
 	}
 
-	func commitInlineRename() {
+	func commitInlineRename(resignFirstResponder: Bool = true) {
 		guard isRenaming, !didFinishRename, let id = node?.id else { return }
 		didFinishRename = true
 		isRenaming = false
@@ -228,16 +267,18 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		let trimmed = inlineRenameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 		applyVisualState()
 		needsLayout = true
+		if resignFirstResponder { resignInlineRenameFirstResponderIfNeeded() }
 		onCommitRename?(id, trimmed.isEmpty ? nil : trimmed)
 	}
 
-	func cancelInlineRename() {
+	func cancelInlineRename(resignFirstResponder: Bool = true) {
 		guard isRenaming, let id = node?.id else { return }
 		didFinishRename = true
 		isRenaming = false
 		middleClickTarget.isDraggable = true
 		applyVisualState()
 		needsLayout = true
+		if resignFirstResponder { resignInlineRenameFirstResponderIfNeeded() }
 		onCancelRename?(id)
 	}
 
@@ -256,12 +297,20 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		applyRenameSelectionStyle(to: field)
 	}
 
-	func controlTextDidEndEditing(_ obj: Notification) { commitInlineRename() }
+	func controlTextDidEndEditing(_ obj: Notification) { commitInlineRename(resignFirstResponder: false) }
 
 	func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
 		if textView.hasMarkedText() { return false }
-		if commandSelector == #selector(NSResponder.insertNewline(_:)) { commitInlineRename(); return true }
-		if commandSelector == #selector(NSResponder.cancelOperation(_:)) { cancelInlineRename(); return true }
+		if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+			commitInlineRename(resignFirstResponder: true)
+			onRestoreWebFocus?()
+			return true
+		}
+		if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+			cancelInlineRename(resignFirstResponder: true)
+			onRestoreWebFocus?()
+			return true
+		}
 		return false
 	}
 
@@ -347,6 +396,8 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 				foreground: active ? colors.activeTabSecondaryText : (node.isMuted ? colors.mutedText : colors.secondaryText),
 				hoverFill: colors.closeHover, accessibilityLabel: node.isMuted ? "Unmute Tab" : "Mute Tab"
 			)
+		} else {
+			resetTrailingButtonHover(audioButton)
 		}
 
 		let showClose = Self.shouldShowTrailingActionButton(isHovered: isRowHovered && !ctx.hasActiveDrag, isRenaming: isRenaming, isSplitDropTarget: splitDrop, isDraggedSource: isDragged)
@@ -359,6 +410,9 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 				foreground: active ? colors.activeTabSecondaryText : colors.closeIcon, hoverFill: colors.closeHover,
 				accessibilityLabel: isPinned ? (node.isLive ? "Close and Keep Pinned" : "Remove Pin") : "Archive Tab"
 			)
+		} else {
+			isTrailingHovered = false
+			resetTrailingButtonHover(closeButton)
 		}
 
 		splitPreviewDivider.isHidden = !splitDrop

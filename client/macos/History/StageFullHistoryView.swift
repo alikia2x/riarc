@@ -82,10 +82,17 @@ struct StageFullHistoryView: View {
 		)
 	}
 
+	var displayedTimelineSections: [HistoryDateTimelineSection] {
+		if let selectedMonthSectionID {
+			return timelineSections.filter { $0.id == selectedMonthSectionID }
+		}
+		return timelineSections
+	}
+
 	var visibleOrderedEntryIDs: [String] {
 		HistoryBrowserEngine.visibleOrderedEntryIDs(
 			viewMode: filterState.viewMode,
-			timelineSections: timelineSections,
+			timelineSections: displayedTimelineSections,
 			siteGroups: siteGroups,
 			expandedSiteDomains: filterState.expandedSiteDomains
 		)
@@ -112,12 +119,20 @@ struct StageFullHistoryView: View {
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
 		.background(Color(nsColor: colors.stage))
+		.sidebarSurfaceColorScheme(isDark: colors.isDark)
 		.onAppear {
 			if NSApp?.activationPolicy() != .prohibited {
 				DispatchQueue.main.async {
 					isSearchFocused = true
 				}
 			}
+		}
+		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
+			selectedMonthSectionID = nil
+			filterState.resetForProfileChange()
+		}
+		.onValueChange(of: historyModel.entries.count) { _ in
+			filterState.selection.prune(keeping: Set(historyModel.entries.map(\.id)))
 		}
 		.onValueChange(of: filterState.rawSearchText) { _ in
 			syncBackendSearchQuery(immediate: false)

@@ -54,6 +54,11 @@ final class ThemePickerFrostedGlassView: NSVisualEffectView {
 				panel.appearance = target
 			}
 			panel.updateShadowAppearance(isDark: isDarkAppearance)
+		} else if let panel = window as? AnchoredPanel {
+			if panel.appearance?.name != target?.name {
+				panel.appearance = target
+			}
+			(panel.contentView as? AnchoredPanelStageView)?.updateShadowAppearance(isDark: isDarkAppearance)
 		}
 	}
 }

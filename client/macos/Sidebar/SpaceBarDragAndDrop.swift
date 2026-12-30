@@ -48,7 +48,41 @@ extension SpaceBarView {
 		if draggedSpaceID != nil {
 			endSpaceReorderDrag(commit: true)
 		} else {
-			model?.selectSpace(pressedID)
+			let trackPoint = spacesTrackView.convert(event.locationInWindow, from: nil)
+			if spacesTrackView.bounds.contains(trackPoint),
+			   let hitSlot = slotView(atTrackPoint: trackPoint),
+			   hitSlot.spaceID == pressedID {
+				model?.selectSpace(pressedID)
+			}
+		}
+	}
+
+	override func cancelOperation(_ sender: Any?) {
+		if draggedSpaceID != nil {
+			cancelSpaceReorderDrag(commit: false)
+		} else {
+			super.cancelOperation(sender)
+		}
+	}
+
+	func installSpaceReorderEscapeMonitor() {
+		removeSpaceReorderEscapeMonitor()
+		spaceReorderEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+			guard let self,
+			      self.draggedSpaceID != nil,
+			      event.keyCode == 53,
+			      event.window === self.window else {
+				return event
+			}
+			self.cancelSpaceReorderDrag(commit: false)
+			return nil
+		}
+	}
+
+	func removeSpaceReorderEscapeMonitor() {
+		if let monitor = spaceReorderEscapeMonitor {
+			NSEvent.removeMonitor(monitor)
+			spaceReorderEscapeMonitor = nil
 		}
 	}
 
@@ -95,6 +129,7 @@ extension SpaceBarView {
 		if let draggedView = slotViewsByID[spaceID] {
 			spacesTrackView.addSubview(draggedView, positioned: .above, relativeTo: nil)
 		}
+		installSpaceReorderEscapeMonitor()
 		layoutSubviewsAndSlots(animatedSiblings: false)
 		syncSlotViewsAppearance()
 		return true
@@ -121,11 +156,23 @@ extension SpaceBarView {
 		)
 		draggedOriginX = clampedX
 
+		// Keep visual 28pt icon strictly clamped inside the track while letting the logical
+		// reorder probe span the full slot range [firstSlot.minX, lastSlot.maxX], so Tier-3
+		// edge slots (index 0 and N-1) remain reachable even with 10+ Spaces.
+		let spanMinX = origins.first ?? 0
+		let spanMaxX: CGFloat = {
+			guard let lastOrigin = origins.last, let lastWidth = layout.itemWidths.last else {
+				return max(spanMinX, trackWidth)
+			}
+			return max(spanMinX, lastOrigin + lastWidth)
+		}()
+		let reorderCenterX = min(spanMaxX, max(spanMinX, dragStartSlotOriginX + lockedWidth * 0.5 + translationX))
+
 		let (updated, stepDelta) = Self.reorderedSpaceIDsDynamic(
 			currentOrder: orderedSpaceIDs,
 			activeSpaceID: activeSpaceID,
 			draggedID: draggedID,
-			draggedCenterX: clampedX + lockedWidth * 0.5,
+			draggedCenterX: reorderCenterX,
 			availableWidth: trackWidth
 		)
 		if stepDelta != 0 {
@@ -140,6 +187,7 @@ extension SpaceBarView {
 	}
 
 	func endSpaceReorderDrag(commit: Bool) {
+		removeSpaceReorderEscapeMonitor()
 		guard draggedSpaceID != nil else { return }
 		let finalOrder = orderedSpaceIDs
 		let originalOrder = model?.snapshot.spaces.map(\.id) ?? []

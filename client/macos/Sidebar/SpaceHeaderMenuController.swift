@@ -103,6 +103,9 @@ final class SpaceHeaderMenuController {
 			onReset: { [weak self, weak headerView] in
 				self?.dismissIconPicker()
 				headerView?.model?.updateSpaceTheme(space.id, theme: space.theme, iconName: "")
+			},
+			onPreferredSizeChange: { [weak self] newSize in
+				self?.iconPickerPresenter?.resizeCard(to: newSize, preservingTopEdge: true)
 			}
 		)
 		.background(
@@ -119,9 +122,11 @@ final class SpaceHeaderMenuController {
 		hosting.sizingOptions = []
 		hosting.safeAreaRegions = []
 		let fitting = hosting.fittingSize
+		let initialTab = SidebarIconPickerLayout.resolvedInitialTab(for: space.iconName)
+		let preferredSize = SidebarIconPickerLayout.preferredSize(for: initialTab, hasFolderTint: false)
 		let cardSize = NSSize(
-			width: max(SidebarIconPickerLayout.popoverWidth, fitting.width.rounded(.up)),
-			height: max(260, fitting.height.rounded(.up))
+			width: max(preferredSize.width, fitting.width.rounded(.up)),
+			height: max(preferredSize.height, fitting.height.rounded(.up))
 		)
 		let anchorInWindow = anchorView.convert(anchorView.bounds, to: nil)
 		let anchorInScreen = parentWindow.convertToScreen(anchorInWindow)
@@ -174,10 +179,11 @@ final class SpaceHeaderMenuController {
 				guard let self else { return }
 				if self.suppressThemeCommit {
 					self.suppressThemeCommit = false
+					self.themePickerSpaceID = nil
 					headerView?.model?.previewTheme(nil)
 					return
 				}
-				let targetID = self.themePickerSpaceID ?? space.id
+				guard let targetID = self.themePickerSpaceID else { return }
 				self.themePickerSpaceID = nil
 				headerView?.model?.updateSpaceTheme(targetID, theme: finalTheme, iconName: nil)
 			}
@@ -240,13 +246,17 @@ final class SpaceHeaderMenuController {
 	func dismissAllPickers(commitTheme: Bool, in headerView: SpaceHeaderView?) {
 		dismissIconPicker()
 		if themePickerPresenter != nil {
+			let targetID = themePickerSpaceID
+			let committed = pendingDraftTheme
 			suppressThemeCommit = !commitTheme
-			if !commitTheme {
-				headerView?.model?.scheduleDeferredThemePreviewClear()
-			}
+			themePickerSpaceID = nil
 			themePickerPresenter?.hide(notify: false)
 			themePickerPresenter = nil
-			themePickerSpaceID = nil
+			if commitTheme, let targetID {
+				headerView?.model?.updateSpaceTheme(targetID, theme: committed, iconName: nil)
+			} else if !commitTheme {
+				headerView?.model?.scheduleDeferredThemePreviewClear()
+			}
 		}
 		onStateChanged?()
 	}
@@ -261,11 +271,12 @@ final class SpaceHeaderMenuController {
 		var config = AnchoredPanelConfiguration()
 		config.level = .popUpMenu
 		config.keyWithoutMain = true
+		config.dismissOnParentResignKey = false
 		config.hidesOnDeactivate = true
 		config.attachesAsChildWindow = true
 		config.locksFloatingSidebarAutoHide = true
 		config.shadowStyle = .evenOddCutout(padding: 24, cornerRadius: cornerRadius)
-		config.dismissMode = .outsideCardOrEscape
+		config.dismissMode = .outsideCardClickOnly
 		return config
 	}
 }

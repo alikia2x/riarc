@@ -63,6 +63,13 @@ final class LittleArcWindow: NSWindow {
 		switch event.type {
 		case .leftMouseDown, .rightMouseDown, .otherMouseDown:
 			WindowEditableTextFocusCoordinator.resignEditableTextFocusIfNeeded(for: event, in: self)
+		case .keyDown:
+			if !IMECompositionGuard.hasActiveMarkedText(in: event.window ?? self),
+			   event.keyCode == 53,
+			   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+			   littleArcController?.handleKeyEquivalent(event) == true {
+				return
+			}
 		default:
 			break
 		}
@@ -70,7 +77,7 @@ final class LittleArcWindow: NSWindow {
 	}
 
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {
-		let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+		let hasMarkedText = IMECompositionGuard.hasActiveMarkedText(in: event.window ?? self)
 		if !hasMarkedText, event.type == .keyDown, let controller = littleArcController {
 			if controller.handleKeyEquivalent(event) {
 				return true
@@ -78,16 +85,31 @@ final class LittleArcWindow: NSWindow {
 		}
 		return super.performKeyEquivalent(with: event)
 	}
+
+	override func cancelOperation(_ sender: Any?) {
+		if IMECompositionGuard.hasActiveMarkedText(in: self) {
+			super.cancelOperation(sender)
+			return
+		}
+		if littleArcController?.handleEscapeAction() == true {
+			return
+		}
+		super.cancelOperation(sender)
+	}
 }
 
 final class LittleArcTrafficLightsView: NSView {
 	private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
 	private static var buttonSpacing: CGFloat { TrafficLightHostView.buttonSpacing }
+	private static let mouseEnteredOrExitedSelector = NSSelectorFromString("mouseEnteredOrExited")
+	private static let flagsChangedSelector = NSSelectorFromString("flagsChanged")
 
 	private var buttons: [NSButton] = []
 	private weak var targetWindow: NSWindow?
 	private var isHovered = false
 	private var trackingArea: NSTrackingArea?
+	private var windowObservers: [NSObjectProtocol] = []
+	private var flagsMonitor: Any?
 
 	override init(frame frameRect: NSRect) {
 		super.init(frame: frameRect)
@@ -97,6 +119,14 @@ final class LittleArcTrafficLightsView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	func install(in window: NSWindow) {
+		if targetWindow === window && !buttons.isEmpty {
+			syncNativeButtonsHidden()
+			positionButtons()
+			updateTrackingAreas()
+			return
+		}
+		removeWindowObservers()
+		removeFlagsMonitor()
 		targetWindow = window
 		buttons.forEach { $0.removeFromSuperview() }
 		buttons.removeAll()
@@ -118,6 +148,8 @@ final class LittleArcTrafficLightsView: NSView {
 			addSubview(button)
 			buttons.append(button)
 		}
+		installWindowObservers(for: window)
+		syncNativeButtonsHidden()
 		positionButtons()
 		updateTrackingAreas()
 	}
@@ -128,8 +160,23 @@ final class LittleArcTrafficLightsView: NSView {
 
 	override func layout() {
 		super.layout()
+		syncNativeButtonsHidden()
 		positionButtons()
 		updateTrackingAreas()
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			isHovered = false
+			removeFlagsMonitor()
+			removeWindowObservers()
+		}
+	}
+
+	private var clusterBounds: NSRect {
+		let union = buttons.reduce(NSRect.null) { $0.union($1.frame) }
+		return union.isNull ? bounds : union
 	}
 
 	override func updateTrackingAreas() {
@@ -137,9 +184,17 @@ final class LittleArcTrafficLightsView: NSView {
 		if let trackingArea {
 			removeTrackingArea(trackingArea)
 		}
+		let rect = clusterBounds
+		var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways]
+		if let window {
+			let localPoint = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+			if rect.contains(localPoint) {
+				options.insert(.assumeInside)
+			}
+		}
 		let area = NSTrackingArea(
-			rect: bounds,
-			options: [.mouseEnteredAndExited, .activeAlways],
+			rect: rect,
+			options: options,
 			owner: self,
 			userInfo: nil
 		)
@@ -148,13 +203,31 @@ final class LittleArcTrafficLightsView: NSView {
 	}
 
 	override func mouseEntered(with event: NSEvent) {
-		isHovered = true
-		refreshButtons()
+		setHovered(true)
 	}
 
 	override func mouseExited(with event: NSEvent) {
-		isHovered = false
+		setHovered(false)
+	}
+
+	private func setHovered(_ hovered: Bool) {
+		guard isHovered != hovered else { return }
+		isHovered = hovered
+		if hovered {
+			installFlagsMonitorIfNeeded()
+		} else {
+			removeFlagsMonitor()
+		}
 		refreshButtons()
+	}
+
+	private func syncNativeButtonsHidden() {
+		guard let window = targetWindow else { return }
+		for kind in Self.buttonTypes {
+			if let nativeButton = window.standardWindowButton(kind), !nativeButton.isHidden {
+				nativeButton.isHidden = true
+			}
+		}
 	}
 
 	private func positionButtons() {
@@ -168,13 +241,88 @@ final class LittleArcTrafficLightsView: NSView {
 		}
 	}
 
-	private func refreshButtons() {
-		let selector = NSSelectorFromString("mouseEnteredOrExited")
+	private func refreshButtons(flagsChanged: Bool = false) {
 		for button in buttons {
-			if button.responds(to: selector) {
-				button.perform(selector)
+			if flagsChanged && button.responds(to: Self.flagsChangedSelector) {
+				button.perform(Self.flagsChangedSelector)
+			}
+			if button.responds(to: Self.mouseEnteredOrExitedSelector) {
+				button.perform(Self.mouseEnteredOrExitedSelector)
 			}
 			button.needsDisplay = true
+			button.setNeedsDisplay(button.bounds)
+		}
+	}
+
+	private func installWindowObservers(for window: NSWindow) {
+		let center = NotificationCenter.default
+		var created: [NSObjectProtocol] = []
+
+		let focusNames: [Notification.Name] = [
+			NSWindow.didBecomeKeyNotification,
+			NSWindow.didResignKeyNotification,
+			NSWindow.didBecomeMainNotification,
+			NSWindow.didResignMainNotification
+		]
+		for name in focusNames {
+			created.append(
+				center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+					guard let self else { return }
+					self.syncNativeButtonsHidden()
+					if let currentWindow = self.window {
+						let localPoint = self.convert(currentWindow.mouseLocationOutsideOfEventStream, from: nil)
+						if !self.clusterBounds.contains(localPoint) || !currentWindow.isKeyWindow {
+							self.setHovered(false)
+						}
+					} else {
+						self.setHovered(false)
+					}
+					self.refreshButtons()
+				}
+			)
+		}
+
+		let resizeNames: [Notification.Name] = [
+			NSWindow.didResizeNotification,
+			NSWindow.didEndLiveResizeNotification
+		]
+		for name in resizeNames {
+			created.append(
+				center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+					self?.syncNativeButtonsHidden()
+				}
+			)
+		}
+
+		windowObservers = created
+	}
+
+	private func removeWindowObservers() {
+		windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
+		windowObservers.removeAll()
+	}
+
+	private func installFlagsMonitorIfNeeded() {
+		guard flagsMonitor == nil else { return }
+		flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+			guard let self, self.isHovered else { return event }
+			self.refreshButtons(flagsChanged: true)
+			return event
+		}
+	}
+
+	private func removeFlagsMonitor() {
+		if let flagsMonitor {
+			NSEvent.removeMonitor(flagsMonitor)
+			self.flagsMonitor = nil
+		}
+	}
+
+	deinit {
+		removeWindowObservers()
+		removeFlagsMonitor()
+		if let trackingArea {
+			removeTrackingArea(trackingArea)
 		}
 	}
 }
@@ -335,6 +483,7 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 	private(set) var pendingPermissions: [PendingPermissionPrompt] = []
 	private(set) var isClosingProgrammatically = false
 	private(set) var didRequestClose = false
+	private var isHandlingWindowShouldClose = false
 
 	init(
 		tabHandle: EngineTabHandle,
@@ -633,30 +782,39 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 	}
 
 	@discardableResult
+	func handleEscapeAction() -> Bool {
+		if model.hasAnyOpenPopover {
+			model.dismissAllPopovers()
+			return true
+		}
+		if model.isEditingURL {
+			if model.isBlankPage {
+				requestClose()
+			} else {
+				model.cancelEditingURL()
+			}
+			return true
+		}
+		if model.isBlankPage {
+			requestClose()
+			return true
+		}
+		if model.isLoading {
+			delegate?.littleArcWindowDidRequestStop(self)
+			return true
+		}
+		return false
+	}
+
+	@discardableResult
 	func handleKeyEquivalent(_ event: NSEvent) -> Bool {
 		guard event.type == .keyDown else { return false }
 		let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
 		let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-		// Escape closes open popovers, cancels URL editing, or closes blank Little Arc windows.
+		// Escape closes open popovers, cancels URL editing, closes blank Little Arc windows, or stops loading.
 		if event.keyCode == 53 && mods.isEmpty {
-			if model.hasAnyOpenPopover {
-				model.dismissAllPopovers()
-				return true
-			}
-			if model.isEditingURL {
-				if model.isBlankPage {
-					requestClose()
-				} else {
-					model.cancelEditingURL()
-				}
-				return true
-			}
-			if model.isBlankPage {
-				requestClose()
-				return true
-			}
-			return false
+			return handleEscapeAction()
 		}
 
 		// Cmd+W closes Little Arc cleanly.
@@ -680,6 +838,7 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		// Cmd+L focuses the URL pill for editing.
 		if mods == .command && (key == "l" || event.keyCode == 37) {
 			model.beginEditingURL()
+			focusURLFieldIfNeeded()
 			return true
 		}
 
@@ -712,6 +871,33 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		return false
 	}
 
+	private func firstEditableTextField(in view: NSView) -> NSTextField? {
+		if let field = view as? NSTextField, field.isEditable, !field.isHiddenOrHasHiddenAncestor {
+			return field
+		}
+		for subview in view.subviews {
+			if let match = firstEditableTextField(in: subview) {
+				return match
+			}
+		}
+		return nil
+	}
+
+	func focusURLFieldIfNeeded() {
+		guard model.isEditingURL, let window else { return }
+		if let field = firstEditableTextField(in: contentContainer.topBarHostingView) {
+			window.makeFirstResponder(field)
+			return
+		}
+		DispatchQueue.main.async { [weak self] in
+			guard let self, self.model.isEditingURL, let window = self.window else { return }
+			self.contentContainer.topBarHostingView.layoutSubtreeIfNeeded()
+			if let field = self.firstEditableTextField(in: self.contentContainer.topBarHostingView) {
+				window.makeFirstResponder(field)
+			}
+		}
+	}
+
 	func requestClose() {
 		guard !isClosingProgrammatically, !didRequestClose else { return }
 		didRequestClose = true
@@ -724,6 +910,9 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 		guard showWindow, let window, NSApp.activationPolicy() != .prohibited else { return }
 		window.makeKeyAndOrderFront(nil)
 		NSApp.activate(ignoringOtherApps: true)
+		if model.isEditingURL {
+			focusURLFieldIfNeeded()
+		}
 		if !pendingPermissions.isEmpty {
 			syncPermissionPopover()
 		}
@@ -739,11 +928,15 @@ final class LittleArcWindowController: NSWindowController, NSWindowDelegate {
 			littleArcWindow.littleArcController = nil
 			littleArcWindow.delegate = nil
 			littleArcWindow.orderOut(nil)
-			littleArcWindow.close()
+			if !isHandlingWindowShouldClose {
+				littleArcWindow.close()
+			}
 		}
 	}
 
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
+		isHandlingWindowShouldClose = true
+		defer { isHandlingWindowShouldClose = false }
 		requestClose()
 		return true
 	}

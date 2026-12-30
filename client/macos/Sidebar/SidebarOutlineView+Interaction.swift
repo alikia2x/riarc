@@ -3,6 +3,10 @@ import AppKit
 // MARK: - SidebarOutlineView Direct Mouse Tracking, Context Menu & NSDraggingDestination
 
 extension SidebarOutlineView {
+	private var folderPreviewOverlay: SidebarFolderPreviewOverlayView? {
+		(window?.contentView as? ArcLayoutContainerView)?.folderPreviewOverlay
+	}
+
 	override func mouseEntered(with event: NSEvent) {
 		updateHover(at: convert(event.locationInWindow, from: nil))
 	}
@@ -12,10 +16,31 @@ extension SidebarOutlineView {
 	}
 
 	override func mouseExited(with event: NSEvent) {
+		if let overlay = folderPreviewOverlay,
+		   !overlay.isHidden,
+		   overlay.containsWindowPoint(event.locationInWindow) {
+			clearHoverOnRow(hoveredRowIndex)
+			hoveredRowIndex = -1
+			model?.folderPreviewBridgeHoverChanged(true)
+			scheduleBridgeHoldRecheck()
+			return
+		}
 		clearRowHover()
 	}
 
-	private func updateHover(at point: NSPoint) {
+	private func scheduleBridgeHoldRecheck() {
+		bridgeHoldTimer?.invalidate()
+		let timer = Timer(timeInterval: 0.24, repeats: false) { [weak self] _ in
+			guard let self else { return }
+			self.bridgeHoldTimer = nil
+			self.model?.folderPreviewBridgeHoverChanged(false)
+			self.syncHoverToCurrentMouseLocation(bypassBridge: true)
+		}
+		RunLoop.main.add(timer, forMode: .common)
+		bridgeHoldTimer = timer
+	}
+
+	private func updateHover(at point: NSPoint, bypassBridge: Bool = false) {
 		let r = row(at: point)
 		if r != hoveredRowIndex {
 			clearHoverOnRow(hoveredRowIndex)
@@ -40,15 +65,45 @@ extension SidebarOutlineView {
 					(cell as? SidebarNewTabRowCellView)?.configure(context: cachedContext ?? makeRenderContext(for: model), isHovered: true)
 				}
 			case .sectionDivider:
-				break
+				(cell as? SidebarSectionDividerCellView)?.updatePointerHover(pointInCell: inCell)
 			}
 		}
+
+		let windowPoint = convert(point, to: nil)
+		if let preview = model?.hoveredFolderPreview {
+			if nextFolderID == preview.folderID {
+				bridgeApexInWindow = windowPoint
+				folderPreviewOverlay?.updateBridgeApex(windowPoint)
+				bridgeHoldTimer?.invalidate()
+				bridgeHoldTimer = nil
+				model?.folderPreviewBridgeHoverChanged(false)
+			} else if !bypassBridge,
+			          let overlay = folderPreviewOverlay,
+			          !overlay.isHidden,
+			          overlay.isPointInHoverBridge(windowPoint: windowPoint, apexInWindow: bridgeApexInWindow) {
+				model?.folderPreviewBridgeHoverChanged(true)
+				scheduleBridgeHoldRecheck()
+				return
+			} else {
+				bridgeHoldTimer?.invalidate()
+				bridgeHoldTimer = nil
+				model?.folderPreviewBridgeHoverChanged(false)
+			}
+		} else {
+			bridgeHoldTimer?.invalidate()
+			bridgeHoldTimer = nil
+			bridgeApexInWindow = nil
+			model?.folderPreviewBridgeHoverChanged(false)
+		}
+
 		if hoveredFolderID != nextFolderID {
 			if let prev = hoveredFolderID {
 				model?.folderRowHoverChanged(folderID: prev, isCollapsed: true, hovered: false)
 			}
 			hoveredFolderID = nextFolderID
 			if let next = nextFolderID {
+				bridgeApexInWindow = windowPoint
+				folderPreviewOverlay?.updateBridgeApex(windowPoint)
 				publishFolderRowFrames()
 				model?.folderRowHoverChanged(folderID: next, isCollapsed: true, hovered: true)
 			}
@@ -61,12 +116,16 @@ extension SidebarOutlineView {
 		if let tab = cell as? SidebarTabRowCellView { tab.updatePointerHover(isRowHovered: false, pointInCell: nil) }
 		else if let folder = cell as? SidebarFolderRowCellView { folder.setRowHovered(false) }
 		else if let split = cell as? SidebarSplitRowCellView { split.updatePointerHover(pointInCell: nil) }
+		else if let divider = cell as? SidebarSectionDividerCellView { divider.clearHoverState() }
 		else if let newTab = cell as? SidebarNewTabRowCellView, let model {
 			newTab.configure(context: cachedContext ?? makeRenderContext(for: model), isHovered: false)
 		}
 	}
 
 	func clearRowHover() {
+		bridgeHoldTimer?.invalidate()
+		bridgeHoldTimer = nil
+		model?.folderPreviewBridgeHoverChanged(false)
 		clearHoverOnRow(hoveredRowIndex)
 		hoveredRowIndex = -1
 		if let prev = hoveredFolderID {
@@ -76,6 +135,9 @@ extension SidebarOutlineView {
 	}
 
 	func clearRowHoverForStructuralChange() {
+		bridgeHoldTimer?.invalidate()
+		bridgeHoldTimer = nil
+		model?.folderPreviewBridgeHoverChanged(false)
 		if hoveredRowIndex >= 0 && hoveredRowIndex < numberOfRows {
 			clearHoverOnRow(hoveredRowIndex)
 		}
@@ -86,15 +148,18 @@ extension SidebarOutlineView {
 		}
 	}
 
-	func syncHoverToCurrentMouseLocation() {
-		guard let window, window.isVisible, window.isKeyWindow else { return }
+	func syncHoverToCurrentMouseLocation(bypassBridge: Bool = false) {
+		guard let window, window.isVisible, (window.isKeyWindow || NSApp.isActive) else {
+			if hoveredRowIndex != -1 || hoveredFolderID != nil { clearRowHover() }
+			return
+		}
 		let locInWindow = window.mouseLocationOutsideOfEventStream
 		let localPoint = convert(locInWindow, from: nil)
 		guard visibleRect.contains(localPoint) else {
-			if hoveredRowIndex != -1 { clearRowHover() }
+			if hoveredRowIndex != -1 || hoveredFolderID != nil { clearRowHover() }
 			return
 		}
-		updateHover(at: localPoint)
+		updateHover(at: localPoint, bypassBridge: bypassBridge)
 	}
 
 	override func mouseDown(with event: NSEvent) {
@@ -146,13 +211,17 @@ extension SidebarOutlineView {
 			return menuController.buildFolderMenu(node: node, anchorView: cell, theme: ctx.theme, appearance: effectiveAppearance)
 		case .splitGroup(let groupID, let nodes, _):
 			let inCell = cell.convert(localPoint, from: self)
-			let slot = (cell as? SidebarSplitRowCellView)?.slotView(at: inCell)
+			let splitCell = cell as? SidebarSplitRowCellView
+			let slot = splitCell?.nearestSlotView(at: inCell)
 			guard let clickedNode = slot?.node ?? nodes.first else { return nil }
 			return menuController.buildSplitMenu(
 				groupID: groupID,
 				groupNodes: nodes,
 				clickedNode: clickedNode,
 				anchorView: slot ?? cell,
+				anchorViewForPane: { [weak splitCell, weak cell] paneID in
+					splitCell?.slotView(for: paneID) ?? cell
+				},
 				theme: ctx.theme,
 				appearance: effectiveAppearance
 			)
@@ -178,7 +247,7 @@ extension SidebarOutlineView {
 			if let folderCell = cell as? SidebarFolderRowCellView, folderCell.isRenaming { return nil }
 			return .folder(node.id)
 		case .splitGroup(let groupID, let nodes, _):
-			if let splitCell = cell as? SidebarSplitRowCellView, let slot = splitCell.slotView(at: inCell) {
+			if let splitCell = cell as? SidebarSplitRowCellView, let slot = splitCell.nearestSlotView(at: inCell) {
 				let inSlot = slot.convert(inCell, from: splitCell)
 				if slot.isPointInSubcontrol(inSlot) || slot.isRenaming { return nil }
 				return .splitSlot(groupID: groupID, itemID: slot.itemID, inFavicon: slot.isPointInFavicon(inSlot))
@@ -231,17 +300,37 @@ extension SidebarOutlineView {
 
 		switch (pending.target, releaseTarget) {
 		case (.newTabButton, .newTabButton):
+			lastSingleClickToggledFolderID = nil
 			model.perform(.newTab)
 			return true
 		case (.folder(let id), .folder(let relID)) where id == relID:
 			model.dismissFolderPreview()
-			if clicks >= 2 { beginInlineRename(for: id) } else { model.toggleFolderCollapsed(id) }
+			let now = ProcessInfo.processInfo.systemUptime
+			if clicks >= 2 {
+				let doubleClickWindow = max(NSEvent.doubleClickInterval, 0.5)
+				if lastSingleClickToggledFolderID == id && (now - lastSingleClickFolderTimestamp) <= doubleClickWindow {
+					lastSingleClickToggledFolderID = nil
+					drawerAnimator.cancelAndSnapToFinalState()
+					model.toggleFolderCollapsed(id)
+					drawerAnimator.cancelAndSnapToFinalState()
+				} else {
+					lastSingleClickToggledFolderID = nil
+				}
+				beginInlineRename(for: id)
+			} else {
+				lastSingleClickToggledFolderID = id
+				lastSingleClickFolderTimestamp = now
+				model.toggleFolderCollapsed(id)
+			}
 			return true
 		case (.tab(let id, let inFavicon), .tab(let relID, _)) where id == relID:
+			lastSingleClickToggledFolderID = nil
 			return activateTab(itemID: id, inFavicon: inFavicon, clicks: clicks, modifiers: mods, model: model)
 		case (.splitSlot(_, let id, let inFavicon), .splitSlot(_, let relID, _)) where id == relID:
+			lastSingleClickToggledFolderID = nil
 			return activateTab(itemID: id, inFavicon: inFavicon, clicks: clicks, modifiers: mods, model: model)
 		default:
+			lastSingleClickToggledFolderID = nil
 			return false
 		}
 	}

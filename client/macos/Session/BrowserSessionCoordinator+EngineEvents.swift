@@ -302,6 +302,12 @@ extension BrowserSessionCoordinator {
 		case RI_JS_DIALOG_CANCELLED:
 			handleJsDialogCancelled(event)
 			return
+		case RI_COLOR_CHOOSER_REQUESTED:
+			handleColorChooserRequested(event)
+			return
+		case RI_COLOR_CHOOSER_CANCELLED:
+			handleColorChooserCancelled(event)
+			return
 		case RI_BEFOREUNLOAD_COMPLETED:
 			handleBeforeUnloadCompleted(event)
 			return
@@ -380,6 +386,23 @@ extension BrowserSessionCoordinator {
 		}
 
 		// 2. Auxiliary surface routing (Peek, Little Arc, Standalone Popup).
+		let isAuxiliarySurfaceTab = event.tab != 0
+			&& (event.tab == state.activePeekTabHandle
+				|| isLittleArcTabHandle(event.tab)
+				|| standalonePopupWindows[event.tab] != nil)
+		if isAuxiliarySurfaceTab {
+			switch event.type {
+			case RI_NAVIGATION_COMMITTED:
+				if event.navigation?.isSameDocument != true {
+					cancelQueuedPromptsForNavigation(tabHandle: event.tab)
+				}
+			case RI_RENDERER_TERMINATED, RI_CLOSE_REQUESTED:
+				cancelWebPlatformState(forTabHandle: event.tab)
+			default:
+				break
+			}
+		}
+
 		if event.tab != 0 && event.tab == state.activePeekTabHandle {
 			handlePeekEvent(event)
 			return

@@ -128,20 +128,47 @@ struct ShortcutRowView: View {
 					onSelect()
 				}
 			} label: {
+				let pillFill: Color = {
+					if isDark {
+						if isRecording {
+							return Color.accentColor.opacity(0.18)
+						}
+						return Color.white.opacity(descriptor.isCustomizable ? 0.14 : 0.08)
+					}
+					return Color.white.opacity(descriptor.isCustomizable ? 0.96 : 0.78)
+				}()
+				let pillForeground: Color = {
+					if isRecording {
+						return Color.accentColor
+					}
+					if isDark {
+						return Color.white.opacity(descriptor.isCustomizable ? 0.92 : 0.62)
+					}
+					return Color(white: 0.14)
+				}()
+				let pillBorder: Color = {
+					if isRecording {
+						return Color.accentColor
+					}
+					if isDark {
+						return Color.white.opacity(descriptor.isCustomizable ? 0.20 : 0.10)
+					}
+					return Color.black.opacity(0.14)
+				}()
 				Text(isRecording ? "Type keys…" : binding.displayString)
 					.font(.system(size: 11.5, weight: .semibold, design: .rounded))
-					.foregroundColor(isRecording ? Color.accentColor : Color(white: 0.14))
+					.foregroundColor(pillForeground)
 					.frame(minWidth: 74, minHeight: 24)
 					.padding(.horizontal, 8)
 					.background(
 						RoundedRectangle(cornerRadius: 6, style: .continuous)
-							.fill(Color.white.opacity(descriptor.isCustomizable ? 0.96 : 0.78))
+							.fill(pillFill)
 					)
 					.overlay(
 						RoundedRectangle(cornerRadius: 6, style: .continuous)
 							.strokeBorder(
-								isRecording ? Color.accentColor : Color.black.opacity(0.14),
-								lineWidth: isRecording ? 1.5 : 0.6
+								pillBorder,
+								lineWidth: isRecording ? 1.5 : 0.75
 							)
 					)
 			}
@@ -174,7 +201,7 @@ struct ShortcutKeyCaptureView: NSViewRepresentable {
 	}
 
 	func updateNSView(_ nsView: ShortcutKeyCaptureNSView, context: Context) {
-		let needsRefocus = nsView.recordingID != recordingID || nsView.window?.firstResponder !== nsView
+		let needsRefocus = nsView.recordingID != recordingID
 		nsView.recordingID = recordingID
 		nsView.onCapture = onCapture
 		nsView.onClear = onClear

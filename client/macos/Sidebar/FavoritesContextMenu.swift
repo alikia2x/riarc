@@ -123,6 +123,9 @@ final class FavoritesMenuAndPopoverController {
 			onReset: { [weak self, weak collectionView] in
 				self?.dismissAllPopovers()
 				collectionView?.model?.updateItemIcon(item.id, iconName: nil)
+			},
+			onPreferredSizeChange: { [weak self] newSize in
+				self?.iconPickerPresenter?.resizeCard(to: newSize, preservingTopEdge: true)
 			}
 		)
 		.background(
@@ -139,9 +142,11 @@ final class FavoritesMenuAndPopoverController {
 		hosting.sizingOptions = []
 		hosting.safeAreaRegions = []
 		let fitting = hosting.fittingSize
+		let initialTab = SidebarIconPickerLayout.resolvedInitialTab(for: item.iconName ?? "")
+		let preferredSize = SidebarIconPickerLayout.preferredSize(for: initialTab, hasFolderTint: false)
 		let cardSize = NSSize(
-			width: max(SidebarIconPickerLayout.popoverWidth, fitting.width.rounded(.up)),
-			height: max(260, fitting.height.rounded(.up))
+			width: max(preferredSize.width, fitting.width.rounded(.up)),
+			height: max(preferredSize.height, fitting.height.rounded(.up))
 		)
 		let anchorInWindow = anchorView.convert(anchorView.bounds, to: nil)
 		let anchorInScreen = parentWindow.convertToScreen(anchorInWindow)
@@ -175,11 +180,12 @@ final class FavoritesMenuAndPopoverController {
 		var config = AnchoredPanelConfiguration()
 		config.level = .popUpMenu
 		config.keyWithoutMain = true
+		config.dismissOnParentResignKey = false
 		config.hidesOnDeactivate = true
 		config.attachesAsChildWindow = true
 		config.locksFloatingSidebarAutoHide = true
 		config.shadowStyle = .evenOddCutout(padding: 24, cornerRadius: cornerRadius)
-		config.dismissMode = .outsideCardOrEscape
+		config.dismissMode = .outsideCardClickOnly
 		return config
 	}
 }

@@ -377,7 +377,10 @@ struct SidebarRecentArchivesView: View {
 					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
 					.padding(.top, 2)
 					.padding(.bottom, 16)
-					.arcOverlayScrollbars()
+					.arcOverlayScrollbars(
+						isDark: embedded ? colors.isDark : (colorScheme == .dark),
+						subtleSidebarScroller: true
+					)
 				}
 				.mask(LibraryScrollEdgeFadeMask())
 				.frame(maxWidth: .infinity, maxHeight: embedded ? .infinity : 220)

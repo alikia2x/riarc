@@ -394,8 +394,9 @@ final class StagePeekContainerView: NSView {
 		      ArcMotion.shouldAnimate(window: window),
 		      bounds.width > 0,
 		      bounds.height > 0 else {
-			cancelAnimationsAndResetLayers()
 			isExpanding = false
+			isHidden = true
+			cancelAnimationsAndResetLayers()
 			completion()
 			return
 		}
@@ -418,6 +419,7 @@ final class StagePeekContainerView: NSView {
 		}, completionHandler: { [weak self] in
 			guard let self, self.animationToken == expectedToken else { return }
 			self.isExpanding = false
+			self.isHidden = true
 			self.cancelAnimationsAndResetLayers()
 			completion()
 		})
@@ -515,15 +517,22 @@ final class StagePeekContainerView: NSView {
 	}
 
 	func cancelAnimationsAndResetLayers() {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		layer?.removeAnimation(forKey: "peekBackdropOpacity")
+		layer?.removeAnimation(forKey: "backgroundColor")
 		layer?.opacity = 1.0
+		layer?.backgroundColor = NSColor.black.withAlphaComponent(colors.isDark ? 0.48 : 0.32).cgColor
 		cardView.layer?.removeAnimation(forKey: "peekCardTransform")
 		cardView.layer?.removeAnimation(forKey: "peekCardOpacity")
+		cardView.layer?.removeAnimation(forKey: "shadowOpacity")
+		cardView.layer?.removeAnimation(forKey: "cornerRadius")
 		cardView.layer?.transform = CATransform3DIdentity
 		cardView.layer?.opacity = 1.0
 		cardView.layer?.cornerRadius = isHTML5FullScreen ? 0 : Self.cardCornerRadius
+		cardView.layer?.shadowOpacity = colors.isDark ? 0.47 : 0.30
+		cardClipView.layer?.removeAnimation(forKey: "cornerRadius")
 		cardClipView.layer?.cornerRadius = isHTML5FullScreen ? 0 : Self.cardCornerRadius
 		actionRailHostingView.layer?.removeAnimation(forKey: "peekRailOpacity")
 		actionRailHostingView.layer?.opacity = 1.0
@@ -561,16 +570,33 @@ final class StagePeekContainerView: NSView {
 		cardClipView.layer?.borderColor = colors.popoverBorder.cgColor
 	}
 
+	private func isPointInActionRailButton(_ localPoint: NSPoint) -> Bool {
+		let railPoint = actionRailHostingView.convert(localPoint, from: self)
+		let bleed = StagePeekActionRailView.shadowBleed
+		let buttonSize = StagePeekActionRailView.buttonSize
+		let spacing = StagePeekActionRailView.buttonSpacing
+		let radius = buttonSize * 0.5
+		let buttonCount = model.canOpenInSplit ? 4 : 3
+		let centerX = bleed + radius
+		for index in 0..<buttonCount {
+			let centerY = bleed + radius + CGFloat(index) * (buttonSize + spacing)
+			let dx = railPoint.x - centerX
+			let dy = railPoint.y - centerY
+			if dx * dx + dy * dy <= radius * radius {
+				return true
+			}
+		}
+		return false
+	}
+
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		guard model.isPresented, !isHidden, !isDismissing, !isExpanding else { return nil }
 		let localPoint = superview.map { convert(point, from: $0) } ?? point
 		guard bounds.contains(localPoint) else { return nil }
 		if !isHTML5FullScreen && !actionRailHostingView.isHidden && actionRailHostingView.frame.contains(localPoint) {
-			if let hit = actionRailHostingView.hitTest(localPoint) {
-				// Only intercept clicks over the actual circular/pill buttons, letting empty rail gutter pass through to backdrop dismiss.
-				if hit !== actionRailHostingView {
-					return hit
-				}
+			if let hit = actionRailHostingView.hitTest(localPoint),
+			   (hit !== actionRailHostingView || isPointInActionRailButton(localPoint)) {
+				return hit
 			}
 		}
 		if cardView.frame.contains(localPoint) {
@@ -628,13 +654,21 @@ final class StagePeekContainerView: NSView {
 		}
 
 		// Arc ModalV2HostView proportions: 80% stage width, full height minus 24pt (12pt top/bottom margin).
-		// On narrow stages, shrink the card symmetrically so the external right rail never overlaps the card.
+		// On narrow stages, keep the external right rail inside stage bounds without overlapping the card.
 		let minRailSideClearance = Self.railCardGap + StagePeekActionRailView.buttonSize + Self.railOuterMargin
-		let maxCardWidthForRail = max(160, bounds.width - minRailSideClearance * 2)
+		let symmetricMaxCardWidth = bounds.width - minRailSideClearance * 2
 		let desiredWidth = (bounds.width * Self.widthFraction).rounded()
-		let cardWidth = min(desiredWidth, maxCardWidthForRail)
+		let cardWidth: CGFloat
+		let x: CGFloat
+		if symmetricMaxCardWidth >= 160 {
+			cardWidth = min(desiredWidth, symmetricMaxCardWidth)
+			x = ((bounds.width - cardWidth) / 2).rounded()
+		} else {
+			let asymmetricMaxCardWidth = max(80, bounds.width - Self.railOuterMargin - minRailSideClearance)
+			cardWidth = min(desiredWidth, asymmetricMaxCardWidth)
+			x = max(Self.railOuterMargin, ((bounds.width - minRailSideClearance - cardWidth) / 2).rounded())
+		}
 		let cardHeight = max(240, bounds.height - Self.verticalMargin * 2)
-		let x = ((bounds.width - cardWidth) / 2).rounded()
 		let y = Self.verticalMargin
 		restingCardFrame = NSRect(x: x, y: y, width: cardWidth, height: cardHeight)
 		cardView.frame = restingCardFrame

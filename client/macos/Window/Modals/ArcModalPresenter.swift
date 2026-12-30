@@ -17,13 +17,14 @@ enum ArcModalPresenter {
 		content: (@escaping () -> Void) -> Content
 	) -> ArcModalOverlayHostView? {
 		guard let contentView = window.contentView else { return nil }
-		let displacedCancels: [() -> Void] = contentView.subviews.compactMap { subview in
+		let displacedOverlays: [ArcModalOverlayHostView] = contentView.subviews.compactMap { subview in
 			guard let existing = subview as? ArcModalOverlayHostView, !existing.isDismissing else {
 				return nil
 			}
-			return existing.onDisplacedCancel
+			return existing
 		}
-		dismiss(in: window, animated: false, notify: false)
+		let displacedCancels: [() -> Void] = displacedOverlays.compactMap(\.onDisplacedCancel)
+		let displacedFocusLockIDs: [UUID] = displacedOverlays.map(\.focusLockID)
 
 		weak var overlayRef: ArcModalOverlayHostView?
 		var suppressingDismissNotification = false
@@ -86,6 +87,18 @@ enum ArcModalPresenter {
 		)
 		overlayRef = overlay
 
+		// Acquire focus lock for the incoming modal before displacing any previous modal so
+		// modal replacement transitions 1 -> 2 -> 1 without premature web-focus restoration.
+		if let layout = contentView as? ArcLayoutContainerView {
+			layout.overlayController.acquireFocusLock(.modal(overlay.focusLockID))
+		}
+		dismiss(in: window, animated: false, notify: false)
+		if let layout = contentView as? ArcLayoutContainerView {
+			for displacedID in displacedFocusLockIDs {
+				layout.overlayController.releaseFocusLock(.modal(displacedID), restoreWebFocusIfAppropriate: false)
+			}
+		}
+
 		contentView.addSubview(overlay, positioned: .above, relativeTo: nil)
 		NSLayoutConstraint.activate([
 			overlay.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -107,16 +120,22 @@ enum ArcModalPresenter {
 	static func dismiss(in window: NSWindow, animated: Bool = true, notify: Bool = true) {
 		guard let contentView = window.contentView else { return }
 		var dismissedAnyActive = false
+		var dismissedFocusLockIDs: [UUID] = []
 		for subview in Array(contentView.subviews) {
 			if let overlay = subview as? ArcModalOverlayHostView {
 				if !overlay.isDismissing {
 					dismissedAnyActive = true
+					dismissedFocusLockIDs.append(overlay.focusLockID)
 				}
 				overlay.dismiss(animated: animated)
 			}
 		}
 		if notify && dismissedAnyActive && !isPresented(in: window) {
 			NotificationCenter.default.post(name: didDismissNotification, object: window)
+		} else if !notify, !dismissedFocusLockIDs.isEmpty, let layout = contentView as? ArcLayoutContainerView {
+			for lockID in dismissedFocusLockIDs {
+				layout.overlayController.releaseFocusLock(.modal(lockID), restoreWebFocusIfAppropriate: false)
+			}
 		}
 	}
 

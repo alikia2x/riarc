@@ -200,8 +200,28 @@ final class DragPreviewOverlay: NSObject {
 	func updateCursorPosition(_ screenPoint: NSPoint) {
 		guard isVisible, panel != nil else { return }
 		lastCursorInScreen = screenPoint
+		adaptOverlayPanelToCursorScreenIfNeeded(screenPoint)
 		cardCenterInScreen = resolvedCardCenter(cursor: screenPoint, grabOffset: currentGrabOffsetInScreen)
 		commitCardLayer()
+	}
+
+	private func adaptOverlayPanelToCursorScreenIfNeeded(_ screenPoint: NSPoint) {
+		guard let panel,
+		      NSScreen.screens.count > 1,
+		      let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(screenPoint) }) else {
+			return
+		}
+		let needsScreenMove = !panel.frame.contains(screenPoint)
+			|| (panel.screen != nil && panel.screen !== targetScreen)
+		guard needsScreenMove else { return }
+		let previousScale = panel.backingScaleFactor
+		let targetFrame = targetScreen.frame.integral
+		if panel.frame != targetFrame {
+			panel.setFrame(targetFrame, display: false)
+		}
+		if abs(targetScreen.backingScaleFactor - previousScale) > 0.01 {
+			canvasView?.cardLayer.resetCachedContents()
+		}
 	}
 
 	func updateStyle(
@@ -272,6 +292,10 @@ final class DragPreviewOverlay: NSObject {
 	}
 
 	var currentBackingScaleFactor: CGFloat {
+		if let cursorScreen = NSScreen.screens.first(where: { $0.frame.contains(lastCursorInScreen) }),
+		   cursorScreen.backingScaleFactor > 0 {
+			return cursorScreen.backingScaleFactor
+		}
 		if let s = panel?.backingScaleFactor, s > 0 { return s }
 		if let s = attachedParentWindow?.backingScaleFactor, s > 0 { return s }
 		return max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
@@ -306,7 +330,7 @@ final class DragPreviewOverlay: NSObject {
 		newPanel.isOpaque = false; newPanel.backgroundColor = .clear; newPanel.hasShadow = false
 		newPanel.ignoresMouseEvents = true; newPanel.isReleasedWhenClosed = false
 		newPanel.hidesOnDeactivate = false; newPanel.animationBehavior = .none
-		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary, .canJoinAllSpaces]
 		let canvas = DragPreviewCanvasView(frame: NSRect(origin: .zero, size: initialFrame.size))
 		canvas.autoresizingMask = [.width, .height]
 		newPanel.contentView = canvas

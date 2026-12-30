@@ -114,6 +114,7 @@ struct ThemePresetStrip: View {
 	var onSelectDefault: () -> Void
 
 	@State private var hoveredChevronDelta: Int?
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	init(
 		page: Binding<Int>,
@@ -194,8 +195,12 @@ struct ThemePresetStrip: View {
 		let isHovered = canStep && hoveredChevronDelta == delta
 		return Button {
 			guard canStep else { return }
-			withAnimation(Self.pageSlideSpring) {
+			if reduceMotion || ArcMotion.shouldReduceMotion {
 				page = targetPage
+			} else {
+				withAnimation(Self.pageSlideSpring) {
+					page = targetPage
+				}
 			}
 		} label: {
 			Image(systemName: delta < 0 ? "chevron.left" : "chevron.right")

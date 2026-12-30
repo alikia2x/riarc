@@ -2418,7 +2418,7 @@ enum WorkspaceImporterTests {
 			let rawBundle = try! ArcImporter.buildBundle(
 				from: arcDir,
 				profiles: [],
-				selectedCategories: [.spacesAndTabs],
+				selectedCategories: [.spacesAndTabs, .todayTabs],
 				resolver: resolver,
 				baseSortOrder: 1
 			)

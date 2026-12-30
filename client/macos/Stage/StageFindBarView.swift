@@ -20,6 +20,7 @@ final class StageFindBarModel: ObservableObject {
 	var onFindNext: ((Bool) -> Void)?
 	var onToggleMatchCase: (() -> Void)?
 	var onDismiss: (() -> Void)?
+	var onFirstResponderChanged: ((Bool) -> Void)?
 }
 
 private struct FindInputTextField: NSViewRepresentable {
@@ -30,6 +31,7 @@ private struct FindInputTextField: NSViewRepresentable {
 	let onTextChanged: (String) -> Void
 	let onSubmit: (Bool) -> Void
 	let onCancel: () -> Void
+	let onFirstResponderChanged: (Bool) -> Void
 
 	func makeCoordinator() -> Coordinator {
 		Coordinator(self)
@@ -45,8 +47,14 @@ private struct FindInputTextField: NSViewRepresentable {
 			placeholder: "Find in page"
 		)
 		field.delegate = context.coordinator
+		field.onDidBecomeFirstResponder = { [weak coordinator = context.coordinator] activeField in
+			if let editor = activeField.currentEditor() as? NSTextView {
+				OmnibarFieldEditor.configureFieldEditor(editor, for: activeField)
+			}
+			coordinator?.reportFirstResponderChanged(true)
+		}
 		field.stringValue = text
-		consumePendingFocusIfNeeded(field)
+		consumePendingFocusIfNeeded(field, coordinator: context.coordinator)
 		return field
 	}
 
@@ -59,10 +67,14 @@ private struct FindInputTextField: NSViewRepresentable {
 		if let editor = nsView.currentEditor() as? NSTextView {
 			OmnibarFieldEditor.configureFieldEditor(editor, for: nsView)
 		}
-		consumePendingFocusIfNeeded(nsView)
+		consumePendingFocusIfNeeded(nsView, coordinator: context.coordinator)
 	}
 
-	private func consumePendingFocusIfNeeded(_ field: NSTextField) {
+	static func dismantleNSView(_ nsView: NSTextField, coordinator: Coordinator) {
+		coordinator.reportFirstResponderChanged(false)
+	}
+
+	private func consumePendingFocusIfNeeded(_ field: NSTextField, coordinator: Coordinator) {
 		guard consumeFocusRequest() else { return }
 		if let window = field.window, !field.isHiddenOrHasHiddenAncestor {
 			window.makeFirstResponder(field)
@@ -72,8 +84,11 @@ private struct FindInputTextField: NSViewRepresentable {
 					editor.selectAll(nil)
 				}
 			}
+			if field.currentEditor() != nil || window.firstResponder === field {
+				coordinator.reportFirstResponderChanged(true)
+			}
 		} else {
-			DispatchQueue.main.async { [weak field] in
+			DispatchQueue.main.async { [weak field, weak coordinator] in
 				guard let field,
 				      let window = field.window,
 				      !field.isHiddenOrHasHiddenAncestor else { return }
@@ -84,21 +99,36 @@ private struct FindInputTextField: NSViewRepresentable {
 						editor.selectAll(nil)
 					}
 				}
+				if field.currentEditor() != nil || window.firstResponder === field {
+					coordinator?.reportFirstResponderChanged(true)
+				}
 			}
 		}
 	}
 
 	final class Coordinator: NSObject, NSTextFieldDelegate {
 		var parent: FindInputTextField
+		private var isFirstResponderActive = false
 
 		init(_ parent: FindInputTextField) {
 			self.parent = parent
+		}
+
+		func reportFirstResponderChanged(_ active: Bool) {
+			guard isFirstResponderActive != active else { return }
+			isFirstResponderActive = active
+			parent.onFirstResponderChanged(active)
 		}
 
 		func controlTextDidBeginEditing(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField,
 			      let editor = field.currentEditor() as? NSTextView else { return }
 			OmnibarFieldEditor.configureFieldEditor(editor, for: field)
+			reportFirstResponderChanged(true)
+		}
+
+		func controlTextDidEndEditing(_ obj: Notification) {
+			reportFirstResponderChanged(false)
 		}
 
 		func controlTextDidChange(_ obj: Notification) {
@@ -168,6 +198,9 @@ struct StageFindBarView: View {
 					},
 					onCancel: {
 						model.onDismiss?()
+					},
+					onFirstResponderChanged: { active in
+						model.onFirstResponderChanged?(active)
 					}
 				)
 				.frame(minWidth: 120, maxWidth: .infinity, minHeight: 22, maxHeight: 22)

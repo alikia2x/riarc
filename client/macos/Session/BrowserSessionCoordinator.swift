@@ -266,6 +266,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastAppliedSpaceTheme: SpaceTheme?
 	var lastFullSidebarRefreshStructureGeneration: UInt64 = 0
 	var previewingTheme: SpaceTheme?
+	var isClosingTabInsideTabSwitcher = false
+	var isRefreshingTabSwitcherItems = false
+	var auxiliaryCredentialPromptsByTabHandle: [ri_handle: [StageCredentialPrompt]] = [:]
+	var activeColorChooserSession: ActiveWebColorChooserSession?
 
 	// Pluggable hooks for Developer Mode / Capture and Site Controls.
 	var developerModeStateProvider: (() -> Bool)?
@@ -587,12 +591,18 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		modalDismissObserver = NotificationCenter.default.addObserver(
 			forName: ArcModalPresenter.didDismissNotification,
-			object: window,
+			object: nil,
 			queue: nil
-		) { [weak self] _ in
+		) { [weak self] notification in
 			guard let self, !self.isStopped else { return }
+			if let dismissedWindow = notification.object as? NSWindow,
+			   !self.isOwnedModalHostWindow(dismissedWindow) {
+				return
+			}
 			self.presentNextWebPlatformModalIfNeeded()
-			self.extensionsController.presentNextQueuedPromptIfNeeded()
+			if notification.object as? NSWindow === self.window {
+				self.extensionsController.presentNextQueuedPromptIfNeeded()
+			}
 		}
 		start()
 	}
@@ -612,6 +622,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		layout.stage.permissionModel.onRespond = { [weak self] requestID, decision in
 			self?.respondToPermission(requestID: requestID, decision: decision)
+		}
+		layout.overlayController.onRestoreWebFocus = { [weak self] in
+			guard let self, !self.isStopped else { return }
+			if let peek = self.state.activePeek {
+				_ = self.api.pointee.tab_focus?(peek.handle)
+			} else if let attached = self.state.activeAttachedHandle {
+				_ = self.api.pointee.tab_focus?(attached)
+			}
 		}
 		credentialPopoverModel.onRespondPassword = { [weak self] requestID, decision, editedUsername in
 			_ = self?.respondToPasswordPrompt(
@@ -823,7 +841,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		developerModeCaptureController.reset()
 
 		undoStack.clear()
-		SettingsWindowController.shared.detachAndClose()
+		SettingsWindowController.shared(for: preferences).detachAndClose()
 		mainMenuController = nil
 		window.commandDelegate = nil
 		window.delegate = nil
@@ -1068,14 +1086,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.activeSecurityInfo = activeSecurityInfoForRefresh(handle: activeHandle)
 		syncHistorySessionsAndViewModel(force: false)
 
-		let hasActiveTab = (activeHandle != nil)
+		let awaitingInitialActiveTabProfile = activeHandle == nil
+			&& activeItem?.kind == .tab
+			&& activeItem.map { !state.isProfileReady($0.profileID) } == true
+		let hasActiveTab = (activeHandle != nil) || awaitingInitialActiveTabProfile
 		let hasAttachedWebView = activeHandle.map {
 			state.activeAttachedHandle == $0 || state.tabRuntime.isAttached($0)
 		} ?? false
 		if lastAppliedHasActiveTab != hasActiveTab || layout.presentation.hasActiveTab != hasActiveTab {
 			var p = layout.presentation
 			p.hasActiveTab = hasActiveTab
-			layout.apply(p)
+			layout.apply(p, animated: lastAppliedHasActiveTab != nil)
 			lastAppliedHasActiveTab = hasActiveTab
 		}
 
@@ -1136,14 +1157,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.isCapturingPage = !activeUserCaptureRequestIDs.isEmpty
 		state.activeSecurityInfo = activeSecurityInfoForRefresh(handle: activeHandle)
 
-		let hasActiveTab = (activeHandle != nil)
+		let awaitingInitialActiveTabProfile = activeHandle == nil
+			&& activeItem?.kind == .tab
+			&& activeItem.map { !state.isProfileReady($0.profileID) } == true
+		let hasActiveTab = (activeHandle != nil) || awaitingInitialActiveTabProfile
 		let hasAttachedWebView = activeHandle.map {
 			state.activeAttachedHandle == $0 || state.tabRuntime.isAttached($0)
 		} ?? false
 		if lastAppliedHasActiveTab != hasActiveTab || layout.presentation.hasActiveTab != hasActiveTab {
 			var p = layout.presentation
 			p.hasActiveTab = hasActiveTab
-			layout.apply(p)
+			layout.apply(p, animated: lastAppliedHasActiveTab != nil)
 			lastAppliedHasActiveTab = hasActiveTab
 		}
 		layout.stage.setHasAttachedWebView(hasAttachedWebView)
@@ -1203,8 +1227,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		if let peek = state.activePeek {
 			layout.stage.setPermissionPrompt(peek.pendingPermissions.first, requestingItemID: nil)
 			layout.syncPermissionPopover(requestingItemID: nil)
-			credentialPopoverController.dismiss()
-			credentialPopoverModel.setPrompt(nil)
+			syncCredentialPopover(requestingItemID: nil)
 			layout.stage.setFindState(TabFindState())
 			return
 		}

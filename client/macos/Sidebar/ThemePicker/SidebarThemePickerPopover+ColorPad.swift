@@ -57,10 +57,6 @@ extension SidebarThemePickerPopover {
 			let size = proxy.size
 			let centers = rig.points(in: size)
 			let hasColor = !rig.stops.isEmpty
-			let topBarRect = CGRect(x: size.width / 2 - 56, y: 4, width: 112, height: 38)
-			let bottomBarRect = CGRect(x: size.width / 2 - 40, y: size.height - 42, width: 80, height: 38)
-			let handleCoversTopBar = centers.contains { topBarRect.insetBy(dx: -14, dy: -14).contains($0) }
-			let handleCoversBottomBar = centers.contains { bottomBarRect.insetBy(dx: -14, dy: -14).contains($0) }
 
 			ZStack {
 				ZStack {
@@ -97,15 +93,15 @@ extension SidebarThemePickerPopover {
 				VStack {
 					appearanceModeBar
 						.padding(.top, 10)
-						.allowsHitTesting(!handleCoversTopBar && !isDraggingPad)
+						.allowsHitTesting(!isDraggingPad)
 
 					Spacer(minLength: 0)
 
 					stopControlBar(padSize: size)
 						.padding(.bottom, 10)
-						.allowsHitTesting(!handleCoversBottomBar && !isDraggingPad)
+						.allowsHitTesting(!isDraggingPad)
 				}
-				.zIndex(1)
+				.zIndex(4)
 
 				if hasColor {
 					ForEach(Array(zip(rig.stops, stopIDs).enumerated()), id: \.element.1) { index, pair in
@@ -200,7 +196,7 @@ extension SidebarThemePickerPopover {
 					hoveredStopControl = nil
 				}
 			}
-			.help("Remove Color Stop")
+			.arcPillTooltip(ArcTooltipContent(title: "Remove Color Stop"), isHovered: canRemove && hoveredStopControl == .remove)
 			.accessibilityLabel(Text("Remove Color Stop"))
 
 			Button {
@@ -232,7 +228,7 @@ extension SidebarThemePickerPopover {
 					hoveredStopControl = nil
 				}
 			}
-			.help("Add Color Stop")
+			.arcPillTooltip(ArcTooltipContent(title: "Add Color Stop"), isHovered: canAdd && hoveredStopControl == .add)
 			.accessibilityLabel(Text("Add Color Stop"))
 		}
 	}

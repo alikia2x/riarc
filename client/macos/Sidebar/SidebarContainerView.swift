@@ -91,8 +91,34 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	var isSwipeIncomingLayerVisible: Bool {
 		!swipeIncomingLayer.isHidden
 	}
+
+	var isSwipeClipLayerVisible: Bool {
+		!swipeClipLayer.isHidden
+	}
+
+	var hasSwipeContentMask: Bool {
+		content.layer?.mask != nil
+	}
 	private var scrollMonitor: Any?
 	private var lastMonitoredScrollTimestamp: TimeInterval?
+	private struct ScrollEventSignature: Equatable {
+		let timestamp: TimeInterval
+		let phaseRawValue: UInt
+		let momentumPhaseRawValue: UInt
+		let deltaX: CGFloat
+		let deltaY: CGFloat
+
+		init(_ event: NSEvent) {
+			self.timestamp = event.timestamp
+			self.phaseRawValue = event.phase.rawValue
+			self.momentumPhaseRawValue = event.momentumPhase.rawValue
+			self.deltaX = event.scrollingDeltaX
+			self.deltaY = event.scrollingDeltaY
+		}
+	}
+	private var lastMonitoredScrollSignature: ScrollEventSignature?
+	private var lastMonitoredScrollConsumed = false
+	private var hasNotifiedSpaceSwipeActive = false
 	private var middleClickMonitor: Any?
 	private var lastMonitoredMiddleClickTimestamp: TimeInterval?
 	private var spaceHeaderDropCancellable: AnyCancellable?
@@ -139,6 +165,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	override init(frame: NSRect) {
 		let model = SidebarViewModel()
+		model.spaceSpringLoadDelay = SnapshotRevalidationTrigger.spaceBarSpringLoadDelay
 		self.model = model
 		content = NSHostingView(rootView: SidebarView(model: model))
 		super.init(frame: frame)
@@ -718,6 +745,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if isPointInAuxiliaryOverlay?(locationInWindow) == true {
 			return false
 		}
+		if isPointInHostedSwiftUIOverlay(localPoint) {
+			return false
+		}
 		guard let target = findMiddleClickTarget(at: locationInWindow, in: content) else {
 			return false
 		}
@@ -725,9 +755,44 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		return true
 	}
 
+	private func isPointInHostedSwiftUIOverlay(_ localPoint: NSPoint) -> Bool {
+		if !model.isCreatingSpace && model.isPlusPopoverPresented {
+			return true
+		}
+		if localPoint.y <= SpaceBarView.height {
+			return true
+		}
+		let hasDownloadsStack = !model.isCreatingSpace
+			&& model.isLibraryHoverStackPresented
+			&& !model.quickStackItems.isEmpty
+		if hasDownloadsStack {
+			let count = model.quickStackItems.count
+			let rowHeight = SidebarDownloadsStackView.thumbnailSize.height + 16
+			let stackHeight = SidebarDownloadsStackView.bottomBarOverlapHeight
+				+ 8
+				+ SidebarDownloadsStackView.topGradientPadding
+				+ CGFloat(count) * rowHeight
+				+ CGFloat(max(0, count - 1)) * SidebarDownloadsStackView.rowSpacing
+			if localPoint.y <= stackHeight {
+				return true
+			}
+		}
+		let hasMiniPlayer = !model.isCreatingSpace && model.miniPlayerItem != nil
+		if hasMiniPlayer {
+			let restingTopY = SpaceBarView.height + SidebarMiniPlayerView.restingSlotHeight
+			if localPoint.y <= restingTopY {
+				return true
+			}
+		}
+		if (hasDownloadsStack || hasMiniPlayer), content.hitTest(localPoint) === content {
+			return true
+		}
+		return false
+	}
+
 	private func findMiddleClickTarget(at locationInWindow: NSPoint, in view: NSView) -> SidebarMiddleClickTargetView? {
 		guard !view.isHidden else { return nil }
-		if let target = view as? SidebarMiddleClickTargetView, target.supportsMiddleClick {
+		if let target = view as? SidebarMiddleClickTargetView, target.supportsMiddleClick, target.isLiveSidebarItem {
 			let localPoint = target.convert(locationInWindow, from: nil)
 			let hitRect = target.bounds.intersection(target.visibleRect)
 			if !hitRect.isNull && hitRect.contains(localPoint) {
@@ -756,8 +821,21 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			if self.isPointInAuxiliaryOverlay?(event.locationInWindow) == true {
 				return event
 			}
+			if !self.model.isCreatingSpace && self.model.isPlusPopoverPresented {
+				return event
+			}
+			if !self.model.isCreatingSpace
+				&& self.model.isLibraryHoverStackPresented
+				&& !self.model.quickStackItems.isEmpty
+				&& self.isPointInHostedSwiftUIOverlay(localPoint) {
+				return event
+			}
 			self.lastMonitoredScrollTimestamp = event.timestamp
-			if self.processScrollSwipe(event) {
+			self.lastMonitoredScrollSignature = nil
+			let consumed = self.processScrollSwipe(event)
+			self.lastMonitoredScrollSignature = ScrollEventSignature(event)
+			self.lastMonitoredScrollConsumed = consumed
+			if consumed {
 				return nil
 			}
 			return event
@@ -769,6 +847,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			NSEvent.removeMonitor(scrollMonitor)
 			self.scrollMonitor = nil
 		}
+		lastMonitoredScrollSignature = nil
+		lastMonitoredScrollConsumed = false
 	}
 
 	override func scrollWheel(with event: NSEvent) {
@@ -786,7 +866,10 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	@discardableResult
 	func processScrollSwipe(_ event: NSEvent) -> Bool {
-		processScrollSwipe(
+		if let lastSig = lastMonitoredScrollSignature, lastSig == ScrollEventSignature(event) {
+			return lastMonitoredScrollConsumed
+		}
+		return processScrollSwipe(
 			deltaX: event.scrollingDeltaX,
 			deltaY: event.scrollingDeltaY,
 			phase: event.phase,
@@ -843,8 +926,14 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 		switch output {
 		case .ignored:
+			if (phase == .ended || phase == .cancelled) && !isAnimatingSwipeTransition {
+				finishLiveSwipeVisualCleanup()
+			}
 			return false
 		case .consumedIdle:
+			if !isAnimatingSwipeTransition {
+				finishLiveSwipeVisualCleanup()
+			}
 			return true
 		case .tracking(let offsetX):
 			applyLiveSwipeTracking(offsetX: offsetX)
@@ -1119,6 +1208,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 
 		let previewModel = SidebarViewModel(frozenSnapshot: buildAdjacentSpaceSnapshot(for: targetSpace))
+		previewModel.hiddenSpaceHeaderIDs = model.hiddenSpaceHeaderIDs
 		previewModel.delegate = actionDelegate
 		let previewView = VStack(spacing: 0) {
 			if includeFavorites {
@@ -1187,6 +1277,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			swipeIncomingLayer.removeAllAnimations()
 		}
 		liveSwipeTranslationX = offsetX
+		hasNotifiedSpaceSwipeActive = true
 		onSpaceSwipeActiveChanged?(true)
 
 		let direction: SpaceSwipeDirection? = (offsetX < 0) ? .next : (offsetX > 0 ? .previous : nil)
@@ -1207,6 +1298,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			swipeClipLayer.frame = band
 			swipeOutgoingLayer.frame = CGRect(origin: .zero, size: band.size)
 			swipeOutgoingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+			if content.layer?.mask != nil {
+				content.layer?.mask = nil
+			}
 			swipeOutgoingLayer.contents = captureViewportBandImage(band: band)
 			applyContentViewportMask(hidingBand: band)
 			swipeClipLayer.isHidden = false
@@ -1345,7 +1439,12 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private func finishLiveSwipeVisualCleanup() {
-		let wasActive = isAnimatingSwipeTransition || abs(liveSwipeTranslationX) > 0.01 || !swipeClipLayer.isHidden
+		let wasActive = hasNotifiedSpaceSwipeActive
+			|| isAnimatingSwipeTransition
+			|| abs(liveSwipeTranslationX) > 0.01
+			|| !swipeClipLayer.isHidden
+			|| content.layer?.mask != nil
+		hasNotifiedSpaceSwipeActive = false
 		isAnimatingSwipeTransition = false
 		liveSwipeTranslationX = 0
 		swipePreviewDirection = nil
@@ -1482,6 +1581,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 				syncSidebarHoverFromCurrentMouseLocation()
 			} else {
 				model.setSidebarHovered(false)
+				SidebarSpaceHoverPillController.shared.hideImmediately()
 			}
 		} else {
 			trafficLightHost.setSidebarPresented(presented)

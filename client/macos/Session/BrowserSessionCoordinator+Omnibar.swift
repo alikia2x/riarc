@@ -216,7 +216,12 @@ extension BrowserSessionCoordinator {
 		case .present(let built):
 			applyBuiltOmnibarResults(built)
 		case .markPending:
-			markActiveOmnibarPending()
+			if state.isActiveProfileReady && state.activeOmnibarHandle != nil {
+				markActiveOmnibarPending()
+			} else {
+				updateActiveOmnibarSuggestions([], selectedIndex: 0, preserveExplicitSelection: false)
+				markActiveOmnibarPending()
+			}
 		}
 		if let status {
 			report(status, operation: "query omnibar")

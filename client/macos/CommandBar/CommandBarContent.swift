@@ -47,6 +47,7 @@ struct CommandBarContent: View {
 						)
 					}
 					.buttonStyle(.plain)
+					.focusable(false)
 					.fixedSize()
 					.accessibilityLabel("Exit \(engine.name) site search")
 				}
@@ -101,6 +102,7 @@ struct CommandBarContent: View {
 						)
 					}
 					.buttonStyle(.plain)
+					.focusable(false)
 					.fixedSize()
 					.accessibilityLabel("Press Tab to search \(candidate.name)")
 				}

@@ -166,6 +166,9 @@ final class SidebarOutlineContainerView: NSView {
 	let outlineView = SidebarOutlineView(frame: .zero)
 	private var cancellables: Set<AnyCancellable> = []
 	private weak var model: SidebarViewModel?
+	private var observingModelChanges = false
+	private var pendingCombineSyncGeneration: UInt64 = 0
+	private var lastSyncedGeneration: UInt64 = 0
 
 	override var isFlipped: Bool { true }
 
@@ -181,6 +184,7 @@ final class SidebarOutlineContainerView: NSView {
 			guard let self else { return }
 			self.outlineView.cancelInFlightFolderDrawerAnimation()
 			self.outlineView.publishFolderRowFrames()
+			self.outlineView.syncHoverToCurrentMouseLocation()
 		}
 		scrollView.onScrollOffsetChanged = { [weak self] offsetY in
 			guard let self, let model = self.model, !model.isFrozenSnapshot else { return }
@@ -194,20 +198,27 @@ final class SidebarOutlineContainerView: NSView {
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-	func bind(model: SidebarViewModel) {
+	func bind(model: SidebarViewModel, observeModelChanges: Bool = true) {
 		let sameModel = (self.model === model)
+		let observationChanged = (self.observingModelChanges != observeModelChanges)
 		self.model = model
+		self.observingModelChanges = observeModelChanges
 		outlineView.bind(model: model)
-		if !sameModel {
+		if !sameModel || observationChanged {
 			cancellables.removeAll()
-			model.objectWillChange
-				.receive(on: RunLoop.main)
-				.sink { [weak self] _ in
-					DispatchQueue.main.async {
-						self?.syncFromModel(animated: true)
+			if observeModelChanges {
+				model.objectWillChange
+					.sink { [weak self] _ in
+						guard let self else { return }
+						self.pendingCombineSyncGeneration &+= 1
+						let gen = self.pendingCombineSyncGeneration
+						DispatchQueue.main.async { [weak self] in
+							guard let self, self.lastSyncedGeneration < gen else { return }
+							self.syncFromModel(animated: true)
+						}
 					}
-				}
-				.store(in: &cancellables)
+					.store(in: &cancellables)
+			}
 			model.$revealActiveTabRequestToken
 				.dropFirst()
 				.sink { [weak self] _ in
@@ -220,11 +231,14 @@ final class SidebarOutlineContainerView: NSView {
 					self?.outlineView.menuController.dismissPopovers()
 				}
 				.store(in: &cancellables)
-			syncFromModel(animated: false)
+			if !sameModel {
+				syncFromModel(animated: false)
+			}
 		}
 	}
 
 	func syncFromModel(animated: Bool) {
+		lastSyncedGeneration = pendingCombineSyncGeneration
 		guard let model else { return }
 		let theme = model.previewedTheme ?? model.snapshot.activeTheme
 		let isDark = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
@@ -280,12 +294,12 @@ struct SidebarTabListView: NSViewRepresentable {
 
 	func makeNSView(context: Context) -> SidebarOutlineContainerView {
 		let view = SidebarOutlineContainerView(frame: .zero)
-		view.bind(model: model)
+		view.bind(model: model, observeModelChanges: false)
 		return view
 	}
 
 	func updateNSView(_ nsView: SidebarOutlineContainerView, context: Context) {
-		nsView.bind(model: model)
+		nsView.bind(model: model, observeModelChanges: false)
 		nsView.syncFromModel(animated: true)
 	}
 }

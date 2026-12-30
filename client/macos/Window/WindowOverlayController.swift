@@ -96,10 +96,24 @@ final class WindowOverlayController {
 
 	// MARK: - Host References & Observers
 
+	private final class WeakViewBox {
+		weak var view: NSView?
+		init(_ view: NSView) { self.view = view }
+	}
+
 	private weak var hostView: NSView?
 	private weak var stageView: ContentStageView?
+	private weak var sidebarView: SidebarContainerView?
 	private var modalDismissObserver: NSObjectProtocol?
 	private var anchoredPanelAutoHideObserver: NSObjectProtocol?
+	private var anchoredPanelKeyStateObserver: NSObjectProtocol?
+	private var inlineRenameWillFocusObserver: NSObjectProtocol?
+	private var inlineRenameDidEndEditingObserver: NSObjectProtocol?
+	private var inlineRenameDidEndFocusObserver: NSObjectProtocol?
+	private var tabSwitcherHiddenObservation: NSKeyValueObservation?
+	private var anchoredPanelFocusLockID: UUID?
+	private var activeInlineRenameLockIDByField: [ObjectIdentifier: UUID] = [:]
+	private var activeInlineRenameFieldByLockID: [UUID: WeakViewBox] = [:]
 	private var keyDownMonitors: [UUID: Any] = [:]
 
 	private var hostWindow: NSWindow? { hostView?.window }
@@ -167,6 +181,8 @@ final class WindowOverlayController {
 		}
 		installModalDismissObserver()
 		installAnchoredPanelAutoHideObserver()
+		installAnchoredPanelKeyStateObserver()
+		installTabSwitcherFocusLockObservation()
 	}
 
 	func installStageOverlays(in host: NSView) {
@@ -388,8 +404,11 @@ final class WindowOverlayController {
 				cursor = current.superview
 			}
 			return false
-		case .anchoredPanel, .inlineRename:
+		case .anchoredPanel:
 			return false
+		case .inlineRename(let lockID):
+			guard let renameField = activeInlineRenameFieldByLockID[lockID]?.view else { return false }
+			return view === renameField || view.isDescendant(of: renameField)
 		}
 	}
 
@@ -473,6 +492,8 @@ final class WindowOverlayController {
 		onInlineURLBarPresentationChanged: @escaping (Bool) -> Void,
 		onLibraryDismiss: @escaping () -> Void
 	) {
+		sidebarView = sidebar
+		installInlineRenameFocusLockObservers()
 		stageSplitDropOverlay.onDragOverStageChanged = { [weak sidebar] overStage in
 			guard let sidebar else { return }
 			if overStage {
@@ -529,9 +550,16 @@ final class WindowOverlayController {
 				self?.acquireSidebarAutoHideLock(.inlineURLBar)
 			} else {
 				self?.releaseSidebarAutoHideLock(.inlineURLBar)
-				self?.releaseFocusLock(.inlineURLBar, restoreWebFocusIfAppropriate: false)
+				self?.releaseFocusLock(.inlineURLBar, restoreWebFocusIfAppropriate: true)
 			}
 			onInlineURLBarPresentationChanged(visible)
+		}
+		commandBar.onPresentationChanged = { [weak self] visible in
+			if visible {
+				self?.acquireFocusLock(.commandBar)
+			} else {
+				self?.releaseFocusLock(.commandBar, restoreWebFocusIfAppropriate: true)
+			}
 		}
 		libraryStageDismissOverlay.onClickDismiss = onLibraryDismiss
 	}
@@ -782,6 +810,27 @@ final class WindowOverlayController {
 			NotificationCenter.default.removeObserver(anchoredPanelAutoHideObserver)
 			self.anchoredPanelAutoHideObserver = nil
 		}
+		if let anchoredPanelKeyStateObserver {
+			NotificationCenter.default.removeObserver(anchoredPanelKeyStateObserver)
+			self.anchoredPanelKeyStateObserver = nil
+		}
+		if let inlineRenameWillFocusObserver {
+			NotificationCenter.default.removeObserver(inlineRenameWillFocusObserver)
+			self.inlineRenameWillFocusObserver = nil
+		}
+		if let inlineRenameDidEndEditingObserver {
+			NotificationCenter.default.removeObserver(inlineRenameDidEndEditingObserver)
+			self.inlineRenameDidEndEditingObserver = nil
+		}
+		if let inlineRenameDidEndFocusObserver {
+			NotificationCenter.default.removeObserver(inlineRenameDidEndFocusObserver)
+			self.inlineRenameDidEndFocusObserver = nil
+		}
+		tabSwitcherHiddenObservation?.invalidate()
+		tabSwitcherHiddenObservation = nil
+		anchoredPanelFocusLockID = nil
+		activeInlineRenameLockIDByField.removeAll()
+		activeInlineRenameFieldByLockID.removeAll()
 		removeAllKeyDownMonitors()
 		permissionPopoverController.dismiss()
 		toastController.teardown()
@@ -789,6 +838,103 @@ final class WindowOverlayController {
 		sidebarAutoHideLocks.removeAll()
 		previouslyFocusedWebContent = nil
 		previouslyFocusedWebContentWasWeb = false
+	}
+
+	private func installTabSwitcherFocusLockObservation() {
+		tabSwitcherHiddenObservation?.invalidate()
+		tabSwitcherHiddenObservation = tabSwitcherHUD.observe(\.isHidden, options: [.old, .new]) { [weak self] _, change in
+			guard let self, let oldHidden = change.oldValue, let newHidden = change.newValue, oldHidden != newHidden else {
+				return
+			}
+			if !newHidden {
+				self.acquireFocusLock(.tabSwitcher)
+			} else {
+				self.releaseFocusLock(.tabSwitcher, restoreWebFocusIfAppropriate: true)
+			}
+		}
+	}
+
+	private func installAnchoredPanelKeyStateObserver() {
+		if let anchoredPanelKeyStateObserver {
+			NotificationCenter.default.removeObserver(anchoredPanelKeyStateObserver)
+		}
+		anchoredPanelKeyStateObserver = NotificationCenter.default.addObserver(
+			forName: AnchoredPanelPresenter.ownedPanelKeyStateDidChangeNotification,
+			object: nil,
+			queue: nil
+		) { [weak self] notification in
+			guard let self, let window = self.hostWindow else { return }
+			if let notifiedWindow = notification.object as? NSWindow, notifiedWindow !== window {
+				return
+			}
+			let hasKeyPanel = AnchoredPanelPresenter.hasKeyOwnedPanel(for: window)
+			if hasKeyPanel {
+				if self.anchoredPanelFocusLockID == nil {
+					self.anchoredPanelFocusLockID = self.acquireAnchoredPanelFocusLock()
+				}
+			} else if let lockID = self.anchoredPanelFocusLockID {
+				self.anchoredPanelFocusLockID = nil
+				let restoreWebFocus = (notification.userInfo?["restoreWebFocus"] as? Bool) ?? true
+				self.releaseAnchoredPanelFocusLock(id: lockID, restoreWebFocusIfAppropriate: restoreWebFocus)
+			}
+		}
+	}
+
+	private func installInlineRenameFocusLockObservers() {
+		if let inlineRenameWillFocusObserver {
+			NotificationCenter.default.removeObserver(inlineRenameWillFocusObserver)
+		}
+		if let inlineRenameDidEndEditingObserver {
+			NotificationCenter.default.removeObserver(inlineRenameDidEndEditingObserver)
+		}
+		if let inlineRenameDidEndFocusObserver {
+			NotificationCenter.default.removeObserver(inlineRenameDidEndFocusObserver)
+		}
+		let center = NotificationCenter.default
+		inlineRenameWillFocusObserver = center.addObserver(
+			forName: OmnibarNSTextField.willBecomeFirstResponderNotification,
+			object: nil,
+			queue: nil
+		) { [weak self] notification in
+			guard let self,
+			      let field = notification.object as? NSView,
+			      let window = self.hostWindow,
+			      let sidebarView = self.sidebarView,
+			      field.window === window,
+			      field.isDescendant(of: sidebarView) else {
+				return
+			}
+			let fieldKey = ObjectIdentifier(field)
+			let lockID: UUID
+			if let existing = self.activeInlineRenameLockIDByField[fieldKey] {
+				lockID = existing
+			} else {
+				lockID = UUID()
+				self.activeInlineRenameLockIDByField[fieldKey] = lockID
+				self.activeInlineRenameFieldByLockID[lockID] = WeakViewBox(field)
+			}
+			self.acquireFocusLock(.inlineRename(lockID))
+		}
+		let releaseInlineRename: (Notification) -> Void = { [weak self] notification in
+			guard let self, let field = notification.object as? NSView else { return }
+			let fieldKey = ObjectIdentifier(field)
+			guard let lockID = self.activeInlineRenameLockIDByField[fieldKey] else { return }
+			self.releaseFocusLock(.inlineRename(lockID), restoreWebFocusIfAppropriate: true)
+			self.activeInlineRenameLockIDByField.removeValue(forKey: fieldKey)
+			self.activeInlineRenameFieldByLockID.removeValue(forKey: lockID)
+		}
+		inlineRenameDidEndEditingObserver = center.addObserver(
+			forName: NSControl.textDidEndEditingNotification,
+			object: nil,
+			queue: nil,
+			using: releaseInlineRename
+		)
+		inlineRenameDidEndFocusObserver = center.addObserver(
+			forName: OmnibarNSTextField.didEndFocusNotification,
+			object: nil,
+			queue: nil,
+			using: releaseInlineRename
+		)
 	}
 
 	private func installAnchoredPanelAutoHideObserver() {

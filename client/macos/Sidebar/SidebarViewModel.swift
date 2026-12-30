@@ -689,6 +689,7 @@ final class SidebarViewModel: ObservableObject {
 	private var hasExitedFavoritesZoneDuringDrag = false
 	private var isDragInSpaceSwitcherFooter = false
 	private var isPointerInPreviewCard = false
+	private var isPointerInFolderPreviewBridge = false
 	private var isFolderPreviewSearchFocused = false
 	private var hoveredFolderRowID: UUID?
 	private var isPointerOverLibraryButton = false
@@ -1300,7 +1301,17 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func toggleFolderCollapsed(_ folderID: UUID) {
-		finishDrag()
+		if !hasActiveDrag {
+			finishDrag()
+		}
+		delegate?.sidebarToggleFolderCollapsed(folderID)
+	}
+
+	func expandFolderForDragSpringLoad(_ folderID: UUID) {
+		guard hasActiveDrag,
+		      let folder = node(for: folderID),
+		      folder.kind == .folder,
+		      folder.isCollapsed else { return }
 		delegate?.sidebarToggleFolderCollapsed(folderID)
 	}
 
@@ -1410,9 +1421,9 @@ final class SidebarViewModel: ObservableObject {
 		themePreviewGeneration &+= 1
 		previewedTheme = nil
 		isCreatingSpace = false
-		delegate?.sidebarPreviewTheme(nil)
 		delegate?.sidebarCreatingSpaceChanged(false)
 		delegate?.sidebarCreateSpace(name: name, iconName: iconName, theme: theme, profileID: profileID, newProfileName: newProfileName)
+		delegate?.sidebarPreviewTheme(nil)
 	}
 
 	func renameSpace(_ spaceID: UUID, name: String) {
@@ -1424,8 +1435,8 @@ final class SidebarViewModel: ObservableObject {
 		finishDrag()
 		themePreviewGeneration &+= 1
 		previewedTheme = nil
-		delegate?.sidebarPreviewTheme(nil)
 		delegate?.sidebarUpdateSpaceTheme(spaceID, theme: theme, iconName: iconName)
+		delegate?.sidebarPreviewTheme(nil)
 	}
 
 	func reassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {
@@ -1995,23 +2006,34 @@ final class SidebarViewModel: ObservableObject {
 
 	func updateFolderRowFrames(_ frames: [UUID: CGRect]) {
 		folderRowFramesInSidebar = frames
-		if let preview = hoveredFolderPreview,
-		   let frame = frames[preview.folderID] {
-			let updatedY = frame.midY
-			if abs(updatedY - preview.rowMidYFromTop) > 0.5 {
+		if let preview = hoveredFolderPreview {
+			if let frame = frames[preview.folderID] {
+				let updatedY = frame.midY
+				if abs(updatedY - preview.rowMidYFromTop) > 0.5 {
+					let folderID = preview.folderID
+					DispatchQueue.main.async { [weak self] in
+						guard let self,
+						      let current = self.hoveredFolderPreview,
+						      current.folderID == folderID,
+						      let latestFrame = self.folderRowFramesInSidebar[folderID] else {
+							return
+						}
+						let latestY = latestFrame.midY
+						guard abs(latestY - current.rowMidYFromTop) > 0.5 else { return }
+						let updated = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: latestY)
+						self.hoveredFolderPreview = updated
+						self.onFolderPreviewChanged?(updated)
+					}
+				}
+			} else {
 				let folderID = preview.folderID
 				DispatchQueue.main.async { [weak self] in
 					guard let self,
-					      let current = self.hoveredFolderPreview,
-					      current.folderID == folderID,
-					      let latestFrame = self.folderRowFramesInSidebar[folderID] else {
+					      self.hoveredFolderPreview?.folderID == folderID,
+					      self.folderRowFramesInSidebar[folderID] == nil else {
 						return
 					}
-					let latestY = latestFrame.midY
-					guard abs(latestY - current.rowMidYFromTop) > 0.5 else { return }
-					let updated = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: latestY)
-					self.hoveredFolderPreview = updated
-					self.onFolderPreviewChanged?(updated)
+					self.dismissFolderPreview(restoreFocus: false)
 				}
 			}
 		}
@@ -2111,6 +2133,17 @@ final class SidebarViewModel: ObservableObject {
 	func folderPreviewCardHoverChanged(_ hovered: Bool) {
 		isPointerInPreviewCard = hovered
 		if hovered {
+			isPointerInFolderPreviewBridge = false
+			previewDismissTimer?.invalidate()
+			previewDismissTimer = nil
+		} else {
+			scheduleFolderPreviewDismissIfNeeded()
+		}
+	}
+
+	func folderPreviewBridgeHoverChanged(_ insideBridge: Bool) {
+		isPointerInFolderPreviewBridge = insideBridge
+		if insideBridge {
 			previewDismissTimer?.invalidate()
 			previewDismissTimer = nil
 		} else {
@@ -2120,7 +2153,10 @@ final class SidebarViewModel: ObservableObject {
 
 	func folderPreviewSearchFocusChanged(_ focused: Bool) {
 		isFolderPreviewSearchFocused = focused
-		if !focused {
+		if focused {
+			previewDismissTimer?.invalidate()
+			previewDismissTimer = nil
+		} else {
 			scheduleFolderPreviewDismissIfNeeded()
 		}
 	}
@@ -2133,6 +2169,7 @@ final class SidebarViewModel: ObservableObject {
 		pendingPreviewFolderID = nil
 		hoveredFolderRowID = nil
 		isPointerInPreviewCard = false
+		isPointerInFolderPreviewBridge = false
 		isFolderPreviewSearchFocused = false
 		lastFolderPreviewDismissShouldRestoreFocus = restoreFocus
 		if hoveredFolderPreview != nil {
@@ -2143,12 +2180,17 @@ final class SidebarViewModel: ObservableObject {
 
 	private func scheduleFolderPreviewDismissIfNeeded() {
 		guard hoveredFolderPreview != nil else { return }
-		guard hoveredFolderRowID == nil && !isPointerInPreviewCard else { return }
+		guard hoveredFolderRowID == nil
+			&& !isPointerInPreviewCard
+			&& !isPointerInFolderPreviewBridge
+			&& !isFolderPreviewSearchFocused else { return }
 		previewDismissTimer?.invalidate()
 		previewDismissTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: false) { [weak self] _ in
 			guard let self,
 			      self.hoveredFolderRowID == nil,
-			      !self.isPointerInPreviewCard else { return }
+			      !self.isPointerInPreviewCard,
+			      !self.isPointerInFolderPreviewBridge,
+			      !self.isFolderPreviewSearchFocused else { return }
 			self.dismissFolderPreview(restoreFocus: true)
 		}
 	}
@@ -2217,16 +2259,27 @@ final class SidebarViewModel: ObservableObject {
 
 	func setRecentDesktopMediaForTesting(_ items: [LocalMediaItem]) {
 		recentDesktopMediaItems = items
-		libraryMediaItems = items
+		libraryMediaItems = items.filter { item in
+			let normalized = (item.filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
+			return !dismissedLocalMediaPaths.contains(normalized)
+		}
 		if quickStackItems.isEmpty && isLibraryHoverStackPresented {
 			dismissLibraryHoverStack()
 		}
+	}
+
+	func hideLibraryMediaItem(filePath: String) {
+		dismissLocalMediaFromStack(filePath: filePath)
 	}
 
 	func dismissLocalMediaFromStack(filePath: String) {
 		let normalized = (filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
 		guard !normalized.isEmpty else { return }
 		dismissedLocalMediaPaths.insert(normalized)
+		libraryMediaItems.removeAll { item in
+			let itemPath = (item.filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
+			return itemPath == normalized
+		}
 		if quickStackItems.isEmpty && isLibraryHoverStackPresented {
 			dismissLibraryHoverStack()
 		}
@@ -2235,8 +2288,12 @@ final class SidebarViewModel: ObservableObject {
 	func refreshLocalMedia(includeDownloadsDirectory: Bool = false) {
 		LocalMediaScanner.scanAsync(includeDownloadsDirectory: includeDownloadsDirectory) { [weak self] items in
 			guard let self else { return }
+			let visibleLibraryItems = items.filter { item in
+				let normalized = (item.filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
+				return !self.dismissedLocalMediaPaths.contains(normalized)
+			}
 			if includeDownloadsDirectory {
-				self.libraryMediaItems = items
+				self.libraryMediaItems = visibleLibraryItems
 				let desktopPrefix = LocalMediaScanner.defaultDesktopDirectory().map {
 					($0.path as NSString).standardizingPath
 				}
@@ -2246,7 +2303,7 @@ final class SidebarViewModel: ObservableObject {
 			} else {
 				self.recentDesktopMediaItems = items
 				if self.libraryMediaItems.isEmpty {
-					self.libraryMediaItems = items
+					self.libraryMediaItems = visibleLibraryItems
 				}
 			}
 			if self.isPointerOverLibraryButton

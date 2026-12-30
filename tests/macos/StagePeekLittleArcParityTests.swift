@@ -88,10 +88,10 @@ enum StagePeekLittleArcParityTests {
 		let context = StageSplitDropContext(draggedItemID: external, activePaneIDs: [anchor])
 
 		let topRes = StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 660), stageBounds: bounds, context: context)!
-		precondition(topRes.target == .createSplit(anchorItemID: anchor, slotIndex: 0) && topRes.orientation == .vertical)
+		precondition(topRes.target == .createSplit(anchorItemID: anchor, slotIndex: 0, orientation: .vertical) && topRes.orientation == .vertical)
 
 		let bottomRes = StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 40), stageBounds: bounds, context: context)!
-		precondition(bottomRes.target == .createSplit(anchorItemID: anchor, slotIndex: 1) && bottomRes.orientation == .vertical)
+		precondition(bottomRes.target == .createSplit(anchorItemID: anchor, slotIndex: 1, orientation: .vertical) && bottomRes.orientation == .vertical)
 
 		let leftRes = StageSplitDropGeometry.resolve(point: CGPoint(x: 200, y: 350), stageBounds: bounds, context: context)!
 		precondition(leftRes.target == .createSplit(anchorItemID: anchor, slotIndex: 0) && leftRes.orientation == .horizontal)

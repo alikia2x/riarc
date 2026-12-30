@@ -41,8 +41,10 @@ struct ArcModalTextField: NSViewRepresentable {
 			guard let window = field.window, !field.isHiddenOrHasHiddenAncestor else { return }
 			window.makeFirstResponder(field)
 			if let editor = field.currentEditor() as? NSTextView {
+				editor.drawsBackground = false
+				editor.backgroundColor = .clear
 				editor.insertionPointColor = .controlAccentColor
-				if selectAllOnFocus {
+				if selectAllOnFocus && !editor.hasMarkedText() {
 					editor.selectAll(nil)
 				}
 			}
@@ -73,6 +75,8 @@ struct ArcModalTextField: NSViewRepresentable {
 			]
 		)
 		if let editor = field.currentEditor() as? NSTextView {
+			editor.drawsBackground = false
+			editor.backgroundColor = .clear
 			editor.textColor = textColor
 			editor.insertionPointColor = .controlAccentColor
 		}

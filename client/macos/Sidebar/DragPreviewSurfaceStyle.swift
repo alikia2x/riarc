@@ -250,12 +250,20 @@ extension DragPreviewOverlay {
 		)
 	}
 
+	static func screenContaining(point: NSPoint, fallbackScreen: NSScreen?) -> NSScreen? {
+		if let match = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
+			return match
+		}
+		return fallbackScreen ?? NSScreen.main
+	}
+
 	static func resolvedOverlayFrame(
 		for parentWindow: NSWindow,
 		sourceFrameInScreen: NSRect,
 		currentCursorInScreen: NSPoint
 	) -> NSRect {
-		var frame = parentWindow.screen?.frame ?? NSScreen.main?.frame ?? parentWindow.frame.insetBy(dx: -300, dy: -200)
+		var frame = screenContaining(point: currentCursorInScreen, fallbackScreen: parentWindow.screen)?.frame
+			?? parentWindow.frame.insetBy(dx: -300, dy: -200)
 		let expandedParent = parentWindow.frame.insetBy(dx: -300, dy: -200)
 		if !frame.contains(parentWindow.frame) {
 			frame = frame.union(expandedParent)

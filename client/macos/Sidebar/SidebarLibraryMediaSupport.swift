@@ -1164,9 +1164,18 @@ struct SidebarMediaView: View {
 	private var primaryInk: Color { Color(nsColor: colors.text) }
 	private var secondaryInk: Color { Color(nsColor: colors.secondaryText) }
 
+	private var visibleLibraryMediaItems: [LocalMediaItem] {
+		let dismissed = model.dismissedLocalMediaPaths
+		guard !dismissed.isEmpty else { return model.libraryMediaItems }
+		return model.libraryMediaItems.filter { item in
+			let normalized = (item.filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
+			return !dismissed.contains(normalized) && !dismissed.contains(item.filePath)
+		}
+	}
+
 	private var filteredItems: [LocalMediaItem] {
 		let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-		return model.libraryMediaItems.filter { item in
+		return visibleLibraryMediaItems.filter { item in
 			if !selectedKinds.isEmpty && !selectedKinds.contains(item.kind) {
 				return false
 			}
@@ -1262,8 +1271,8 @@ struct SidebarMediaView: View {
 			if dateSections.isEmpty {
 				LibraryEmptyStateView(
 					systemImage: "photo.on.rectangle.angled",
-					title: model.libraryMediaItems.isEmpty ? "Nothing here yet!" : "No matching media",
-					subtitle: model.libraryMediaItems.isEmpty
+					title: visibleLibraryMediaItems.isEmpty ? "Nothing here yet!" : "No matching media",
+					subtitle: visibleLibraryMediaItems.isEmpty
 						? "Screenshots and media from Desktop, Documents, and Downloads appear here."
 						: "Try a different search or filter.",
 					secondaryInk: secondaryInk
@@ -1320,7 +1329,7 @@ struct SidebarMediaView: View {
 					.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
 					.padding(.top, 2)
 					.padding(.bottom, 16)
-					.arcOverlayScrollbars()
+					.arcOverlayScrollbars(isDark: colors.isDark, subtleSidebarScroller: true)
 				}
 				.mask(LibraryScrollEdgeFadeMask())
 				.frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -49,6 +49,7 @@ final class SpaceBarLibraryButton: NSView {
 	var onHoverChanged: ((Bool) -> Void)?
 
 	private(set) var isHovered = false
+	private var isMouseDownInside = false
 	private var colors = BrowserColors(isDark: false)
 	private var trackingArea: NSTrackingArea?
 
@@ -79,7 +80,15 @@ final class SpaceBarLibraryButton: NSView {
 		setHovered(false)
 	}
 
+	override func mouseDown(with event: NSEvent) {
+		let pt = convert(event.locationInWindow, from: nil)
+		isMouseDownInside = bounds.contains(pt)
+	}
+
 	override func mouseUp(with event: NSEvent) {
+		let wasDown = isMouseDownInside
+		isMouseDownInside = false
+		guard wasDown else { return }
 		let pt = convert(event.locationInWindow, from: nil)
 		if bounds.contains(pt) {
 			onClick?()
@@ -133,6 +142,7 @@ final class SpaceBarPlusButton: NSView {
 
 	private(set) var isHovered = false
 	private(set) var isPresented = false
+	private var isMouseDownInside = false
 	private var colors = BrowserColors(isDark: false)
 	private var trackingArea: NSTrackingArea?
 	private let glyphLayer = CALayer()
@@ -194,7 +204,15 @@ final class SpaceBarPlusButton: NSView {
 		setHovered(false)
 	}
 
+	override func mouseDown(with event: NSEvent) {
+		let pt = convert(event.locationInWindow, from: nil)
+		isMouseDownInside = bounds.contains(pt)
+	}
+
 	override func mouseUp(with event: NSEvent) {
+		let wasDown = isMouseDownInside
+		isMouseDownInside = false
+		guard wasDown else { return }
 		let pt = convert(event.locationInWindow, from: nil)
 		if bounds.contains(pt) {
 			onClick?()
@@ -264,7 +282,11 @@ final class SpaceBarPlusButton: NSView {
 		}
 		ctx.scaleBy(x: scale, y: scale)
 		var proposed = NSRect(origin: .zero, size: size)
-		guard let maskCG = symbol.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else {
+		let scaleTransform = NSAffineTransform()
+		scaleTransform.scale(by: scale)
+		let hints: [NSImageRep.HintKey: Any] = [.ctm: scaleTransform]
+		let nsContext = NSGraphicsContext(cgContext: ctx, flipped: false)
+		guard let maskCG = symbol.cgImage(forProposedRect: &proposed, context: nsContext, hints: hints) else {
 			return
 		}
 		ctx.clip(to: CGRect(origin: .zero, size: size), mask: maskCG)

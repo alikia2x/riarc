@@ -285,10 +285,16 @@ final class StageCredentialPopoverController: NSObject {
 	private(set) weak var anchoredView: NSView?
 	private(set) var anchoredRect: NSRect = .zero
 	private(set) var presentedPromptID: String?
+	private var keyEventMonitor: Any?
+	private var layoutObserver: NSObjectProtocol?
 	private var headlessShown = false
 
 	var isPopoverShown: Bool {
 		headlessShown || popover?.isShown == true
+	}
+
+	var popoverWindow: NSWindow? {
+		hostingController?.view.window
 	}
 
 	var popoverContentSize: NSSize {
@@ -311,9 +317,13 @@ final class StageCredentialPopoverController: NSObject {
 			dismiss()
 			return
 		}
+		let promptChanged = (presentedPromptID != prompt.id)
 		presentedPromptID = prompt.id
 
+		let previousAnchor = anchoredView
 		let resolvedRect = anchorRect ?? anchorView?.bounds ?? .zero
+		let anchorViewChanged = (previousAnchor !== anchorView)
+		let anchorRectChanged = (anchoredRect != resolvedRect)
 		anchoredView = anchorView
 		anchoredRect = resolvedRect
 
@@ -334,19 +344,42 @@ final class StageCredentialPopoverController: NSObject {
 		updatePopoverContentSize(popover)
 
 		let positioningRect = resolvedRect.isEmpty ? anchorView.bounds : resolvedRect
-		if NSApp.activationPolicy() == .prohibited {
-			headlessShown = true
+		let edge: NSRectEdge = anchorView.isFlipped ? .maxY : .minY
+		if isPopoverShown {
+			if !anchorViewChanged {
+				if NSApp.activationPolicy() != .prohibited,
+				   anchorRectChanged || popover.positioningRect != positioningRect {
+					popover.positioningRect = positioningRect
+				}
+				if promptChanged {
+					scheduleDeferredContentSizeUpdate(for: prompt.id)
+				}
+				installKeyMonitorIfNeeded()
+				installLayoutObserverIfNeeded(for: window)
+				return
+			}
+			let wasAnimated = popover.animates
+			popover.animates = false
+			popover.close()
+			if NSApp.activationPolicy() == .prohibited {
+				headlessShown = true
+			} else {
+				popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
+			}
+			popover.animates = wasAnimated
+			installKeyMonitorIfNeeded()
+			installLayoutObserverIfNeeded(for: window)
 			scheduleDeferredContentSizeUpdate(for: prompt.id)
 			return
 		}
-		let edge: NSRectEdge = anchorView.isFlipped ? .maxY : .minY
-		if popover.isShown {
-			if popover.positioningRect != positioningRect {
-				popover.positioningRect = positioningRect
-			}
+
+		if NSApp.activationPolicy() == .prohibited {
+			headlessShown = true
 		} else {
 			popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
 		}
+		installKeyMonitorIfNeeded()
+		installLayoutObserverIfNeeded(for: window)
 		scheduleDeferredContentSizeUpdate(for: prompt.id)
 	}
 
@@ -358,9 +391,99 @@ final class StageCredentialPopoverController: NSObject {
 	}
 
 	private func closePopoverOnly() {
+		removeKeyMonitor()
+		removeLayoutObserver()
 		headlessShown = false
 		if let popover, popover.isShown {
 			popover.close()
+		}
+	}
+
+	func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
+		guard isPopoverShown,
+		      event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+		      let model,
+		      model.isPresented else {
+			return event
+		}
+		let isPopoverWindow = (popoverWindow != nil && event.window === popoverWindow)
+		let isAnchorWindow = (anchoredView?.window != nil && event.window === anchoredView?.window)
+		guard isPopoverWindow || isAnchorWindow else {
+			return event
+		}
+		if IMECompositionGuard.hasActiveMarkedText(in: event.window) {
+			return event
+		}
+		if isAnchorWindow && !isPopoverWindow,
+		   let layout = event.window?.contentView as? ArcLayoutContainerView,
+		   layout.overlayController.hasActiveFocusLock
+			|| !layout.commandBar.isHidden
+			|| !layout.inlineURLBar.isHidden
+			|| layout.stage.findModel.isPresented {
+			return event
+		}
+		if event.keyCode == 53 {
+			model.dismiss()
+			return nil
+		}
+		return event
+	}
+
+	private func installKeyMonitorIfNeeded() {
+		guard keyEventMonitor == nil, NSApp.activationPolicy() != .prohibited else { return }
+		keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+			guard let self else { return event }
+			return self.handleKeyEvent(event)
+		}
+	}
+
+	private func removeKeyMonitor() {
+		if let keyEventMonitor {
+			NSEvent.removeMonitor(keyEventMonitor)
+			self.keyEventMonitor = nil
+		}
+	}
+
+	private func installLayoutObserverIfNeeded(for window: NSWindow) {
+		guard let layout = window.contentView as? ArcLayoutContainerView else {
+			removeLayoutObserver()
+			return
+		}
+		removeLayoutObserver()
+		layoutObserver = NotificationCenter.default.addObserver(
+			forName: ArcLayoutContainerView.sidebarPresentationDidChangeNotification,
+			object: layout,
+			queue: .main
+		) { [weak self, weak layout] _ in
+			guard let self,
+			      let layout,
+			      let model = self.model,
+			      let prompt = model.prompt else {
+				return
+			}
+			if layout.isHTML5FullScreen {
+				self.closePopoverOnly()
+				return
+			}
+			let nextAnchor = layout.resolvePermissionPopoverAnchor()
+			let isDarkChrome = BrowserAppearance.chromeUsesDarkAppearance(
+				for: layout.activeTheme,
+				effectiveAppearance: layout.effectiveAppearance
+			)
+			self.sync(
+				prompt: prompt,
+				model: model,
+				anchorView: nextAnchor.view,
+				anchorRect: nextAnchor.rect,
+				appearance: NSAppearance(named: isDarkChrome ? .darkAqua : .aqua)
+			)
+		}
+	}
+
+	private func removeLayoutObserver() {
+		if let layoutObserver {
+			NotificationCenter.default.removeObserver(layoutObserver)
+			self.layoutObserver = nil
 		}
 	}
 

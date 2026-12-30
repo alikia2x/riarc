@@ -34,7 +34,12 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	private(set) var highlightedTarget: SidebarHighlightTarget?
 	var hoveredRowIndex: Int = -1
 	var hoveredFolderID: UUID?
+	var bridgeApexInWindow: NSPoint?
+	var bridgeHoldTimer: Timer?
+	var lastSingleClickToggledFolderID: UUID?
+	var lastSingleClickFolderTimestamp: TimeInterval = 0
 	private var hoverTrackingArea: NSTrackingArea?
+	private var flagsChangedMonitor: Any?
 	var pendingLeftClick: PendingLeftClick?
 	var pendingMiddleClickItemID: UUID?
 	var cachedContext: SidebarOutlineRenderContext?
@@ -69,12 +74,15 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 
 		menuController.onHighlightChanged = { [weak self] target in self?.setHighlightedTarget(target) }
 		menuController.onRequestInlineRename = { [weak self] itemID in self?.beginInlineRename(for: itemID) }
+		menuController.onMenuDidClose = { [weak self] in self?.syncHoverToCurrentMouseLocation() }
 		unregisterDraggedTypes()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	deinit {
+		bridgeHoldTimer?.invalidate()
+		removeFlagsChangedMonitor()
 		rowAnimator.cancelAndSnapToFinalState()
 		drawerAnimator.cancelAndSnapToFinalState()
 		menuController.dismissPopovers()
@@ -90,12 +98,49 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	override func viewWillMove(toWindow newWindow: NSWindow?) {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
+			bridgeHoldTimer?.invalidate()
+			bridgeHoldTimer = nil
+			bridgeApexInWindow = nil
+			lastSingleClickToggledFolderID = nil
+			removeFlagsChangedMonitor()
 			rowAnimator.cancelAndSnapToFinalState()
 			drawerAnimator.cancelAndSnapToFinalState()
 			menuController.dismissPopovers()
 			pendingLeftClick = nil
 			pendingMiddleClickItemID = nil
 			clearRowHover()
+		}
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		if window != nil {
+			installFlagsChangedMonitor()
+		} else {
+			removeFlagsChangedMonitor()
+		}
+	}
+
+	private func installFlagsChangedMonitor() {
+		guard flagsChangedMonitor == nil else { return }
+		flagsChangedMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+			guard let self,
+			      let window = self.window,
+			      event.window === window,
+			      self.hoveredRowIndex >= 0,
+			      self.hoveredRowIndex < self.numberOfRows,
+			      let splitCell = self.view(atColumn: 0, row: self.hoveredRowIndex, makeIfNecessary: false) as? SidebarSplitRowCellView else {
+				return event
+			}
+			splitCell.refreshModifierVisuals(optionHeld: event.modifierFlags.contains(.option))
+			return event
+		}
+	}
+
+	private func removeFlagsChangedMonitor() {
+		if let flagsChangedMonitor {
+			NSEvent.removeMonitor(flagsChangedMonitor)
+			self.flagsChangedMonitor = nil
 		}
 	}
 
@@ -124,6 +169,10 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		let spaceChanged = (lastSyncedSpaceID != nil && lastSyncedSpaceID != currentSpaceID)
 		lastSyncedSpaceID = currentSpaceID
 		if spaceChanged {
+			lastSingleClickToggledFolderID = nil
+			bridgeHoldTimer?.invalidate()
+			bridgeHoldTimer = nil
+			bridgeApexInWindow = nil
 			rowAnimator.cancelAndSnapToFinalState()
 			drawerAnimator.cancelAndSnapToFinalState()
 		}
@@ -136,8 +185,11 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 			hasActiveDrag: model.hasActiveDrag,
 			activeInlineRenameItemID: activeInlineRenameItemID
 		)
-		if activeInlineRenameItemID != nil && reconcile.preservedRenameRowID == nil {
-			activeInlineRenameItemID = nil
+		if let activeID = activeInlineRenameItemID, reconcile.preservedRenameRowID == nil {
+			resignActiveInlineRename(excluding: nil, cancelOnly: true)
+			if activeInlineRenameItemID == activeID {
+				activeInlineRenameItemID = nil
+			}
 		}
 
 		let structuralChanged = !reconcile.parentDiffs.isEmpty
@@ -217,9 +269,25 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	private func applyStructuralDiffs(_ diffs: [SidebarOutlineParentDiff]) {
 		beginUpdates()
 		for diff in diffs {
-			if let parent = diff.parent, row(forItem: parent) < 0 { continue }
+			if let parent = diff.parent {
+				if row(forItem: parent) < 0 { continue }
+				if !isItemExpanded(parent) {
+					reloadItem(parent, reloadChildren: false)
+					continue
+				}
+			}
 			if diff.needsParentReload {
-				if let parent = diff.parent {
+				if activeInlineRenameItemID != nil || !diff.movedIndices.isEmpty {
+					if !diff.removedIndices.isEmpty {
+						removeItems(at: diff.removedIndices, inParent: diff.parent, withAnimation: [])
+					}
+					for move in diff.movedIndices {
+						moveItem(at: move.from, inParent: diff.parent, to: move.to, inParent: diff.parent)
+					}
+					if !diff.insertedIndices.isEmpty {
+						insertItems(at: diff.insertedIndices, inParent: diff.parent, withAnimation: [])
+					}
+				} else if let parent = diff.parent {
 					reloadItem(parent, reloadChildren: true)
 				} else {
 					fullReloadCount &+= 1
@@ -288,21 +356,50 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		let r = row(forItem: item)
 		guard r >= 0, let cell = view(atColumn: 0, row: r, makeIfNecessary: true) else { return }
 		activeInlineRenameItemID = itemID
+		if let model {
+			cachedContext = makeRenderContext(for: model)
+			if cachedContext?.isDeveloperModeEnabled == true {
+				noteHeightOfRows(withIndexesChanged: IndexSet(integer: r))
+			}
+		}
 		if let tabCell = cell as? SidebarTabRowCellView { tabCell.beginInlineRename() }
 		else if let folderCell = cell as? SidebarFolderRowCellView { folderCell.beginInlineRename() }
 		else if let splitCell = cell as? SidebarSplitRowCellView { splitCell.beginInlineRename(for: itemID) }
 	}
 
-	func resignActiveInlineRename(excluding keepItemID: UUID? = nil) {
+	func resignActiveInlineRename(excluding keepItemID: UUID? = nil, cancelOnly: Bool = false) {
 		guard let activeID = activeInlineRenameItemID, activeID != keepItemID else { return }
 		activeInlineRenameItemID = nil
 		if let item = nodeStore.item(containingItemID: activeID) {
 			let r = row(forItem: item)
 			if r >= 0, let cell = view(atColumn: 0, row: r, makeIfNecessary: false) {
-				if let tabCell = cell as? SidebarTabRowCellView { tabCell.commitInlineRename() }
-				else if let folderCell = cell as? SidebarFolderRowCellView { folderCell.commitInlineRename() }
-				else if let splitCell = cell as? SidebarSplitRowCellView { splitCell.cancelAllRenames() }
+				if cancelOnly {
+					if let tabCell = cell as? SidebarTabRowCellView { tabCell.cancelInlineRename() }
+					else if let folderCell = cell as? SidebarFolderRowCellView { folderCell.cancelInlineRename() }
+					else if let splitCell = cell as? SidebarSplitRowCellView { splitCell.cancelAllRenames() }
+				} else {
+					if let tabCell = cell as? SidebarTabRowCellView { tabCell.commitInlineRename() }
+					else if let folderCell = cell as? SidebarFolderRowCellView { folderCell.commitInlineRename() }
+					else if let splitCell = cell as? SidebarSplitRowCellView { splitCell.commitAllRenames() }
+				}
+				if let model {
+					cachedContext = makeRenderContext(for: model)
+					if cachedContext?.isDeveloperModeEnabled == true {
+						noteHeightOfRows(withIndexesChanged: IndexSet(integer: r))
+					}
+				}
 			}
+		}
+	}
+
+	private func noteRowHeightChangedIfDeveloperMode(for itemID: UUID) {
+		guard let model else { return }
+		cachedContext = makeRenderContext(for: model)
+		guard cachedContext?.isDeveloperModeEnabled == true,
+		      let item = nodeStore.item(containingItemID: itemID) else { return }
+		let r = row(forItem: item)
+		if r >= 0 {
+			noteHeightOfRows(withIndexesChanged: IndexSet(integer: r))
 		}
 	}
 
@@ -332,13 +429,19 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		guard let model, !model.isFrozenSnapshot else { return }
 		let sidebar = enclosingSidebarContainer()
 		let containerHeight = sidebar?.bounds.height ?? bounds.height
+		let visRect = visibleRect
 		var frames: [UUID: CGRect] = [:]
 		for row in 0..<numberOfRows {
 			guard let item = item(atRow: row) as? OutlineRowItem, case .folder(let folderNode) = item.node else { continue }
 			let rowRect = rect(ofRow: row)
+			if !visRect.isEmpty {
+				guard visRect.intersects(rowRect) && rowRect.midY >= visRect.minY && rowRect.midY <= visRect.maxY else { continue }
+			}
 			if let sidebar {
 				let r = sidebar.convert(rowRect, from: self)
-				frames[folderNode.id] = CGRect(x: r.minX, y: max(0, containerHeight - r.maxY), width: r.width, height: r.height)
+				let topDownY = containerHeight - r.maxY
+				guard topDownY + r.height > 0 && topDownY < containerHeight else { continue }
+				frames[folderNode.id] = CGRect(x: r.minX, y: max(0, topDownY), width: r.width, height: r.height)
 			} else {
 				frames[folderNode.id] = rowRect
 			}
@@ -426,10 +529,19 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		c.onRemovePinned = { [weak self] id in self?.model?.removePinnedItem(id) }
 		c.onMiddleClick = { [weak self] id in self?.model?.middleClickItem(id: id) }
 		c.onCommitRename = { [weak self] id, title in
-			if self?.activeInlineRenameItemID == id { self?.activeInlineRenameItemID = nil }
+			if self?.activeInlineRenameItemID == id {
+				self?.activeInlineRenameItemID = nil
+				self?.noteRowHeightChangedIfDeveloperMode(for: id)
+			}
 			self?.model?.renameItem(id, customTitle: title)
 		}
-		c.onCancelRename = { [weak self] id in if self?.activeInlineRenameItemID == id { self?.activeInlineRenameItemID = nil } }
+		c.onCancelRename = { [weak self] id in
+			if self?.activeInlineRenameItemID == id {
+				self?.activeInlineRenameItemID = nil
+				self?.noteRowHeightChangedIfDeveloperMode(for: id)
+			}
+		}
+		c.onRestoreWebFocus = { [weak self] in self?.model?.restoreWebFocus() }
 		return c
 	}
 
@@ -441,12 +553,14 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 			self?.model?.renameItem(id, customTitle: title)
 		}
 		c.onCancelRename = { [weak self] id in if self?.activeInlineRenameItemID == id { self?.activeInlineRenameItemID = nil } }
+		c.onRestoreWebFocus = { [weak self] in self?.model?.restoreWebFocus() }
 		return c
 	}
 
 	private func makeSplitCell() -> SidebarSplitRowCellView {
 		let c = SidebarSplitRowCellView(frame: .zero)
 		c.identifier = SidebarSplitRowCellView.identifier
+		c.onToggleMute = { [weak self] id in self?.model?.toggleMute(id) }
 		c.onCloseItem = { [weak self] id in self?.model?.closeItem(id: id) }
 		c.onRemoveFromSplit = { [weak self] id in self?.model?.removeFromSplit(id) }
 		c.onMiddleClick = { [weak self] id in self?.model?.middleClickItem(id: id) }
@@ -455,6 +569,7 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 			self?.model?.renameItem(id, customTitle: title)
 		}
 		c.onCancelRename = { [weak self] id in if self?.activeInlineRenameItemID == id { self?.activeInlineRenameItemID = nil } }
+		c.onRestoreWebFocus = { [weak self] in self?.model?.restoreWebFocus() }
 		return c
 	}
 
@@ -471,7 +586,7 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		switch rowItem.node {
 		case .tab(let node): (view as? SidebarTabRowCellView)?.configure(node: node, context: context, isHovered: isHovered)
 		case .folder(let node): (view as? SidebarFolderRowCellView)?.configure(node: node, context: context, isHovered: isHovered)
-		case .splitGroup(let groupID, let nodes, _): (view as? SidebarSplitRowCellView)?.configure(groupID: groupID, nodes: nodes, context: context)
+		case .splitGroup(let groupID, let nodes, let depth): (view as? SidebarSplitRowCellView)?.configure(groupID: groupID, nodes: nodes, depth: depth, context: context)
 		case .sectionDivider: (view as? SidebarSectionDividerCellView)?.configure(context: context)
 		case .newTabButton: (view as? SidebarNewTabRowCellView)?.configure(context: context, isHovered: isHovered)
 		}

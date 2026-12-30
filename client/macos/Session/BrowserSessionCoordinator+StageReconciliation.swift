@@ -57,7 +57,7 @@ extension BrowserSessionCoordinator {
 				if let focusedHandle = state.tabRuntime.handle(forItemID: active.id),
 				   targetHandles.contains(focusedHandle) {
 					state.activeAttachedHandle = focusedHandle
-					if focusActiveTab {
+					if focusActiveTab && !layout.overlayController.hasActiveFocusLock {
 						_ = api.pointee.tab_focus?(focusedHandle)
 					}
 				} else {
@@ -163,7 +163,7 @@ extension BrowserSessionCoordinator {
 			&& state.tabRuntime.attachedHostViewID(forHandle: nextHandle) == singleHostID {
 			_ = api.pointee.tab_set_visible?(nextHandle, 1)
 			layout.stage.webHostView.pageHostView.fitContent()
-			if focusTab {
+			if focusTab && !layout.overlayController.hasActiveFocusLock {
 				_ = api.pointee.tab_focus?(nextHandle)
 			}
 			syncDevToolsHostingForStageIfNeeded()
@@ -194,7 +194,7 @@ extension BrowserSessionCoordinator {
 		}
 		_ = api.pointee.tab_set_visible?(nextHandle, 1)
 		layout.stage.webHostView.pageHostView.fitContent()
-		if focusTab {
+		if focusTab && !layout.overlayController.hasActiveFocusLock {
 			_ = api.pointee.tab_focus?(nextHandle)
 		}
 

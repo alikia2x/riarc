@@ -1,7 +1,7 @@
 import AppKit
 
 enum StageSplitDropTarget: Equatable, Sendable {
-	case createSplit(anchorItemID: UUID, slotIndex: Int)
+	case createSplit(anchorItemID: UUID, slotIndex: Int, orientation: SplitOrientation = .horizontal)
 	case insertIntoSplit(groupID: UUID, anchorItemID: UUID, slotIndex: Int)
 	case reorderInSplit(groupID: UUID, draggedItemID: UUID, targetSlotIndex: Int)
 }
@@ -96,7 +96,7 @@ enum StageSplitDropGeometry {
 					height: halfHeight.rounded()
 				)
 				return StageSplitDropResolution(
-					target: .createSplit(anchorItemID: anchorID, slotIndex: slotIndex),
+					target: .createSplit(anchorItemID: anchorID, slotIndex: slotIndex, orientation: .vertical),
 					highlightRect: rect,
 					orientation: .vertical,
 					isReorder: false
@@ -116,7 +116,7 @@ enum StageSplitDropGeometry {
 				height: max(1, stageBounds.height - inset * 2).rounded()
 			)
 			return StageSplitDropResolution(
-				target: .createSplit(anchorItemID: anchorID, slotIndex: slotIndex),
+				target: .createSplit(anchorItemID: anchorID, slotIndex: slotIndex, orientation: .horizontal),
 				highlightRect: rect,
 				orientation: .horizontal,
 				isReorder: false

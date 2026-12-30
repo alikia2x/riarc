@@ -34,6 +34,7 @@ final class SidebarDragCoordinator: NSObject {
 	var dragEventMonitor: Any?
 	var pendingDrag: PendingNativeDrag?
 	var activeNativeDragItemID: UUID?
+	var activeNativeDragToken: UUID?
 	var isActiveNativeDraggingSession = false
 	var dragStyleCancellable: AnyCancellable?
 
@@ -44,6 +45,7 @@ final class SidebarDragCoordinator: NSObject {
 
 	var pendingSpringLoadFolderID: UUID?
 	var folderSpringLoadTimer: Timer?
+	var deferredResnapshotWorkItem: DispatchWorkItem?
 
 	var activeSeamDestination: SeamDestination?
 	var pendingSeamExitWorkItem: DispatchWorkItem?
@@ -71,10 +73,16 @@ final class SidebarDragCoordinator: NSObject {
 		stopAutoScroll()
 		cancelPendingSeamExit()
 		cancelFolderSpringLoad()
+		cancelDeferredResnapshot()
 		dragStyleCancellable?.cancel(); dragStyleCancellable = nil
-		pendingDrag = nil; activePayload = nil; activeSnapshot = nil; lastEvaluatedTarget = nil
+		pendingDrag = nil; activeNativeDragToken = nil; activePayload = nil; activeSnapshot = nil; lastEvaluatedTarget = nil
 		hysteresisGate.clear()
 		previewOverlay.hideImmediately()
+	}
+
+	func cancelDeferredResnapshot() {
+		deferredResnapshotWorkItem?.cancel()
+		deferredResnapshotWorkItem = nil
 	}
 
 	func configureDraggedTypes(for sidebar: SidebarContainerView) {
@@ -187,6 +195,7 @@ final class SidebarDragCoordinator: NSObject {
 		}
 
 		activeNativeDragItemID = itemID
+		activeNativeDragToken = token
 		activePayload = buildImmutablePayload(for: itemID, in: model)
 		activeSnapshot = captureRestingSnapshot(in: sidebar, trigger: nil)
 		lastEvaluatedTarget = nil
@@ -310,9 +319,9 @@ final class SidebarDragCoordinator: NSObject {
 
 	func resetActiveDragTrackingState(notifyDelegates: Bool) {
 		isActiveNativeDraggingSession = false
-		stopAutoScroll(); cancelPendingSeamExit(); cancelFolderSpringLoad()
+		stopAutoScroll(); cancelPendingSeamExit(); cancelFolderSpringLoad(); cancelDeferredResnapshot()
 		dragStyleCancellable?.cancel(); dragStyleCancellable = nil
-		pendingDrag = nil; activeNativeDragItemID = nil; activePayload = nil
+		pendingDrag = nil; activeNativeDragItemID = nil; activeNativeDragToken = nil; activePayload = nil
 		activeSnapshot = nil; lastEvaluatedTarget = nil; hysteresisGate.clear()
 		activeSeamDestination = nil; isExternalURLDragActive = false
 		if notifyDelegates, let sidebar {
@@ -344,7 +353,11 @@ final class SidebarDragCoordinator: NSObject {
 		if destination == .sidebar {
 			sidebar?.model.setDraggingOverStage(false)
 		} else {
-			stopAutoScroll(); cancelFolderSpringLoad()
+			stopAutoScroll(); cancelFolderSpringLoad(); cancelDeferredResnapshot()
+			lastEvaluatedTarget = nil
+			sidebar?.spaceBarView.handleItemDragExited()
+			sidebar?.model.favoritesGridDragExited()
+			sidebar?.model.setDropTarget(nil)
 		}
 	}
 

@@ -34,13 +34,19 @@ final class StageFullHistoryWindowController: NSObject, NSWindowDelegate {
 			}
 		)
 
+		let hostingController = NSHostingController(rootView: rootView)
+		if #available(macOS 13.0, *) {
+			hostingController.sizingOptions = []
+		}
+
 		let targetWindow: NSWindow
 		if let existing = window {
-			existing.contentViewController = NSHostingController(rootView: rootView)
+			existing.contentViewController = hostingController
 			targetWindow = existing
 		} else {
+			let initialSize = NSSize(width: 960, height: 660)
 			let created = NSWindow(
-				contentRect: NSRect(x: 0, y: 0, width: 960, height: 660),
+				contentRect: NSRect(origin: .zero, size: initialSize),
 				styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
 				backing: .buffered,
 				defer: false
@@ -51,7 +57,8 @@ final class StageFullHistoryWindowController: NSObject, NSWindowDelegate {
 			created.minSize = NSSize(width: 720, height: 480)
 			created.isReleasedWhenClosed = false
 			created.delegate = self
-			created.contentViewController = NSHostingController(rootView: rootView)
+			created.contentViewController = hostingController
+			created.setContentSize(initialSize)
 			position(created, relativeTo: anchorWindow)
 			window = created
 			targetWindow = created

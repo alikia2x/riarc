@@ -1061,9 +1061,13 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 				)
 			)
 		}
+		let activeSplitItemIDs: Set<UUID> = state.activeSplitGroup != nil
+			? Set(state.activeSplitMembers.map(\.id))
+			: []
 		miniPlayerTracker.reconcile(
 			activeProfileID: activeProfileID,
 			activeItemID: activeItemID,
+			activeSplitItemIDs: activeSplitItemIDs,
 			candidates: candidates
 		)
 	}
@@ -1162,11 +1166,19 @@ extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
 	func sidebarMiniPlayerCloseTab(_ itemID: UUID) {
 		let runtime = state.tabRuntime.runtime(forItemID: itemID)
 		if let handle = runtime?.handle {
-			let pauseScript = "document.querySelectorAll('video,audio').forEach(el => { try { el.pause(); } catch (_) {} });"
+			let pauseScript = SidebarMiniPlayerMediaScript.pauseAllMediaScript
 			_ = evaluateJavaScript(tabHandle: handle, itemID: itemID, script: pauseScript) { _ in }
 			if !(runtime?.isMuted ?? false) {
-				_ = api.pointee.tab_set_muted?(handle, 1)
-				state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isMuted = true }
+				let muteStatus = api.pointee.tab_set_muted?(handle, 1) ?? RI_UNSUPPORTED
+				if muteStatus == RI_OK {
+					do {
+						try store.setTabMuted(itemID: itemID, isMuted: true)
+					} catch {
+						reportStoreError(error, operation: "persist tab mute state")
+					}
+					state.updateItemInMemory(itemID) { $0.isMuted = true }
+					state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isMuted = true }
+				}
 			}
 		}
 		miniPlayerTracker.recordDismissed(itemID, handle: runtime.map { EngineTabHandle(rawValue: $0.handle) })

@@ -126,6 +126,26 @@ enum SidebarMiniPlayerMediaScript {
 	}
 	"""
 
+	static let pauseAllMediaScript: String = """
+	(function() {
+		try {
+			\(collectMediaElementsJS)
+			var media = [];
+			collectMedia(document, media);
+			var pausedCount = 0;
+			for (var i = 0; i < media.length; i++) {
+				try {
+					media[i].pause();
+					pausedCount++;
+				} catch (e) {}
+			}
+			return JSON.stringify({ ok: true, state: 'paused', count: pausedCount });
+		} catch (e) {
+			return JSON.stringify({ ok: false });
+		}
+	})()
+	"""
+
 	static func togglePlayPauseScript(preferPause: Bool? = nil) -> String {
 		let preferLiteral: String
 		switch preferPause {
@@ -158,7 +178,9 @@ enum SidebarMiniPlayerMediaScript {
 						if (res && typeof res.catch === 'function') {
 							res.catch(function() {});
 						}
-					} catch (e) {}
+					} catch (e) {
+						return JSON.stringify({ ok: false, state: 'paused', count: 1 });
+					}
 					return JSON.stringify({ ok: true, state: 'playing', count: 1 });
 				}
 				var fallbackClicked = clickFirstMatchingSelector([
@@ -169,9 +191,9 @@ enum SidebarMiniPlayerMediaScript {
 					'button[aria-label="Pause"]',
 					'button[aria-label="Play"]'
 				]);
-				return JSON.stringify({ ok: fallbackClicked, state: preferPause === true ? 'paused' : 'playing', fallback: true });
+				return JSON.stringify({ ok: fallbackClicked, state: fallbackClicked ? (preferPause === true ? 'paused' : 'playing') : 'paused', fallback: true });
 			} catch (e) {
-				return JSON.stringify({ ok: false });
+				return JSON.stringify({ ok: false, state: 'paused' });
 			}
 		})()
 		"""
@@ -305,9 +327,12 @@ enum SidebarMiniPlayerMediaScript {
 		guard let payload,
 		      let data = payload.data(using: .utf8),
 		      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-		      let ok = object["ok"] as? Bool, ok,
-		      let state = object["state"] as? String else {
+		      let ok = object["ok"] as? Bool else {
 			return nil
+		}
+		let state = object["state"] as? String
+		if !ok {
+			return state == "paused" ? false : nil
 		}
 		if state == "playing" {
 			return true
@@ -335,6 +360,9 @@ struct SidebarMiniPlayerCandidate {
 }
 
 final class SidebarMiniPlayerTracker {
+	static let stateDidChangeNotification = Notification.Name("RiArcMiniPlayerStateDidChange")
+	static let defaultAwaitingPlaybackTimeout: TimeInterval = 2.0
+
 	private struct RetainedMedia {
 		let itemID: UUID
 		let handle: EngineTabHandle
@@ -343,8 +371,13 @@ final class SidebarMiniPlayerTracker {
 		var isPausedByUser: Bool
 		var isRetainedForMute: Bool
 		var isAwaitingPlayback: Bool
+		var awaitingPlaybackSince: Date?
 		var sequence: UInt64
 	}
+
+	var awaitingPlaybackTimeout: TimeInterval = SidebarMiniPlayerTracker.defaultAwaitingPlaybackTimeout
+	var nowProvider: () -> Date = Date.init
+	var onPendingPlaybackTimedOut: (() -> Void)?
 
 	private var sequenceCounter: UInt64 = 0
 	private var becameAudibleSeqByItemID: [UUID: UInt64] = [:]
@@ -353,7 +386,58 @@ final class SidebarMiniPlayerTracker {
 	private var previouslyAudibleItemIDs: Set<UUID> = []
 	private var dismissedHandleByItemID: [UUID: EngineTabHandle] = [:]
 	private var retained: RetainedMedia?
+	private var pendingPlaybackTimeoutWorkItem: DispatchWorkItem?
 	private(set) var currentItem: SidebarMiniPlayerItem?
+
+	deinit {
+		pendingPlaybackTimeoutWorkItem?.cancel()
+	}
+
+	private func cancelPendingPlaybackTimeout() {
+		pendingPlaybackTimeoutWorkItem?.cancel()
+		pendingPlaybackTimeoutWorkItem = nil
+	}
+
+	private func schedulePendingPlaybackTimeout(itemID: UUID, handle: EngineTabHandle, sequence: UInt64) {
+		cancelPendingPlaybackTimeout()
+		let timeout = max(0.05, awaitingPlaybackTimeout)
+		let workItem = DispatchWorkItem { [weak self] in
+			self?.handlePendingPlaybackTimeout(itemID: itemID, handle: handle, sequence: sequence)
+		}
+		pendingPlaybackTimeoutWorkItem = workItem
+		DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: workItem)
+	}
+
+	private func handlePendingPlaybackTimeout(itemID: UUID, handle: EngineTabHandle, sequence: UInt64) {
+		pendingPlaybackTimeoutWorkItem = nil
+		guard var currentRetained = retained,
+		      currentRetained.itemID == itemID,
+		      currentRetained.handle == handle,
+		      currentRetained.sequence == sequence,
+		      currentRetained.isAwaitingPlayback else {
+			return
+		}
+		currentRetained.isAwaitingPlayback = false
+		currentRetained.awaitingPlaybackSince = nil
+		currentRetained.isPausedByUser = true
+		retained = currentRetained
+		if let existing = currentItem, existing.itemID == itemID, existing.isPlaying {
+			currentItem = SidebarMiniPlayerItem(
+				itemID: existing.itemID,
+				profileID: existing.profileID,
+				spaceID: existing.spaceID,
+				spaceName: existing.spaceName,
+				title: existing.title,
+				urlString: existing.urlString,
+				favicon: existing.favicon,
+				isPlaying: false,
+				isMuted: existing.isMuted,
+				isPictureInPicture: existing.isPictureInPicture
+			)
+		}
+		onPendingPlaybackTimedOut?()
+		NotificationCenter.default.post(name: Self.stateDidChangeNotification, object: self)
+	}
 
 	private func nextSequence() -> UInt64 {
 		sequenceCounter &+= 1
@@ -409,8 +493,10 @@ final class SidebarMiniPlayerTracker {
 					   currentRetained.handle == candidate.handle {
 						currentRetained.isPausedByUser = false
 						currentRetained.isAwaitingPlayback = false
+						currentRetained.awaitingPlaybackSince = nil
 						currentRetained.capturedURL = candidate.urlString
 						retained = currentRetained
+						cancelPendingPlaybackTimeout()
 					}
 				}
 			} else {
@@ -419,9 +505,10 @@ final class SidebarMiniPlayerTracker {
 		}
 
 		// Validate retained entry against live tab state.
-		if let currentRetained = retained {
+		if var currentRetained = retained {
 			guard let candidate = liveCandidatesByID[currentRetained.itemID],
 			      candidate.handle == currentRetained.handle else {
+				cancelPendingPlaybackTimeout()
 				retained = nil
 				reconcileResolvedItem(
 					activeProfileID: activeProfileID,
@@ -435,12 +522,23 @@ final class SidebarMiniPlayerTracker {
 				&& !candidate.urlString.isEmpty
 				&& candidate.urlString != currentRetained.capturedURL
 			if urlChanged && !candidate.isAudible {
+				cancelPendingPlaybackTimeout()
 				retained = nil
 			} else if !candidate.isAudible {
+				if currentRetained.isAwaitingPlayback,
+				   let since = currentRetained.awaitingPlaybackSince,
+				   nowProvider().timeIntervalSince(since) >= awaitingPlaybackTimeout {
+					currentRetained.isAwaitingPlayback = false
+					currentRetained.awaitingPlaybackSince = nil
+					currentRetained.isPausedByUser = true
+					retained = currentRetained
+					cancelPendingPlaybackTimeout()
+				}
 				let keepForPause = currentRetained.isPausedByUser
 				let keepForPendingPlay = currentRetained.isAwaitingPlayback
 				let keepForMute = currentRetained.isRetainedForMute && candidate.isMuted
 				if !keepForPause && !keepForPendingPlay && !keepForMute {
+					cancelPendingPlaybackTimeout()
 					retained = nil
 				}
 			}
@@ -566,6 +664,7 @@ final class SidebarMiniPlayerTracker {
 		let wasRetainedForMute = (retained?.itemID == itemID && retained?.handle == handle)
 			? (retained?.isRetainedForMute ?? false)
 			: false
+		let awaitingPlay = !currentlyPlaying
 		retained = RetainedMedia(
 			itemID: itemID,
 			handle: handle,
@@ -573,9 +672,15 @@ final class SidebarMiniPlayerTracker {
 			capturedURL: urlString,
 			isPausedByUser: currentlyPlaying,
 			isRetainedForMute: wasRetainedForMute,
-			isAwaitingPlayback: !currentlyPlaying,
+			isAwaitingPlayback: awaitingPlay,
+			awaitingPlaybackSince: awaitingPlay ? nowProvider() : nil,
 			sequence: seq
 		)
+		if awaitingPlay {
+			schedulePendingPlaybackTimeout(itemID: itemID, handle: handle, sequence: seq)
+		} else {
+			cancelPendingPlaybackTimeout()
+		}
 	}
 
 	func applyPlayPauseScriptResult(itemID: UUID, handle: EngineTabHandle, reportedPlaying: Bool) {
@@ -586,7 +691,13 @@ final class SidebarMiniPlayerTracker {
 		}
 		currentRetained.isPausedByUser = !reportedPlaying
 		currentRetained.isAwaitingPlayback = reportedPlaying
+		currentRetained.awaitingPlaybackSince = reportedPlaying ? nowProvider() : nil
 		retained = currentRetained
+		if reportedPlaying {
+			schedulePendingPlaybackTimeout(itemID: itemID, handle: handle, sequence: currentRetained.sequence)
+		} else {
+			cancelPendingPlaybackTimeout()
+		}
 	}
 
 	func recordTrackControl(
@@ -613,8 +724,10 @@ final class SidebarMiniPlayerTracker {
 				isPausedByUser: false,
 				isRetainedForMute: false,
 				isAwaitingPlayback: true,
+				awaitingPlaybackSince: nowProvider(),
 				sequence: seq
 			)
+			schedulePendingPlaybackTimeout(itemID: itemID, handle: handle, sequence: seq)
 		}
 	}
 
@@ -646,6 +759,7 @@ final class SidebarMiniPlayerTracker {
 					isPausedByUser: false,
 					isRetainedForMute: true,
 					isAwaitingPlayback: false,
+					awaitingPlaybackSince: nil,
 					sequence: seq
 				)
 			}
@@ -654,6 +768,7 @@ final class SidebarMiniPlayerTracker {
 		          currentRetained.handle == handle {
 			currentRetained.isRetainedForMute = false
 			if !currentRetained.isPausedByUser && !currentRetained.isAwaitingPlayback {
+				cancelPendingPlaybackTimeout()
 				retained = nil
 			} else {
 				retained = currentRetained
@@ -666,6 +781,7 @@ final class SidebarMiniPlayerTracker {
 			dismissedHandleByItemID[itemID] = resolvedHandle
 		}
 		if retained?.itemID == itemID {
+			cancelPendingPlaybackTimeout()
 			retained = nil
 		}
 		if currentItem?.itemID == itemID {
@@ -680,6 +796,7 @@ final class SidebarMiniPlayerTracker {
 		previouslyAudibleItemIDs.remove(itemID)
 		dismissedHandleByItemID.removeValue(forKey: itemID)
 		if retained?.itemID == itemID {
+			cancelPendingPlaybackTimeout()
 			retained = nil
 		}
 		if currentItem?.itemID == itemID {
@@ -774,6 +891,21 @@ extension SidebarViewModel {
 
 	func miniPlayerCloseTab(_ itemID: UUID) {
 		if let miniDelegate = delegate as? SidebarMiniPlayerDelegate {
+			let alreadyMuted: Bool = {
+				if let activeMini = miniDelegate.sidebarMiniPlayerItem(), activeMini.itemID == itemID {
+					return activeMini.isMuted
+				}
+				if let fav = snapshot.favorites.first(where: { $0.id == itemID }) {
+					return fav.isMuted
+				}
+				if let record = snapshot.workspaceItems.first(where: { $0.id == itemID }) {
+					return record.isMuted
+				}
+				return false
+			}()
+			if !alreadyMuted {
+				miniDelegate.sidebarMiniPlayerToggleMute(itemID)
+			}
 			miniDelegate.sidebarMiniPlayerCloseTab(itemID)
 		} else {
 			closeItem(id: itemID)
@@ -1014,8 +1146,8 @@ struct SidebarMiniPlayerView: View {
 				.shadow(color: cardShadow, radius: colors.isDark ? 8 : 6, x: 0, y: 2)
 		)
 		.contentShape(cardShape)
-		.onTapGesture {
-			model.miniPlayerActivateTab(item.itemID)
+		.onReceive(NotificationCenter.default.publisher(for: SidebarMiniPlayerTracker.stateDidChangeNotification)) { _ in
+			model.objectWillChange.send()
 		}
 		.onHover { hovering in
 			if reduceMotion {

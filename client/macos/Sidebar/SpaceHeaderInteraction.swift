@@ -22,6 +22,41 @@ extension SpaceHeaderView {
 		updateHoverState(fromWindowPoint: event.locationInWindow)
 	}
 
+	func handleMenuControllerStateChanged() {
+		let nowPickerOpen = menuController.isAnyPickerOpen
+		let nowMenuOpen = menuController.isMenuOpen
+		let pickerClosed = wasAnyPickerOpen && !nowPickerOpen
+		let menuClosed = wasMenuOpen && !nowMenuOpen
+		wasAnyPickerOpen = nowPickerOpen
+		wasMenuOpen = nowMenuOpen
+
+		if pickerClosed && suppressCommitOnFocusLossForPicker {
+			suppressCommitOnFocusLossForPicker = false
+			if renameState.isRenaming && !didFinishInlineSession {
+				refocusInlineRenameFieldAfterPicker()
+			}
+		}
+		if menuClosed || pickerClosed {
+			syncHoverToCurrentMouseLocation()
+		}
+		syncAppearance(animated: true)
+		needsLayout = true
+	}
+
+	func syncHoverToCurrentMouseLocation() {
+		guard let window, window.isVisible, (window.isKeyWindow || NSApp.isActive) else {
+			if isHovered || isEllipsisHovered || isDoneHovered {
+				isHovered = false
+				isEllipsisHovered = false
+				isDoneHovered = false
+				syncAppearance(animated: true)
+				needsLayout = true
+			}
+			return
+		}
+		updateHoverState(fromWindowPoint: window.mouseLocationOutsideOfEventStream)
+	}
+
 	override func mouseExited(with event: NSEvent) {
 		isHovered = false
 		isEllipsisHovered = false
@@ -76,17 +111,31 @@ extension SpaceHeaderView {
 			if !leadingGlyphView.isHidden && iconHitRect.contains(pointInPill) {
 				suppressCommitOnFocusLossForPicker = true
 				menuController.presentIconPicker(for: space, anchorView: leadingGlyphView, in: self)
+				if !menuController.isAnyPickerOpen {
+					suppressCommitOnFocusLossForPicker = false
+				}
 				return true
 			}
 			return false
 		}
 
 		if clickCount >= 2 && !isOutgoingTransition {
-			if hasPinnedItems { model.togglePinnedSectionCollapsed(space.id) }
+			let now = ProcessInfo.processInfo.systemUptime
+			let doubleClickWindow = max(NSEvent.doubleClickInterval, 0.5)
+			if hasPinnedItems
+				&& lastSingleClickToggledPinnedSpaceID == space.id
+				&& (now - lastSingleClickPinnedTimestamp) <= doubleClickWindow {
+				lastSingleClickToggledPinnedSpaceID = nil
+				model.togglePinnedSectionCollapsed(space.id)
+			} else {
+				lastSingleClickToggledPinnedSpaceID = nil
+			}
 			beginRename(space)
 			return true
 		}
 		if hasPinnedItems {
+			lastSingleClickToggledPinnedSpaceID = space.id
+			lastSingleClickPinnedTimestamp = ProcessInfo.processInfo.systemUptime
 			model.togglePinnedSectionCollapsed(space.id)
 			return true
 		}
@@ -100,7 +149,8 @@ extension SpaceHeaderView {
 	}
 
 	@objc func handleDoneClicked() {
-		commitInlineRename()
+		commitInlineRename(resignFirstResponder: true)
+		model?.restoreWebFocus()
 	}
 
 	func beginRenameForActiveSpace() {
@@ -109,6 +159,7 @@ extension SpaceHeaderView {
 	}
 
 	func beginRename(_ space: SpaceRecord) {
+		lastSingleClickToggledPinnedSpaceID = nil
 		isDoneHovered = false
 		didFinishInlineSession = false
 		suppressCommitOnFocusLossForPicker = false
@@ -117,10 +168,25 @@ extension SpaceHeaderView {
 		syncAppearance(animated: false)
 		needsLayout = true
 		layoutSubtreeIfNeeded()
-		focusInlineRenameField()
+		focusInlineRenameField(selectAll: true)
 	}
 
-	private func focusInlineRenameField() {
+	private func refocusInlineRenameFieldAfterPicker() {
+		focusInlineRenameField(selectAll: false)
+		DispatchQueue.main.async { [weak self] in
+			guard let self,
+			      self.renameState.isRenaming,
+			      !self.didFinishInlineSession,
+			      !self.menuController.isAnyPickerOpen else { return }
+			if let window = self.window,
+			   window.firstResponder !== self.inlineRenameField,
+			   window.firstResponder !== self.inlineRenameField.currentEditor() {
+				self.focusInlineRenameField(selectAll: false)
+			}
+		}
+	}
+
+	private func focusInlineRenameField(selectAll: Bool = true) {
 		let colors = resolvedColors
 		let selectionFill = Self.inlineSelectionFillColor(for: colors)
 		if !OmnibarFieldEditor.focus(
@@ -128,7 +194,7 @@ extension SpaceHeaderView {
 			textColor: colors.text,
 			selectionFillColor: selectionFill,
 			selectionTextColor: colors.text,
-			selectAll: true,
+			selectAll: selectAll,
 			onlySelectIfFocusing: false
 		) {
 			DispatchQueue.main.async { [weak self] in
@@ -139,10 +205,17 @@ extension SpaceHeaderView {
 					textColor: resolved.text,
 					selectionFillColor: Self.inlineSelectionFillColor(for: resolved),
 					selectionTextColor: resolved.text,
-					selectAll: true,
+					selectAll: selectAll,
 					onlySelectIfFocusing: false
 				)
 			}
+		}
+	}
+
+	private func resignInlineRenameFirstResponderIfNeeded() {
+		guard let window = inlineRenameField.window else { return }
+		if window.firstResponder === inlineRenameField || window.firstResponder === inlineRenameField.currentEditor() {
+			window.makeFirstResponder(nil)
 		}
 	}
 
@@ -156,7 +229,7 @@ extension SpaceHeaderView {
 		)
 	}
 
-	func cancelInlineRename() {
+	func cancelInlineRename(resignFirstResponder: Bool = true) {
 		guard renameState.isRenaming else { return }
 		didFinishInlineSession = true
 		suppressCommitOnFocusLossForPicker = false
@@ -165,9 +238,10 @@ extension SpaceHeaderView {
 		syncAppearance(animated: false)
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+		if resignFirstResponder { resignInlineRenameFirstResponderIfNeeded() }
 	}
 
-	func commitInlineRename() {
+	func commitInlineRename(resignFirstResponder: Bool = true) {
 		guard renameState.isRenaming, !didFinishInlineSession else { return }
 		didFinishInlineSession = true
 		suppressCommitOnFocusLossForPicker = false
@@ -177,6 +251,7 @@ extension SpaceHeaderView {
 		syncAppearance(animated: false)
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+		if resignFirstResponder { resignInlineRenameFirstResponderIfNeeded() }
 		if let space = activeSpace, let newName = committedName {
 			model?.renameSpace(space.id, name: newName)
 		}
@@ -200,22 +275,26 @@ extension SpaceHeaderView {
 	func controlTextDidEndEditing(_ obj: Notification) {
 		guard let field = obj.object as? NSTextField else { return }
 		if suppressCommitOnFocusLossForPicker {
-			suppressCommitOnFocusLossForPicker = false
+			if !menuController.isAnyPickerOpen {
+				suppressCommitOnFocusLossForPicker = false
+			}
 			return
 		}
 		renameState.draftName = field.stringValue
-		commitInlineRename()
+		commitInlineRename(resignFirstResponder: false)
 	}
 
 	func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
 		if textView.hasMarkedText() { return false }
 		if commandSelector == #selector(NSResponder.insertNewline(_:)) {
 			renameState.draftName = inlineRenameField.stringValue
-			commitInlineRename()
+			commitInlineRename(resignFirstResponder: true)
+			model?.restoreWebFocus()
 			return true
 		}
 		if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-			cancelInlineRename()
+			cancelInlineRename(resignFirstResponder: true)
+			model?.restoreWebFocus()
 			return true
 		}
 		return false

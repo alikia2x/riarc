@@ -634,6 +634,7 @@ private final class StagePaneSplitOptionsNSView: NSView {
 	override func mouseDown(with event: NSEvent) {
 		ArcTooltipController.shared.hideImmediately()
 		NavigationHistoryPreviewController.shared.hideImmediately()
+		model?.onFocus?()
 		presentOptionsMenu()
 	}
 
@@ -797,10 +798,34 @@ struct StagePaneHeaderView: View {
 		return Text(result)
 	}
 
+	private var isCompactHeader: Bool {
+		paneHeaderWidth < 340
+	}
+
+	private var isVeryCompactHeader: Bool {
+		paneHeaderWidth < 270
+	}
+
+	private var effectiveHorizontalPadding: CGFloat {
+		isCompactHeader ? 6 : StagePaneView.headerHorizontalPadding
+	}
+
+	private var effectiveOuterSpacing: CGFloat {
+		isVeryCompactHeader ? 2 : (isCompactHeader ? 4 : 8)
+	}
+
+	private var effectiveButtonSpacing: CGFloat {
+		isVeryCompactHeader ? 2 : (isCompactHeader ? 4 : StagePaneView.toolbarButtonSpacing)
+	}
+
+	private var effectiveButtonWidth: CGFloat {
+		isVeryCompactHeader ? 22 : StagePaneView.toolbarButtonSize
+	}
+
 	var body: some View {
 		ZStack(alignment: .bottom) {
-			HStack(spacing: 8) {
-				HStack(spacing: StagePaneView.toolbarButtonSpacing) {
+			HStack(spacing: effectiveOuterSpacing) {
+				HStack(spacing: effectiveButtonSpacing) {
 					if model.showsSidebarToggle {
 						StagePaneToolbarButton(
 							symbol: "sidebar.left",
@@ -814,7 +839,8 @@ struct StagePaneHeaderView: View {
 							symbolWeight: .regular,
 							foreground: headerTheme.primaryInk,
 							hoverFill: headerTheme.hoverFill,
-							enabled: true
+							enabled: true,
+							buttonWidth: effectiveButtonWidth
 						) {
 							model.onToggleSidebar?()
 						}
@@ -838,27 +864,29 @@ struct StagePaneHeaderView: View {
 						onPrimaryClick: { model.onBack?() },
 						onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
 					)
-					.frame(width: StagePaneView.toolbarButtonSize, height: StagePaneView.toolbarButtonSize)
+					.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
 
-					SidebarNavigationHistoryButton(
-						direction: .forward,
-						enabled: model.canGoForward,
-						foreground: headerTheme.primaryInk,
-						hoverFill: headerTheme.hoverFill,
-						isDarkSurface: model.colors.isDark,
-						navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
-						faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
-						faviconAsyncProvider: { url, completion in
-							if let sidebarModel = model.sidebarModel {
-								sidebarModel.requestFavicon(forURL: url, completion: completion)
-							} else {
-								completion(nil)
-							}
-						},
-						onPrimaryClick: { model.onForward?() },
-						onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
-					)
-					.frame(width: StagePaneView.toolbarButtonSize, height: StagePaneView.toolbarButtonSize)
+					if !isVeryCompactHeader || model.canGoForward {
+						SidebarNavigationHistoryButton(
+							direction: .forward,
+							enabled: model.canGoForward,
+							foreground: headerTheme.primaryInk,
+							hoverFill: headerTheme.hoverFill,
+							isDarkSurface: model.colors.isDark,
+							navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
+							faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
+							faviconAsyncProvider: { url, completion in
+								if let sidebarModel = model.sidebarModel {
+									sidebarModel.requestFavicon(forURL: url, completion: completion)
+								} else {
+									completion(nil)
+								}
+							},
+							onPrimaryClick: { model.onForward?() },
+							onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
+						)
+						.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
+					}
 
 					StagePaneToolbarButton(
 						symbol: model.isLoading ? "xmark" : "arrow.clockwise",
@@ -870,7 +898,8 @@ struct StagePaneHeaderView: View {
 						symbolWeight: .medium,
 						foreground: headerTheme.primaryInk,
 						hoverFill: headerTheme.hoverFill,
-						enabled: model.showsReloadButton
+						enabled: model.showsReloadButton,
+						buttonWidth: effectiveButtonWidth
 					) {
 						model.onReload?()
 					}
@@ -885,11 +914,11 @@ struct StagePaneHeaderView: View {
 				.layoutPriority(1)
 
 				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
-					.frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
+					.frame(minWidth: isCompactHeader ? 0 : 8, maxWidth: .infinity, maxHeight: .infinity)
 					.layoutPriority(0)
 
 				HStack(spacing: 0) {
-					if !model.isBlankURL {
+					if !model.isBlankURL && !isVeryCompactHeader {
 						StagePaneToolbarButton(
 							symbol: copiedRecently ? "checkmark" : "link",
 							tooltip: ArcTooltipContent.action(
@@ -905,6 +934,7 @@ struct StagePaneHeaderView: View {
 							enabled: true,
 							buttonWidth: 20
 						) {
+							model.onFocus?()
 							model.onCopyLink?()
 							copiedRecently = true
 							DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
@@ -927,7 +957,7 @@ struct StagePaneHeaderView: View {
 								.lineLimit(1)
 								.truncationMode(.tail)
 						}
-						.padding(.horizontal, 6)
+						.padding(.horizontal, isVeryCompactHeader ? 4 : 6)
 						.frame(height: StagePaneView.toolbarButtonSize)
 						.background(
 							RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -945,14 +975,14 @@ struct StagePaneHeaderView: View {
 					.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: urlHovered)
 					.accessibilityLabel(Text("Pane Address: \(model.displayLabel)"))
 				}
-				.frame(minWidth: 0)
+				.frame(minWidth: isCompactHeader ? 36 : 0)
 				.layoutPriority(1)
 
 				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
-					.frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
+					.frame(minWidth: isCompactHeader ? 0 : 8, maxWidth: .infinity, maxHeight: .infinity)
 					.layoutPriority(0)
 
-				HStack(spacing: StagePaneView.toolbarButtonSpacing) {
+				HStack(spacing: effectiveButtonSpacing) {
 					if let extensionsState = model.sidebarModel?.extensionsState,
 					   !model.isBlankURL,
 					   !model.isEditingURL {
@@ -979,7 +1009,7 @@ struct StagePaneHeaderView: View {
 							height: 15
 						)
 						.scaleEffect(0.92)
-						.frame(width: StagePaneView.toolbarButtonSize, height: StagePaneView.toolbarButtonSize)
+						.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
 						.background(
 							RoundedRectangle(cornerRadius: 6, style: .continuous)
 								.fill(
@@ -1032,7 +1062,7 @@ struct StagePaneHeaderView: View {
 						hoverFill: headerTheme.hoverFill,
 						activeFill: headerTheme.activeFill
 					)
-					.frame(width: StagePaneView.toolbarButtonSize, height: StagePaneView.toolbarButtonSize)
+					.frame(width: effectiveButtonWidth, height: StagePaneView.toolbarButtonSize)
 					.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: model.showsSplitOptionsButton))
 					.allowsHitTesting(model.showsSplitOptionsButton)
 					.accessibilityHidden(!model.showsSplitOptionsButton)
@@ -1049,14 +1079,15 @@ struct StagePaneHeaderView: View {
 						symbolWeight: .medium,
 						foreground: headerTheme.primaryInk,
 						hoverFill: headerTheme.closeHoverFill,
-						enabled: true
+						enabled: true,
+						buttonWidth: effectiveButtonWidth
 					) {
 						model.onClose?()
 					}
 				}
 				.layoutPriority(1)
 			}
-			.padding(.horizontal, StagePaneView.headerHorizontalPadding)
+			.padding(.horizontal, effectiveHorizontalPadding)
 			.frame(maxHeight: .infinity)
 
 			Rectangle()
@@ -1299,7 +1330,11 @@ final class StagePaneView: NSView {
 	}
 
 	private func updateBackdropAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		let chromeDark = BrowserAppearance.chromeUsesDarkAppearance(
+			for: headerModel.theme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let colors = BrowserColors(isDark: chromeDark)
 		webHostView.isHidden = showsEmptyBackdrop
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
@@ -1457,19 +1492,33 @@ final class StagePaneView: NSView {
 
 final class StageSplitDividerView: NSView {
 	static let dividerWidth: CGFloat = 8
+	private static let dragActivationThreshold: CGFloat = 2.0
 
 	let leftPaneIndex: Int
 	private(set) var orientation: SplitOrientation
 	private let pillLayer = CALayer()
 	private var activeTheme: SpaceTheme = .default
 	private var isHovered = false
-	private var isDragging = false
+	private(set) var isDragging = false
+	private var didDrag = false
+	private var dragStartWindowAxis: CGFloat = 0
 	private var lastWindowAxis: CGFloat = 0
 	private var trackingArea: NSTrackingArea?
+	private var windowResignObserver: NSObjectProtocol?
+	private var windowCloseObserver: NSObjectProtocol?
+	private var appResignObserver: NSObjectProtocol?
 
 	var onDragDelta: ((CGFloat) -> Void)?
 	var onDragFinished: (() -> Void)?
 	var onDoubleClick: (() -> Void)?
+
+	override var isHidden: Bool {
+		didSet {
+			if isHidden {
+				cancelDragIfNeeded(commit: false)
+			}
+		}
+	}
 
 	init(leftPaneIndex: Int, orientation: SplitOrientation = .horizontal) {
 		self.leftPaneIndex = leftPaneIndex
@@ -1482,6 +1531,13 @@ final class StageSplitDividerView: NSView {
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			cancelDragIfNeeded(commit: false)
+		}
+	}
 
 	func setOrientation(_ newOrientation: SplitOrientation) {
 		guard orientation != newOrientation else { return }
@@ -1550,20 +1606,32 @@ final class StageSplitDividerView: NSView {
 	}
 
 	override func mouseDown(with event: NSEvent) {
-		if event.clickCount == 2 {
-			isDragging = false
-			updateAppearance()
+		if event.clickCount >= 2 {
+			cancelDragIfNeeded(commit: false)
 			onDoubleClick?()
 			return
 		}
+		if isDragging {
+			cancelDragIfNeeded(commit: true)
+		}
 		isDragging = true
-		lastWindowAxis = (orientation == .vertical) ? event.locationInWindow.y : event.locationInWindow.x
+		didDrag = false
+		let axis = (orientation == .vertical) ? event.locationInWindow.y : event.locationInWindow.x
+		dragStartWindowAxis = axis
+		lastWindowAxis = axis
+		installDragCancellationObservers()
 		updateAppearance()
 	}
 
 	override func mouseDragged(with event: NSEvent) {
 		guard isDragging else { return }
 		let currentAxis = (orientation == .vertical) ? event.locationInWindow.y : event.locationInWindow.x
+		if !didDrag {
+			guard abs(currentAxis - dragStartWindowAxis) >= Self.dragActivationThreshold else {
+				return
+			}
+			didDrag = true
+		}
 		let delta = (orientation == .vertical) ? (lastWindowAxis - currentAxis) : (currentAxis - lastWindowAxis)
 		lastWindowAxis = currentAxis
 		if abs(delta) > 0.01 {
@@ -1572,10 +1640,67 @@ final class StageSplitDividerView: NSView {
 	}
 
 	override func mouseUp(with event: NSEvent) {
+		cancelDragIfNeeded(commit: true)
+	}
+
+	func cancelDragIfNeeded(commit: Bool = true) {
 		guard isDragging else { return }
+		let shouldCommit = commit && didDrag
 		isDragging = false
+		didDrag = false
+		removeDragCancellationObservers()
+		if let window {
+			let localPoint = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+			isHovered = bounds.contains(localPoint) && window.isKeyWindow
+		} else {
+			isHovered = false
+		}
 		updateAppearance()
-		onDragFinished?()
+		if shouldCommit {
+			onDragFinished?()
+		}
+	}
+
+	private func installDragCancellationObservers() {
+		removeDragCancellationObservers()
+		appResignObserver = NotificationCenter.default.addObserver(
+			forName: NSApplication.didResignActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			self?.cancelDragIfNeeded(commit: true)
+		}
+		if let window {
+			windowResignObserver = NotificationCenter.default.addObserver(
+				forName: NSWindow.didResignKeyNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				self?.cancelDragIfNeeded(commit: true)
+			}
+			windowCloseObserver = NotificationCenter.default.addObserver(
+				forName: NSWindow.willCloseNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				self?.cancelDragIfNeeded(commit: true)
+			}
+		}
+	}
+
+	private func removeDragCancellationObservers() {
+		if let appResignObserver {
+			NotificationCenter.default.removeObserver(appResignObserver)
+			self.appResignObserver = nil
+		}
+		if let windowResignObserver {
+			NotificationCenter.default.removeObserver(windowResignObserver)
+			self.windowResignObserver = nil
+		}
+		if let windowCloseObserver {
+			NotificationCenter.default.removeObserver(windowCloseObserver)
+			self.windowCloseObserver = nil
+		}
 	}
 
 	override func layout() {
@@ -1602,6 +1727,7 @@ final class StageSplitDividerView: NSView {
 	}
 
 	deinit {
+		removeDragCancellationObservers()
 		if let trackingArea {
 			removeTrackingArea(trackingArea)
 		}

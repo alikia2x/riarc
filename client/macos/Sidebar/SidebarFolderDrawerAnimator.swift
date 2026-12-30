@@ -115,6 +115,8 @@ final class SidebarFolderDrawerAnimator {
 			pending()
 			activeOutlineView?.layoutSubtreeIfNeeded()
 		}
+		activeClipView?.layer?.removeAllAnimations()
+		activeClipView?.layer?.transform = CATransform3DIdentity
 		activeClipView?.contentLayer.removeAllAnimations()
 		activeClipView?.removeFromSuperview()
 		activeClipView = nil
@@ -182,11 +184,6 @@ final class SidebarFolderDrawerAnimator {
 		}
 		let scale = outlineView.window?.backingScaleFactor ?? 2.0
 
-		generation &+= 1
-		let expectedGen = generation
-		activeOutlineView = outlineView
-		isAnimating = true
-
 		switch regime {
 		case .scrollable:
 			// Regime A: commit collapse & materialize newly exposed bottom rows FIRST.
@@ -195,6 +192,11 @@ final class SidebarFolderDrawerAnimator {
 			commitCollapse()
 			outlineView.layoutSubtreeIfNeeded()
 			CATransaction.commit()
+
+			generation &+= 1
+			let expectedGen = generation
+			activeOutlineView = outlineView
+			isAnimating = true
 
 			let clipView = FolderDrawerClipView(frame: snapshotRect, image: image, scale: scale)
 			outlineView.addSubview(clipView)
@@ -215,50 +217,86 @@ final class SidebarFolderDrawerAnimator {
 			)
 
 		case .nearScrollBottom:
-			// Regime B: animate BEFORE collapse so NSClipView does not jump upward immediately.
-			let childRowViews = childRows.compactMap { outlineView.rowView(atRow: $0, makeIfNecessary: false) }
-			hiddenChildRows = childRowViews.map(WeakBox.init)
-			let lowerRows = materializedRowViews(afterRow: childRows.upperBound - 1, in: outlineView)
-			animatedRows = lowerRows.map(WeakBox.init)
+			// Regime B: commit collapse and clamp scroll origin FIRST so invisible child rows
+			// cannot absorb clicks mid-animation, then animate both upper rows (-scrollShift -> 0)
+			// and lower rows (drawerHeight - scrollShift -> 0) so every row starts at its exact
+			// pre-collapse visual position and lands at identity with zero end-of-animation jump.
+			let scrollView = outlineView.enclosingScrollView
+			let oldScrollY = scrollView?.contentView.bounds.origin.y ?? 0
 
-			for rowView in childRowViews {
-				rowView.alphaValue = 0
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			commitCollapse()
+			outlineView.layoutSubtreeIfNeeded()
+			var newScrollY = oldScrollY
+			if let scrollView {
+				let docHeight = outlineView.bounds.height
+				let maxOriginY = max(0, docHeight - scrollView.contentView.bounds.height)
+				if oldScrollY > maxOriginY {
+					newScrollY = maxOriginY
+					scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxOriginY))
+					scrollView.reflectScrolledClipView(scrollView.contentView)
+					outlineView.layoutSubtreeIfNeeded()
+				}
 			}
-			let clipView = FolderDrawerClipView(frame: snapshotRect, image: image, scale: scale)
+			CATransaction.commit()
+
+			let scrollShift = max(0, oldScrollY - newScrollY)
+			let lowerFromY = drawerHeight - scrollShift
+			let upperFromY = -scrollShift
+
+			let resolvedFolderRow = outlineView.row(forItem: item)
+			guard resolvedFolderRow >= 0 else { return }
+
+			generation &+= 1
+			let expectedGen = generation
+			activeOutlineView = outlineView
+			isAnimating = true
+
+			let postFolderRect = outlineView.rect(ofRow: resolvedFolderRow)
+			let postClipRect = NSRect(x: 0, y: postFolderRect.maxY, width: outlineView.bounds.width, height: visibleHeight)
+			let clipView = FolderDrawerClipView(frame: postClipRect, image: image, scale: scale)
 			outlineView.addSubview(clipView)
 			activeClipView = clipView
 
-			pendingCollapseCommit = { [weak outlineView] in
-				commitCollapse()
-				if let outlineView, let scrollView = outlineView.enclosingScrollView {
-					let docHeight = outlineView.bounds.height
-					let maxOriginY = max(0, docHeight - scrollView.contentView.bounds.height)
-					let currentY = scrollView.contentView.bounds.origin.y
-					if currentY > maxOriginY {
-						scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxOriginY))
-						scrollView.reflectScrolledClipView(scrollView.contentView)
-					}
+			let upperRows = materializedRowViews(in: 0...resolvedFolderRow, of: outlineView)
+			let lowerRows = materializedRowViews(afterRow: resolvedFolderRow, in: outlineView)
+			animatedRows = (upperRows + lowerRows).map(WeakBox.init)
+
+			CATransaction.begin()
+			CATransaction.setCompletionBlock { [weak self] in
+				guard let self, self.generation == expectedGen else { return }
+				self.finishCleanly(expectedGeneration: expectedGen)
+			}
+			CATransaction.setDisableActions(true)
+			clipView.layer?.transform = CATransform3DIdentity
+			clipView.contentLayer.transform = CATransform3DMakeTranslation(0, -visibleHeight, 0)
+			for row in upperRows {
+				row.wantsLayer = true
+				row.layer?.transform = CATransform3DIdentity
+			}
+			for row in lowerRows {
+				row.wantsLayer = true
+				row.layer?.transform = CATransform3DIdentity
+			}
+			CATransaction.setDisableActions(false)
+
+			if abs(upperFromY) > 0.25 {
+				let clipFrameSpring = Self.drawerSpringAnimation(from: upperFromY, to: 0)
+				clipView.layer?.add(clipFrameSpring, forKey: "folderDrawerClipFrame")
+				let upperSpring = Self.drawerSpringAnimation(from: upperFromY, to: 0)
+				for row in upperRows {
+					row.layer?.add(upperSpring, forKey: "folderDrawerSlide")
 				}
 			}
-
-			runDrawerSpring(
-				generation: expectedGen,
-				clipView: clipView,
-				clipFromY: 0,
-				clipToY: -visibleHeight,
-				lowerRows: lowerRows,
-				lowerFromY: 0,
-				lowerToY: -visibleHeight
-			) { [weak self] in
-				guard let self else { return }
-				let commit = self.pendingCollapseCommit
-				self.pendingCollapseCommit = nil
-				CATransaction.begin()
-				CATransaction.setDisableActions(true)
-				commit?()
-				outlineView.layoutSubtreeIfNeeded()
-				CATransaction.commit()
+			clipView.contentLayer.add(Self.drawerSpringAnimation(from: 0, to: -visibleHeight), forKey: "folderDrawerClip")
+			if abs(lowerFromY) > 0.25 {
+				let lowerSpring = Self.drawerSpringAnimation(from: lowerFromY, to: 0)
+				for row in lowerRows {
+					row.layer?.add(lowerSpring, forKey: "folderDrawerSlide")
+				}
 			}
+			CATransaction.commit()
 		}
 	}
 
@@ -363,6 +401,8 @@ final class SidebarFolderDrawerAnimator {
 		isAnimating = false
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
+		activeClipView?.layer?.removeAllAnimations()
+		activeClipView?.layer?.transform = CATransform3DIdentity
 		activeClipView?.contentLayer.removeAllAnimations()
 		activeClipView?.removeFromSuperview()
 		activeClipView = nil
@@ -401,8 +441,17 @@ final class SidebarFolderDrawerAnimator {
 	private func materializedRowViews(afterRow startRow: Int, in outlineView: NSOutlineView) -> [NSTableRowView] {
 		let total = outlineView.numberOfRows
 		guard startRow + 1 < total else { return [] }
+		return materializedRowViews(in: (startRow + 1)...(total - 1), of: outlineView)
+	}
+
+	private func materializedRowViews(in range: ClosedRange<Int>, of outlineView: NSOutlineView) -> [NSTableRowView] {
+		let total = outlineView.numberOfRows
+		guard total > 0 else { return [] }
+		let lower = max(0, range.lowerBound)
+		let upper = min(total - 1, range.upperBound)
+		guard lower <= upper else { return [] }
 		var result: [NSTableRowView] = []
-		for row in (startRow + 1)..<total {
+		for row in lower...upper {
 			if let view = outlineView.rowView(atRow: row, makeIfNecessary: false) {
 				result.append(view)
 			}

@@ -13,6 +13,9 @@ final class HistoryBrowserFilterState: ObservableObject {
 	@Published var selection: HistorySelectionState
 	@Published var pendingSiteDeletion: PendingHistorySiteDeletion?
 	@Published var confirmingClearAll: Bool
+	private var lastSyncedBackendQuery: String?
+	private var lastSyncedImmediate: Bool = false
+	private var lastSyncedHistoryModelID: ObjectIdentifier?
 
 	init(
 		rawSearchText: String = "",
@@ -97,10 +100,22 @@ final class HistoryBrowserFilterState: ObservableObject {
 		selection.clear()
 		pendingSiteDeletion = nil
 		confirmingClearAll = false
+		lastSyncedBackendQuery = nil
+		lastSyncedImmediate = false
+		lastSyncedHistoryModelID = nil
 	}
 
 	func syncBackendSearchQuery(on historyModel: SidebarHistoryViewModel, immediate: Bool) {
 		let backend = parsedQuery.backendQuery(selectedSite: selectedSiteFilter)
+		let modelID = ObjectIdentifier(historyModel)
+		if lastSyncedHistoryModelID == modelID,
+		   lastSyncedBackendQuery == backend,
+		   (!immediate || lastSyncedImmediate) {
+			return
+		}
+		lastSyncedHistoryModelID = modelID
+		lastSyncedBackendQuery = backend
+		lastSyncedImmediate = immediate
 		if historyModel.searchQuery != backend || immediate {
 			historyModel.updateSearchQuery(backend, immediate: immediate)
 		}

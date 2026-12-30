@@ -231,7 +231,7 @@ extension BrowserSessionCoordinator {
 		state.profileRuntime.clearPendingActivationItem(itemID)
 		tabMRUHistory.remove(itemID)
 		tabPreviewCache.remove(itemID)
-		if tabSwitcherController.isActive {
+		if tabSwitcherController.isActive && !isClosingTabInsideTabSwitcher {
 			cancelTabSwitcher()
 		}
 
@@ -329,7 +329,7 @@ extension BrowserSessionCoordinator {
 		clearDownloadTabAssociations(forItemIDs: [itemID])
 		tabMRUHistory.remove(itemID)
 		tabPreviewCache.remove(itemID)
-		if tabSwitcherController.isActive {
+		if tabSwitcherController.isActive && !isClosingTabInsideTabSwitcher {
 			cancelTabSwitcher()
 		}
 

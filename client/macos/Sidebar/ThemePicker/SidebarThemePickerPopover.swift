@@ -41,6 +41,7 @@ struct SidebarThemePickerPopover: View {
 	private static let padWidth: CGFloat = 270
 	private static let padHeight: CGFloat = 264
 	static let padCornerRadius: CGFloat = 11
+	static let padControlVerticalClearance: CGFloat = 60
 	static let primaryHandleDiameter: CGFloat = 36
 	static let secondaryHandleDiameter: CGFloat = 22
 	private static let presetSettleSpring = Animation.spring(response: 0.27, dampingFraction: 0.65)

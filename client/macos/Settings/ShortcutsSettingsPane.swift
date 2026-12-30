@@ -20,6 +20,11 @@ struct ShortcutsSettingsPane: View {
 					.textFieldStyle(.plain)
 					.font(.system(size: 12.5))
 					.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+					.onChange(of: viewModel.shortcutSearchQuery) { _, _ in
+						if viewModel.recordingShortcutID != nil {
+							viewModel.cancelRecordingShortcut()
+						}
+					}
 					if !viewModel.shortcutSearchQuery.isEmpty {
 						Button {
 							viewModel.shortcutSearchQuery = ""
@@ -60,9 +65,14 @@ struct ShortcutsSettingsPane: View {
 								isRecording: viewModel.recordingShortcutID == descriptor.id,
 								isDark: isDark,
 								onSelect: {
-									viewModel.selectedShortcutID = descriptor.id
-									if viewModel.recordingShortcutID != descriptor.id {
+									if viewModel.selectedShortcutID == descriptor.id {
+										viewModel.selectedShortcutID = nil
 										viewModel.cancelRecordingShortcut()
+									} else {
+										viewModel.selectedShortcutID = descriptor.id
+										if viewModel.recordingShortcutID != descriptor.id {
+											viewModel.cancelRecordingShortcut()
+										}
 									}
 								},
 								onBeginRecord: {
@@ -71,12 +81,14 @@ struct ShortcutsSettingsPane: View {
 							)
 						}
 					}
+					.padding(.bottom, 6)
 				}
 			}
 			.background(
 				RoundedRectangle(cornerRadius: 10, style: .continuous)
 					.fill(SettingsSurfacePalette.cardBackground(isDark: isDark))
 			)
+			.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 			.overlay(
 				RoundedRectangle(cornerRadius: 10, style: .continuous)
 					.strokeBorder(SettingsSurfacePalette.cardBorder(isDark: isDark), lineWidth: 0.75)
@@ -166,8 +178,55 @@ struct ShortcutsSettingsPane: View {
 							.fixedSize(horizontal: false, vertical: true)
 					}
 
-					Spacer()
+					Spacer(minLength: 8)
+				} else {
+					HStack(spacing: 10) {
+						ArcDecorativeKeycap(symbol: "\u{2318}", isSmiley: false)
+						ArcDecorativeKeycap(symbol: "", isSmiley: true)
+					}
+					.padding(.top, 4)
 
+					VStack(alignment: .leading, spacing: 6) {
+						Text("Custom Shortcuts")
+							.font(.system(size: 14, weight: .semibold))
+							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+
+						Text("Customize shortcuts and choose whether RiArc or websites handle them first.")
+							.font(.system(size: 12))
+							.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+							.lineSpacing(2)
+							.fixedSize(horizontal: false, vertical: true)
+					}
+
+					Spacer(minLength: 8)
+				}
+
+				SettingsCard(isDark: isDark) {
+					SettingsToggleRow(
+						title: "Include Favorites in \u{2318}1\u{2013}9",
+						isOn: Binding(
+							get: { viewModel.preferences.includeFavoritesInNumberShortcuts },
+							set: { viewModel.preferences.includeFavoritesInNumberShortcuts = $0 }
+						),
+						isDark: isDark
+					)
+					SettingsRowDivider(isDark: isDark)
+					SettingsToggleRow(
+						title: "\u{2318}9 selects 9th tab (not last)",
+						isOn: Binding(
+							get: { viewModel.preferences.ninthShortcutSelectsNinthTab },
+							set: { viewModel.preferences.ninthShortcutSelectsNinthTab = $0 }
+						),
+						isDark: isDark
+					)
+				}
+
+				SettingsActionPillButton(title: "Extension Shortcuts", isDark: isDark) {
+					viewModel.actionDelegate?.settingsOpenInternalURL("chrome://extensions/shortcuts", inProfileID: nil)
+				}
+
+				if let selected = viewModel.selectedShortcutDescriptor {
+					let effective = viewModel.preferences.effectiveBinding(for: selected)
 					HStack(spacing: 8) {
 						SettingsActionPillButton(
 							title: "Reset Shortcut to Default",
@@ -200,50 +259,6 @@ struct ShortcutsSettingsPane: View {
 						}
 					}
 				} else {
-					HStack(spacing: 10) {
-						ArcDecorativeKeycap(symbol: "\u{2318}", isSmiley: false)
-						ArcDecorativeKeycap(symbol: "", isSmiley: true)
-					}
-					.padding(.top, 4)
-
-					VStack(alignment: .leading, spacing: 6) {
-						Text("Custom Shortcuts")
-							.font(.system(size: 14, weight: .semibold))
-							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-
-						Text("Customize shortcuts and choose whether RiArc or websites handle them first.")
-							.font(.system(size: 12))
-							.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
-							.lineSpacing(2)
-							.fixedSize(horizontal: false, vertical: true)
-					}
-
-					Spacer()
-
-					SettingsCard(isDark: isDark) {
-						SettingsToggleRow(
-							title: "Include Favorites in \u{2318}1\u{2013}9",
-							isOn: Binding(
-								get: { viewModel.preferences.includeFavoritesInNumberShortcuts },
-								set: { viewModel.preferences.includeFavoritesInNumberShortcuts = $0 }
-							),
-							isDark: isDark
-						)
-						SettingsRowDivider(isDark: isDark)
-						SettingsToggleRow(
-							title: "\u{2318}9 selects 9th tab (not last)",
-							isOn: Binding(
-								get: { viewModel.preferences.ninthShortcutSelectsNinthTab },
-								set: { viewModel.preferences.ninthShortcutSelectsNinthTab = $0 }
-							),
-							isDark: isDark
-						)
-					}
-
-					SettingsActionPillButton(title: "Extension Shortcuts", isDark: isDark) {
-						viewModel.actionDelegate?.settingsOpenInternalURL("chrome://extensions/shortcuts", inProfileID: nil)
-					}
-
 					HStack(spacing: 8) {
 						SettingsActionPillButton(
 							title: "Reset All Shortcuts",

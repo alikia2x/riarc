@@ -22,6 +22,10 @@ final class FavoritesCollectionView: NSView {
 	var explicitAvailableWidth: CGFloat?
 
 	private var cancellables: Set<AnyCancellable> = []
+	private var observingModelChanges = false
+	private var pendingCombineSyncGeneration: UInt64 = 0
+	private var lastSyncedGeneration: UInt64 = 0
+	private var menuDidEndTrackingObserver: NSObjectProtocol?
 	private var currentTheme: SpaceTheme = .default
 	var tileViewsByID: [UUID: FavoriteTileCellView] = [:]
 	var currentSlots: [FavoriteGridSlot] = []
@@ -68,16 +72,41 @@ final class FavoritesCollectionView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	deinit {
+		if let menuDidEndTrackingObserver {
+			NotificationCenter.default.removeObserver(menuDidEndTrackingObserver)
+		}
 		menuController.dismissAllPopovers()
 	}
 
 	override func viewWillMove(toWindow newWindow: NSWindow?) {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
+			if let menuDidEndTrackingObserver {
+				NotificationCenter.default.removeObserver(menuDidEndTrackingObserver)
+				self.menuDidEndTrackingObserver = nil
+			}
 			menuController.dismissAllPopovers()
 			pendingLeftClick = nil
 			pendingMiddleClickItemID = nil
-			hoveredTileID = nil
+			setHoveredTileID(nil)
+		}
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		if window != nil {
+			if menuDidEndTrackingObserver == nil {
+				menuDidEndTrackingObserver = NotificationCenter.default.addObserver(
+					forName: NSMenu.didEndTrackingNotification,
+					object: nil,
+					queue: .main
+				) { [weak self] _ in
+					self?.syncHoverToCurrentMouseLocation()
+				}
+			}
+		} else if let menuDidEndTrackingObserver {
+			NotificationCenter.default.removeObserver(menuDidEndTrackingObserver)
+			self.menuDidEndTrackingObserver = nil
 		}
 	}
 
@@ -103,24 +132,35 @@ final class FavoritesCollectionView: NSView {
 
 	// MARK: - Model Binding & Synchronization
 
-	func bind(model: SidebarViewModel, availableWidth: CGFloat? = nil) {
+	func bind(model: SidebarViewModel, availableWidth: CGFloat? = nil, observeModelChanges: Bool = true) {
 		let sameModel = (self.model === model)
+		let observationChanged = (self.observingModelChanges != observeModelChanges)
 		self.explicitAvailableWidth = availableWidth
-		if !sameModel {
+		self.observingModelChanges = observeModelChanges
+		if !sameModel || observationChanged {
 			cancellables.removeAll()
 			self.model = model
-			model.objectWillChange
-				.receive(on: RunLoop.main)
-				.sink { [weak self] _ in
-					DispatchQueue.main.async { self?.syncFromModel(animated: true) }
-				}
-				.store(in: &cancellables)
+			if observeModelChanges {
+				model.objectWillChange
+					.sink { [weak self] _ in
+						guard let self else { return }
+						self.pendingCombineSyncGeneration &+= 1
+						let gen = self.pendingCombineSyncGeneration
+						DispatchQueue.main.async { [weak self] in
+							guard let self, self.lastSyncedGeneration < gen else { return }
+							self.syncFromModel(animated: true)
+						}
+					}
+					.store(in: &cancellables)
+			}
 			model.$popoverDismissToken
 				.dropFirst()
 				.sink { [weak self] _ in self?.menuController.dismissAllPopovers() }
 				.store(in: &cancellables)
+			if !sameModel {
+				syncFromModel(animated: false)
+			}
 		}
-		syncFromModel(animated: false)
 	}
 
 	func updateTheme(_ theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) {
@@ -132,6 +172,7 @@ final class FavoritesCollectionView: NSView {
 	}
 
 	func syncFromModel(animated: Bool = true) {
+		lastSyncedGeneration = pendingCombineSyncGeneration
 		guard let model else { return }
 		if model.hasActiveDrag { pendingLeftClick = nil }
 
@@ -361,6 +402,19 @@ final class FavoritesCollectionView: NSView {
 
 	override func mouseExited(with event: NSEvent) {
 		setHoveredTileID(nil)
+	}
+
+	func syncHoverToCurrentMouseLocation() {
+		guard let window, window.isVisible, (window.isKeyWindow || NSApp.isActive) else {
+			setHoveredTileID(nil)
+			return
+		}
+		let localPoint = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+		guard visibleRect.contains(localPoint) else {
+			setHoveredTileID(nil)
+			return
+		}
+		updateHoveredTile(at: localPoint)
 	}
 
 	private func updateHoveredTile(at point: NSPoint) {

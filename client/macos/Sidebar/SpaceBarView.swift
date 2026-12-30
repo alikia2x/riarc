@@ -36,6 +36,7 @@ final class SpaceBarView: NSView {
 	var draggedSpaceID: UUID?
 	var dragStartSlotOriginX: CGFloat = 0
 	var draggedOriginX: CGFloat = 0
+	var spaceReorderEscapeMonitor: Any?
 
 	var activeTheme: SpaceTheme {
 		model?.previewedTheme ?? model?.snapshot.activeTheme ?? currentTheme
@@ -78,6 +79,7 @@ final class SpaceBarView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	deinit {
+		removeSpaceReorderEscapeMonitor()
 		menuController.dismissAllPickers(commitTheme: false, in: nil)
 		SidebarSpaceHoverPillController.shared.hideImmediately()
 	}
@@ -270,7 +272,7 @@ final class SpaceBarView: NSView {
 						layer.add(Self.siblingPositionSpring(from: oldPos, to: newPos), forKey: "slotReorderPosition")
 					}
 				}
-			} else {
+			} else if slotView.frame != targetFrame {
 				CATransaction.begin()
 				CATransaction.setDisableActions(true)
 				slotView.layer?.removeAnimation(forKey: "slotReorderPosition")

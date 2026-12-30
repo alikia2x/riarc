@@ -327,7 +327,17 @@ struct LittleArcTopBarView: View {
 			}
 		}
 		.frame(height: Self.height)
-		.onChange(of: model.isEditingURL) { editing in
+		.onAppear {
+			if model.isEditingURL {
+				isURLFieldFocused = true
+				DispatchQueue.main.async {
+					if model.isEditingURL {
+						isURLFieldFocused = true
+					}
+				}
+			}
+		}
+		.onChange(of: model.isEditingURL) { _, editing in
 			isURLFieldFocused = editing
 		}
 	}

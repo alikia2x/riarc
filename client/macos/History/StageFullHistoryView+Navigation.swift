@@ -6,8 +6,8 @@ extension StageFullHistoryView {
 
 	var leftNavigationPane: some View {
 		VStack(alignment: .leading, spacing: 16) {
-			Color.clear
-				.frame(height: 22)
+			WindowTitlebarDragArea()
+				.frame(height: SidebarLibraryView.trafficLightTopClearance)
 
 			VStack(alignment: .leading, spacing: 2) {
 				Text("History")
@@ -98,6 +98,11 @@ extension StageFullHistoryView {
 										filterState.clearSiteFilter()
 									} else {
 										filterState.applySiteFilter(site.domain)
+									}
+								}
+								.onAppear {
+									if let first = site.entries.first {
+										historyModel.requestFaviconIfNeeded(for: first.url)
 									}
 								}
 							}

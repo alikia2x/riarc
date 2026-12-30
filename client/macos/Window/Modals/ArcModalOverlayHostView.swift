@@ -9,6 +9,7 @@ final class ArcModalOverlayHostView: NSView {
 	static var allowHeadlessDismissTimerForTesting = false
 
 	let modalID: ArcModalID
+	let focusLockID = UUID()
 	let transitionState: ArcModalTransitionState
 	private(set) var isDismissing = false
 	private(set) var activeTheme: SpaceTheme = .default
@@ -369,6 +370,10 @@ final class ArcModalOverlayHostView: NSView {
 	}
 
 	override func keyDown(with event: NSEvent) {
+		if IMECompositionGuard.hasActiveMarkedText(in: window) {
+			super.keyDown(with: event)
+			return
+		}
 		if isPlainEscape(event) {
 			onEscape?()
 			return
@@ -383,6 +388,9 @@ final class ArcModalOverlayHostView: NSView {
 	}
 
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {
+		if IMECompositionGuard.hasActiveMarkedText(in: window) {
+			return super.performKeyEquivalent(with: event)
+		}
 		if isPlainEscape(event) {
 			onEscape?()
 			return true
@@ -397,6 +405,7 @@ final class ArcModalOverlayHostView: NSView {
 	}
 
 	override func cancelOperation(_ sender: Any?) {
+		guard !IMECompositionGuard.hasActiveMarkedText(in: window) else { return }
 		onEscape?()
 	}
 

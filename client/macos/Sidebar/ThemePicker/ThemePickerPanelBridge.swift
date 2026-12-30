@@ -129,6 +129,21 @@ struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewRepresentable {
 				let staleParent = exitingParentWindow
 				exitingPanel = nil
 				exitingParentWindow = nil
+				stalePanel.onKeyStatusChanged = nil
+				if let staleParent {
+					let ownerID = ObjectIdentifier(stalePanel)
+					AnchoredPanelPresenter.registerOwnedPanelKeyState(
+						ownerID: ownerID,
+						parentWindow: staleParent,
+						isKey: false,
+						restoreWebFocus: false
+					)
+					AnchoredPanelPresenter.setExternalFloatingSidebarAutoHideLock(
+						ownerID: ownerID,
+						parentWindow: staleParent,
+						locked: false
+					)
+				}
 				staleParent?.removeChildWindow(stalePanel)
 				stalePanel.orderOut(nil)
 				stalePanel.contentView = nil
@@ -153,7 +168,18 @@ struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewRepresentable {
 			) { [weak self] event in
 				guard let self, let panel = self.panel else { return event }
 				if event.window !== panel {
+					let clickedAnchor: Bool
+					if event.type == .leftMouseDown,
+					   !event.modifierFlags.contains(.control),
+					   let anchor = self.anchorView,
+					   anchor.window === event.window {
+						let pt = anchor.convert(event.locationInWindow, from: nil)
+						clickedAnchor = anchor.bounds.contains(pt)
+					} else {
+						clickedAnchor = false
+					}
 					self.dismissPanel(updateBinding: true, animated: true)
+					return clickedAnchor ? nil : event
 				} else if let cardContainer = self.cardContainer {
 					let pointInCard = cardContainer.convert(event.locationInWindow, from: nil)
 					if !cardContainer.bounds.contains(pointInCard) {

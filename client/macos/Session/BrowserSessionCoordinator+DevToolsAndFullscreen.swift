@@ -214,6 +214,11 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 				showWindow: showWindow
 			)
 			created.delegate = self
+			created.onDetachDevToolsView = { [weak self] in
+				guard let self else { return }
+				_ = self.sdkBridge.setDevToolsVisible(false, forTab: tab)
+				_ = self.sdkBridge.attachDevTools(forTab: tab, to: nil)
+			}
 			state.tabRuntime.undockedDevToolsWindows[tab] = created
 			controller = created
 			isNewlyCreated = true
