@@ -247,6 +247,14 @@ enum Phase2COutlineAndDrawerTests {
 		precondition(outline.handleLeftMouseDown(at: NSPoint(x: folderRect.midX, y: folderRect.midY), clickCount: 1))
 		precondition(outline.handleLeftMouseUp(at: NSPoint(x: folderRect.midX, y: folderRect.midY), clickCount: 1))
 		precondition(spy.toggledFolderIDs == [folder.id])
+
+		// Double-clicking a Folder row must ONLY toggle collapse cleanly and NEVER enter inline rename.
+		precondition(outline.handleLeftMouseDown(at: NSPoint(x: folderRect.midX, y: folderRect.midY), clickCount: 2))
+		precondition(outline.handleLeftMouseUp(at: NSPoint(x: folderRect.midX, y: folderRect.midY), clickCount: 2))
+		precondition(spy.toggledFolderIDs == [folder.id, folder.id],
+		             "double-clicking a Folder row must toggle collapse cleanly without hijacking into inline rename")
+		precondition(outline.activeInlineRenameItemID == nil,
+		             "double-clicking a Folder row must never enter inline rename")
 	}
 
 	// MARK: - 3. Dual-Regime SidebarFolderDrawerAnimator & SidebarTableRowView.prepareForReuse()

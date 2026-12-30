@@ -11,20 +11,20 @@ struct ResolvedSpaceTheme: Equatable {
 struct BrowserColors {
 	let isDark: Bool
 
-	var text: NSColor { ink(dark: 0.92, light: 0.88) }
-	var tabTitleText: NSColor { ink(dark: 0.84, light: 0.84) }
-	var urlBarText: NSColor { ink(dark: 0.64, light: 0.64) }
-	var spaceHeaderText: NSColor { ink(dark: 0.45, light: 0.52) }
-	var clearButtonText: NSColor { ink(dark: 0.30, light: 0.38) }
-	var secondaryText: NSColor { ink(dark: 0.66, light: 0.58) }
+	var text: NSColor { ink(dark: 0.94, light: 0.88) }
+	var tabTitleText: NSColor { ink(dark: 0.90, light: 0.84) }
+	var urlBarText: NSColor { ink(dark: 0.62, light: 0.64) }
+	var spaceHeaderText: NSColor { ink(dark: 0.48, light: 0.52) }
+	var clearButtonText: NSColor { ink(dark: 0.36, light: 0.38) }
+	var secondaryText: NSColor { ink(dark: 0.64, light: 0.58) }
 	var mutedText: NSColor { ink(dark: 0.50, light: 0.48) }
-	var placeholder: NSColor { ink(dark: 0.52, light: 0.48) }
-	var toolbarIcon: NSColor { ink(dark: 0.72, light: 0.62) }
+	var placeholder: NSColor { ink(dark: 0.50, light: 0.48) }
+	var toolbarIcon: NSColor { ink(dark: 0.64, light: 0.62) }
 	var tabIcon: NSColor { ink(dark: 0.60, light: 0.55) }
 	var closeIcon: NSColor { ink(dark: 0.68, light: 0.56) }
 	var windowTint: NSColor {
 		isDark
-			? NSColor(white: 0.10, alpha: 0.18)
+			? NSColor(srgbRed: 0.122, green: 0.122, blue: 0.125, alpha: 0.82)
 			: NSColor(white: 0.96, alpha: 0.14)
 	}
 	var stage: NSColor { gray(dark: 0.08, light: 1) }
@@ -44,10 +44,10 @@ struct BrowserColors {
 	var hover: NSColor { overlay(dark: 0.09, light: 0.055) }
 	var selected: NSColor { overlay(dark: 0.17, light: 0.10) }
 	var selectedHover: NSColor { overlay(dark: 0.21, light: 0.13) }
-	var location: NSColor { overlay(dark: 0.10, light: 0.065) }
-	var locationHover: NSColor { overlay(dark: 0.14, light: 0.095) }
+	var location: NSColor { overlay(dark: 0.135, light: 0.065) }
+	var locationHover: NSColor { overlay(dark: 0.175, light: 0.095) }
 	var closeHover: NSColor { overlay(dark: 0.12, light: 0.08) }
-	var border: NSColor { overlay(dark: 0.16, light: 0.13) }
+	var border: NSColor { overlay(dark: 0.12, light: 0.13) }
 	var popoverBackground: NSColor {
 		isDark ? NSColor(srgbRed: 0.141, green: 0.141, blue: 0.153, alpha: 1.0) : NSColor(white: 1.0, alpha: 1.0)
 	}
@@ -55,8 +55,8 @@ struct BrowserColors {
 	var stageBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.08) }
 	var windowBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.11) : NSColor(white: 0.0, alpha: 0.07) }
 	var stageShadowOpacity: Float { isDark ? 0.28 : 0.10 }
-	var activeTabFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.18) : NSColor(white: 1.0, alpha: 0.95) }
-	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 1.0, alpha: 0.99) }
+	var activeTabFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.235) : NSColor(white: 1.0, alpha: 0.95) }
+	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.275) : NSColor(white: 1.0, alpha: 0.99) }
 	var activeTabText: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.96) : NSColor(white: 0.0, alpha: 0.90) }
 	var activeTabSecondaryText: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.72) : NSColor(white: 0.0, alpha: 0.55) }
 	var floatingShadowOpacity: Float { isDark ? 0.42 : 0.18 }
@@ -404,6 +404,20 @@ enum BrowserAppearance {
 					hue: hsl.hue,
 					saturation: targetSat,
 					lightness: targetLightness,
+					alpha: Double(a)
+				)
+			}
+		}
+
+		// Preserve Original Arc's elevated dark charcoal floor (~#1E1E1E) for dark neutral
+		// Space themes instead of crushing the sidebar backdrop to pitch-black.
+		if chromeIsDark && clampedIntensity > 0.01 {
+			let hsl = rgbToHSL(r: r, g: g, b: b)
+			if hsl.saturation < 0.04 && hsl.lightness < 0.118 {
+				return hslToNSColor(
+					hue: hsl.hue,
+					saturation: hsl.saturation,
+					lightness: 0.118,
 					alpha: Double(a)
 				)
 			}

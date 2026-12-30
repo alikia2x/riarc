@@ -10,7 +10,7 @@ enum SidebarAppearance {
 	static let tabTitleFontSize: CGFloat = 13
 	static let splitTabTitleFontSize: CGFloat = 12.5
 	static let dividerActionFontSize: CGFloat = 11
-	static let dividerRowHeight: CGFloat = 20
+	static let dividerRowHeight: CGFloat = 14
 	static let hoverRevealDuration: TimeInterval = 0.16
 	static let hoverTransitionDuration: TimeInterval = 0.12
 	static let favoriteTileHeight: CGFloat = 48

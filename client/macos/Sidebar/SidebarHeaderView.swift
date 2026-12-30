@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 struct SidebarHeaderView: View {
-	static let topPadding: CGFloat = 6.5
-	static let bottomPadding: CGFloat = 6.5
+	static let topPadding: CGFloat = 8.5
+	static let bottomPadding: CGFloat = 8.0
 	static let toolbarRowHeight: CGFloat = 28
 	static let toolbarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let trafficLightClearanceWidth: CGFloat = 70
@@ -13,7 +13,7 @@ struct SidebarHeaderView: View {
 	static let toolbarButtonVisualOverflow: CGFloat = (toolbarButtonSize - toolbarRowHeight) / 2
 	static let sidebarToggleSymbolSize: CGFloat = 15.5
 	static let toolbarNavSymbolSize: CGFloat = 15
-	static let toolbarToURLBarSpacing: CGFloat = 6.5
+	static let toolbarToURLBarSpacing: CGFloat = 8.0
 	static let urlBarHeight: CGFloat = 36
 	static let urlBarCornerRadius: CGFloat = 12
 	static let urlBarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding

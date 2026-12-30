@@ -325,12 +325,18 @@ enum Phase2BFavoritesAndHeaderTests {
 		header.bind(model: model)
 		header.layoutSubtreeIfNeeded()
 
-		// Double-click enters borderless inline rename with Done button and hides hover pill.
+		// Double-click on SpaceHeaderView must NOT enter inline rename (matching Original Arc;
+		// rename is entered via Space options menu / Rename Space command).
 		header.setHoveredForTesting(true)
 		let midPoint = NSPoint(x: header.pillView.bounds.midX, y: header.pillView.bounds.midY)
-		precondition(header.handleHeaderClick(atPointInPill: midPoint, clickCount: 2))
+		precondition(!header.handleHeaderClick(atPointInPill: midPoint, clickCount: 2))
+		precondition(!header.isRenaming,
+		             "double-click on SpaceHeaderView must never enter inline rename")
+
+		// Menu-triggered rename enters borderless inline rename with Done button and hides hover pill.
+		header.beginRenameForActiveSpace()
 		precondition(header.isRenaming && !header.inlineRenameField.isHidden && !header.doneButton.isHidden,
-		             "double-click on SpaceHeaderView must start borderless inline rename with Done button")
+		             "beginRenameForActiveSpace must start borderless inline rename with Done button")
 		precondition(header.ellipsisButton.isHidden && !header.isPillHoverFillVisible,
 		             "inline rename must hide trailing ellipsis and hover pill fill")
 		precondition(!header.inlineRenameField.isBordered

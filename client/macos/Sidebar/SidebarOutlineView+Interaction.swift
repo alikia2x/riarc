@@ -300,37 +300,17 @@ extension SidebarOutlineView {
 
 		switch (pending.target, releaseTarget) {
 		case (.newTabButton, .newTabButton):
-			lastSingleClickToggledFolderID = nil
 			model.perform(.newTab)
 			return true
 		case (.folder(let id), .folder(let relID)) where id == relID:
 			model.dismissFolderPreview()
-			let now = ProcessInfo.processInfo.systemUptime
-			if clicks >= 2 {
-				let doubleClickWindow = max(NSEvent.doubleClickInterval, 0.5)
-				if lastSingleClickToggledFolderID == id && (now - lastSingleClickFolderTimestamp) <= doubleClickWindow {
-					lastSingleClickToggledFolderID = nil
-					drawerAnimator.cancelAndSnapToFinalState()
-					model.toggleFolderCollapsed(id)
-					drawerAnimator.cancelAndSnapToFinalState()
-				} else {
-					lastSingleClickToggledFolderID = nil
-				}
-				beginInlineRename(for: id)
-			} else {
-				lastSingleClickToggledFolderID = id
-				lastSingleClickFolderTimestamp = now
-				model.toggleFolderCollapsed(id)
-			}
+			model.toggleFolderCollapsed(id)
 			return true
 		case (.tab(let id, let inFavicon), .tab(let relID, _)) where id == relID:
-			lastSingleClickToggledFolderID = nil
 			return activateTab(itemID: id, inFavicon: inFavicon, clicks: clicks, modifiers: mods, model: model)
 		case (.splitSlot(_, let id, let inFavicon), .splitSlot(_, let relID, _)) where id == relID:
-			lastSingleClickToggledFolderID = nil
 			return activateTab(itemID: id, inFavicon: inFavicon, clicks: clicks, modifiers: mods, model: model)
 		default:
-			lastSingleClickToggledFolderID = nil
 			return false
 		}
 	}

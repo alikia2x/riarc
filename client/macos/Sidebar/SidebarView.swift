@@ -506,7 +506,7 @@ struct SidebarIconButton: View {
 			Image(systemName: symbol)
 				.font(.system(size: symbolSize, weight: symbolWeight))
 				.foregroundColor(Color(nsColor: foreground))
-				.opacity(enabled ? 1 : 0.35)
+				.opacity(enabled ? 1 : 0.48)
 				.frame(width: buttonSize, height: buttonSize)
 				.contentShape(pillShape)
 		}

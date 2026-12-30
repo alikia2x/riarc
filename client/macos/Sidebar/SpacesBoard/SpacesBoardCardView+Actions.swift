@@ -78,23 +78,10 @@ extension SpaceCardColumnView {
 					.lineLimit(1)
 					.truncationMode(.tail)
 					.contentShape(Rectangle())
-					.onTapGesture(count: 2) {
-						pendingTitleSingleTap?.cancel()
-						pendingTitleSingleTap = nil
-						beginRename()
-					}
-					.onTapGesture(count: 1) {
+					.onTapGesture {
 						guard !isRenaming && !isDraggingCard else { return }
-						pendingTitleSingleTap?.cancel()
-						let delay = min(max(NSEvent.doubleClickInterval, 0.20), 0.30)
-						let work = DispatchWorkItem {
-							pendingTitleSingleTap = nil
-							guard !isRenaming && !isDraggingCard else { return }
-							model.selectSpace(space.id)
-							isPresented = false
-						}
-						pendingTitleSingleTap = work
-						DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+						model.selectSpace(space.id)
+						isPresented = false
 					}
 			}
 
@@ -311,8 +298,6 @@ extension SpaceCardColumnView {
 	}
 
 	private func beginRename() {
-		pendingTitleSingleTap?.cancel()
-		pendingTitleSingleTap = nil
 		renameDraft = space.name
 		isRenaming = true
 	}

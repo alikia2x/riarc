@@ -36,8 +36,6 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	var hoveredFolderID: UUID?
 	var bridgeApexInWindow: NSPoint?
 	var bridgeHoldTimer: Timer?
-	var lastSingleClickToggledFolderID: UUID?
-	var lastSingleClickFolderTimestamp: TimeInterval = 0
 	private var hoverTrackingArea: NSTrackingArea?
 	private var flagsChangedMonitor: Any?
 	var pendingLeftClick: PendingLeftClick?
@@ -101,7 +99,6 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 			bridgeHoldTimer?.invalidate()
 			bridgeHoldTimer = nil
 			bridgeApexInWindow = nil
-			lastSingleClickToggledFolderID = nil
 			removeFlagsChangedMonitor()
 			rowAnimator.cancelAndSnapToFinalState()
 			drawerAnimator.cancelAndSnapToFinalState()
@@ -169,7 +166,6 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		let spaceChanged = (lastSyncedSpaceID != nil && lastSyncedSpaceID != currentSpaceID)
 		lastSyncedSpaceID = currentSpaceID
 		if spaceChanged {
-			lastSingleClickToggledFolderID = nil
 			bridgeHoldTimer?.invalidate()
 			bridgeHoldTimer = nil
 			bridgeApexInWindow = nil

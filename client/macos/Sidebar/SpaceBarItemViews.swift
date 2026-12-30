@@ -127,8 +127,8 @@ final class SpaceBarLibraryButton: NSView {
 			height: iconSize
 		)
 		let tint = isHovered
-			? colors.text.withAlphaComponent(colors.isDark ? 0.95 : 0.85)
-			: colors.toolbarIcon
+			? colors.text.withAlphaComponent(colors.isDark ? 0.92 : 0.85)
+			: (colors.isDark ? NSColor(white: 1.0, alpha: 0.48) : colors.toolbarIcon)
 		let resolved = BrowserAppearance.resolveSRGB(tint)
 		ArcLibraryIconView.draw(in: ctx, rect: iconRect, fillColor: resolved.cgColor)
 	}
@@ -148,7 +148,7 @@ final class SpaceBarPlusButton: NSView {
 	private let glyphLayer = CALayer()
 	private static let plusSymbolImage: NSImage? = {
 		let symbol = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-		let config = NSImage.SymbolConfiguration(pointSize: 14.5, weight: .medium)
+		let config = NSImage.SymbolConfiguration(pointSize: 15.0, weight: .medium)
 		return symbol?.withSymbolConfiguration(config)
 	}()
 

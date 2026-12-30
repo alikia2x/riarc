@@ -67,7 +67,7 @@ final class SpaceHeaderGlyphView: NSView {
 		case .chevronDown:
 			drawSymbol("chevron.down", pointSize: 11.5, weight: .bold, color: fill)
 		case .workspaceIcon(let icon):
-			let glyphRect = NSRect(x: 1.5, y: 1.5, width: 13, height: 13)
+			let glyphRect = bounds
 			switch icon {
 			case .none:
 				break
@@ -82,17 +82,17 @@ final class SpaceHeaderGlyphView: NSView {
 						fillColor: fill.cgColor
 					)
 				} else if NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil {
-					drawSymbol(symbolName, pointSize: 13, weight: .semibold, color: fill)
+					drawSymbol(symbolName, pointSize: 15, weight: .semibold, color: fill)
 				} else {
-					drawEmoji(symbolName, fontSize: 12)
+					drawEmoji(symbolName, fontSize: 14)
 				}
 			case .emoji(let emojiText):
-				drawEmoji(emojiText, fontSize: 12)
+				drawEmoji(emojiText, fontSize: 14)
 			case .raw(let rawText):
 				if NSImage(systemSymbolName: rawText, accessibilityDescription: nil) != nil {
-					drawSymbol(rawText, pointSize: 13, weight: .semibold, color: fill)
+					drawSymbol(rawText, pointSize: 15, weight: .semibold, color: fill)
 				} else {
-					drawEmoji(rawText, fontSize: 12)
+					drawEmoji(rawText, fontSize: 14)
 				}
 			}
 		}

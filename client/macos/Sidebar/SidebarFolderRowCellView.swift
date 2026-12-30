@@ -54,76 +54,96 @@ final class ArcFolderIconNSView: NSView {
 		}
 
 		let t: CGFloat = isOpen ? 1.0 : 0.0
-		let metrics = ArcFolderIconView.geometryMetrics(for: t)
 		let w = bounds.width
 		let h = bounds.height
 		func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
 
 		let stroke = BrowserAppearance.resolveSRGB(
-			tintColor ?? (colors.isDark ? NSColor(white: 1, alpha: 0.76) : NSColor(white: 0, alpha: 0.56))
+			tintColor ?? (colors.isDark ? NSColor(white: 1, alpha: 0.94) : NSColor(white: 0, alpha: 0.72))
 		)
-		let paperFill = BrowserAppearance.resolveSRGB(
-			tintColor?.withAlphaComponent(colors.isDark ? 0.34 : 0.22)
-				?? (colors.isDark ? NSColor(white: 1, alpha: 0.22) : NSColor(white: 1, alpha: 0.92))
-		)
-		let backFill = BrowserAppearance.resolveSRGB(
-			tintColor?.withAlphaComponent(colors.isDark ? 0.45 : 0.35)
-				?? (colors.isDark ? NSColor(white: 1, alpha: 0.14) : NSColor(white: 0, alpha: 0.12))
+		let openFrontFill = BrowserAppearance.resolveSRGB(
+			tintColor?.withAlphaComponent(colors.isDark ? 0.16 : 0.12)
+				?? (colors.isDark ? NSColor(white: 1, alpha: 0.10) : NSColor(white: 0, alpha: 0.06))
 		)
 
 		let topY = h * 0.14
-		let shoulderY = h * lerp(0.29, 0.27)
-		let bottomY = h * 0.86
-		let backLeftX = w * 0.08
-		let backRightX = w * metrics.backRightXFraction
-		let tabRightX = w * lerp(0.41, 0.42)
-		let tabShoulderX = w * lerp(0.54, 0.50)
+		let shoulderY = h * 0.30
+		let bottomY = h * 0.87
+		let leftX = w * 0.07
+		let rightX = w * 0.93
+		let tabRightX = w * 0.42
+		let tabShoulderX = w * 0.54
+		let r: CGFloat = 2.2
 
+		// Outer folder outline matching Original macOS Arc: crisp hollow body with a
+		// solid top tab bar when closed, and an angled open front flap when expanded.
 		let backPath = CGMutablePath()
-		backPath.move(to: CGPoint(x: backLeftX, y: bottomY - 1.6))
-		backPath.addLine(to: CGPoint(x: backLeftX, y: topY + 1.6))
-		backPath.addQuadCurve(to: CGPoint(x: backLeftX + 1.6, y: topY), control: CGPoint(x: backLeftX, y: topY))
+		backPath.move(to: CGPoint(x: leftX, y: bottomY - r))
+		backPath.addLine(to: CGPoint(x: leftX, y: topY + r))
+		backPath.addQuadCurve(to: CGPoint(x: leftX + r, y: topY), control: CGPoint(x: leftX, y: topY))
 		backPath.addLine(to: CGPoint(x: tabRightX, y: topY))
-		backPath.addQuadCurve(to: CGPoint(x: tabRightX + 0.8, y: topY + 1.1), control: CGPoint(x: tabRightX + 0.5, y: topY))
+		backPath.addQuadCurve(to: CGPoint(x: tabRightX + 1.4, y: topY + 1.1), control: CGPoint(x: tabRightX + 0.9, y: topY))
 		backPath.addLine(to: CGPoint(x: tabShoulderX, y: shoulderY))
-		backPath.addLine(to: CGPoint(x: backRightX - 1.6, y: shoulderY))
-		backPath.addQuadCurve(to: CGPoint(x: backRightX, y: shoulderY + 1.6), control: CGPoint(x: backRightX, y: shoulderY))
-		backPath.addLine(to: CGPoint(x: backRightX, y: bottomY - 1.6))
-		backPath.addQuadCurve(to: CGPoint(x: backRightX - 1.6, y: bottomY), control: CGPoint(x: backRightX, y: bottomY))
-		backPath.addLine(to: CGPoint(x: backLeftX + 1.6, y: bottomY))
-		backPath.addQuadCurve(to: CGPoint(x: backLeftX, y: bottomY - 1.6), control: CGPoint(x: backLeftX, y: bottomY))
+		backPath.addLine(to: CGPoint(x: rightX - r, y: shoulderY))
+		backPath.addQuadCurve(to: CGPoint(x: rightX, y: shoulderY + r), control: CGPoint(x: rightX, y: shoulderY))
+		backPath.addLine(to: CGPoint(x: rightX, y: bottomY - r))
+		backPath.addQuadCurve(to: CGPoint(x: rightX - r, y: bottomY), control: CGPoint(x: rightX, y: bottomY))
+		backPath.addLine(to: CGPoint(x: leftX + r, y: bottomY))
+		backPath.addQuadCurve(to: CGPoint(x: leftX, y: bottomY - r), control: CGPoint(x: leftX, y: bottomY))
 		backPath.closeSubpath()
 
+		// Solid top tab + slim shoulder lip matching Original Arc's closed folder silhouette.
+		let headerBottomY = shoulderY + 0.8
+		let headerPath = CGMutablePath()
+		headerPath.move(to: CGPoint(x: leftX, y: headerBottomY))
+		headerPath.addLine(to: CGPoint(x: leftX, y: topY + r))
+		headerPath.addQuadCurve(to: CGPoint(x: leftX + r, y: topY), control: CGPoint(x: leftX, y: topY))
+		headerPath.addLine(to: CGPoint(x: tabRightX, y: topY))
+		headerPath.addQuadCurve(to: CGPoint(x: tabRightX + 1.4, y: topY + 1.1), control: CGPoint(x: tabRightX + 0.9, y: topY))
+		headerPath.addLine(to: CGPoint(x: tabShoulderX, y: shoulderY))
+		headerPath.addLine(to: CGPoint(x: rightX - r, y: shoulderY))
+		headerPath.addQuadCurve(to: CGPoint(x: rightX, y: shoulderY + r), control: CGPoint(x: rightX, y: shoulderY))
+		headerPath.addLine(to: CGPoint(x: rightX, y: headerBottomY))
+		headerPath.closeSubpath()
+
 		ctx.saveGState()
-		ctx.setFillColor(backFill.cgColor)
 		ctx.setStrokeColor(stroke.cgColor)
-		ctx.setLineWidth(1.25)
+		ctx.setFillColor(stroke.cgColor)
+		ctx.setLineWidth(1.55)
 		ctx.setLineCap(.round)
 		ctx.setLineJoin(.round)
-		ctx.addPath(backPath)
-		ctx.drawPath(using: .fillStroke)
 
-		let flapTopY = h * metrics.flapTopYFraction
-		let flapTopLeftX = w * metrics.flapTopLeftXFraction
-		let flapTopRightX = w * metrics.flapTopRightXFraction
-		let flapBottomLeftX = w * lerp(0.08, 0.11)
-		let flapBottomRightX = w * lerp(0.92, 0.85)
+		if t < 0.01 {
+			ctx.addPath(headerPath)
+			ctx.fillPath()
+			ctx.addPath(backPath)
+			ctx.strokePath()
+		} else {
+			ctx.addPath(backPath)
+			ctx.strokePath()
 
-		let flapPath = CGMutablePath()
-		flapPath.move(to: CGPoint(x: flapTopLeftX + 1.6, y: flapTopY))
-		flapPath.addLine(to: CGPoint(x: flapTopRightX - 1.6, y: flapTopY))
-		flapPath.addQuadCurve(to: CGPoint(x: flapTopRightX, y: flapTopY + 1.8), control: CGPoint(x: flapTopRightX + 0.2 * t, y: flapTopY))
-		flapPath.addLine(to: CGPoint(x: flapBottomRightX, y: bottomY - 1.6))
-		flapPath.addQuadCurve(to: CGPoint(x: flapBottomRightX - 1.6, y: bottomY), control: CGPoint(x: flapBottomRightX, y: bottomY))
-		flapPath.addLine(to: CGPoint(x: flapBottomLeftX + 1.6, y: bottomY))
-		flapPath.addQuadCurve(to: CGPoint(x: flapBottomLeftX, y: bottomY - 1.6), control: CGPoint(x: flapBottomLeftX, y: bottomY))
-		flapPath.addLine(to: CGPoint(x: flapTopLeftX, y: flapTopY + 1.8))
-		flapPath.addQuadCurve(to: CGPoint(x: flapTopLeftX + 1.6, y: flapTopY), control: CGPoint(x: flapTopLeftX, y: flapTopY))
-		flapPath.closeSubpath()
+			let flapTopY = h * lerp(0.28, 0.44)
+			let flapTopLeftX = w * lerp(0.09, 0.16)
+			let flapTopRightX = w * lerp(0.91, 0.95)
+			let flapBottomLeftX = w * lerp(0.09, 0.10)
+			let flapBottomRightX = w * lerp(0.91, 0.86)
 
-		ctx.setFillColor(paperFill.cgColor)
-		ctx.addPath(flapPath)
-		ctx.drawPath(using: .fillStroke)
+			let flapPath = CGMutablePath()
+			flapPath.move(to: CGPoint(x: flapTopLeftX + r, y: flapTopY))
+			flapPath.addLine(to: CGPoint(x: flapTopRightX - r, y: flapTopY))
+			flapPath.addQuadCurve(to: CGPoint(x: flapTopRightX, y: flapTopY + r), control: CGPoint(x: flapTopRightX, y: flapTopY))
+			flapPath.addLine(to: CGPoint(x: flapBottomRightX, y: bottomY - r))
+			flapPath.addQuadCurve(to: CGPoint(x: flapBottomRightX - r, y: bottomY), control: CGPoint(x: flapBottomRightX, y: bottomY))
+			flapPath.addLine(to: CGPoint(x: flapBottomLeftX + r, y: bottomY))
+			flapPath.addQuadCurve(to: CGPoint(x: flapBottomLeftX, y: bottomY - r), control: CGPoint(x: flapBottomLeftX, y: bottomY))
+			flapPath.addLine(to: CGPoint(x: flapTopLeftX, y: flapTopY + r))
+			flapPath.addQuadCurve(to: CGPoint(x: flapTopLeftX + r, y: flapTopY), control: CGPoint(x: flapTopLeftX, y: flapTopY))
+			flapPath.closeSubpath()
+
+			ctx.setFillColor(openFrontFill.cgColor)
+			ctx.addPath(flapPath)
+			ctx.drawPath(using: .fillStroke)
+		}
 		ctx.restoreGState()
 	}
 }
@@ -146,7 +166,6 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 	private let pillView = NSView(frame: .zero)
 	private let folderIconView = ArcFolderIconNSView(frame: .zero)
 	private let titleLabel = NSTextField(labelWithString: "")
-	private let countBadgeLabel = NSTextField(labelWithString: "")
 	let inlineRenameField = OmnibarNSTextField(frame: .zero)
 	let middleClickTarget = SidebarMiddleClickTargetView(itemID: UUID(), supportsMiddleClick: false, isDraggable: true, isLiveSidebarItem: true, onMiddleClick: {})
 	private let topInsertionLine = SidebarInsertionLineView(frame: .zero)
@@ -176,15 +195,6 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		titleLabel.isBordered = false
 		titleLabel.drawsBackground = false
 		pillView.addSubview(titleLabel)
-
-		countBadgeLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-		countBadgeLabel.alignment = .right
-		countBadgeLabel.isEditable = false
-		countBadgeLabel.isSelectable = false
-		countBadgeLabel.isBordered = false
-		countBadgeLabel.drawsBackground = false
-		countBadgeLabel.isHidden = true
-		pillView.addSubview(countBadgeLabel)
 
 		OmnibarFieldEditor.configureTextField(
 			inlineRenameField,
@@ -377,7 +387,6 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		let contentAlpha: CGFloat = isDragged ? 0.30 : 1.0
 		folderIconView.alphaValue = contentAlpha
 		titleLabel.alphaValue = contentAlpha
-		countBadgeLabel.alphaValue = contentAlpha
 		alphaValue = ctx.isHiddenForLanding(node.id) ? 0 : 1
 
 		folderIconView.isOpen = !node.isCollapsed
@@ -392,12 +401,6 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 		inlineRenameField.isHidden = !isRenaming
 		inlineRenameField.textColor = colors.text
-
-		let tabCount = SidebarFolderPreviewLogic.flattenedTabs(in: node).count
-		let showBadge = !isRenaming && node.isCollapsed && tabCount > 0
-		countBadgeLabel.isHidden = !showBadge
-		countBadgeLabel.stringValue = showBadge ? "\(tabCount)" : ""
-		countBadgeLabel.textColor = colors.mutedText
 
 		topInsertionLine.isHidden = ctx.dropTarget != .before(node.id)
 		topInsertionLine.strokeColor = ctx.insertionStrokeColor
@@ -428,17 +431,15 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		middleClickTarget.frame = pillView.bounds
 
 		let depth = CGFloat(node?.depth ?? 0)
-		let iconX = 10 + depth * SidebarAppearance.folderIndentWidth
-		folderIconView.frame = NSRect(x: iconX, y: (pillH - 15) * 0.5, width: 17, height: 15)
+		let indent = depth * SidebarAppearance.folderIndentWidth
+		let iconWidth: CGFloat = 19
+		let iconHeight: CGFloat = 18
+		// Keep folder icon optically centered on the exact same vertical axis as Space Header & Tab favicons (cx = 18pt inside pill).
+		let iconX = SidebarAppearance.tabRowLeadingInset - 1.5 + indent
+		folderIconView.frame = NSRect(x: iconX, y: (pillH - iconHeight) * 0.5, width: iconWidth, height: iconHeight)
 
-		var trailingMaxX = pillW - 10
-		if !countBadgeLabel.isHidden {
-			let badgeW: CGFloat = 24
-			countBadgeLabel.frame = NSRect(x: max(iconX + 26, trailingMaxX - badgeW), y: (pillH - 14) * 0.5, width: badgeW, height: 14)
-			trailingMaxX = countBadgeLabel.frame.minX - 6
-		}
-
-		let textX = folderIconView.frame.maxX + 9
+		let trailingMaxX = pillW - 10
+		let textX = SidebarAppearance.tabRowLeadingInset + 16 + 11 + indent
 		let textW = max(0, trailingMaxX - textX)
 		titleLabel.frame = NSRect(x: textX, y: (pillH - 17) * 0.5, width: textW, height: 17)
 		inlineRenameField.frame = NSRect(x: textX, y: (pillH - 19) * 0.5, width: textW, height: 19)

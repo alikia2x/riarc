@@ -526,7 +526,7 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		}
 
 		faviconView.frame = NSRect(x: leadingX, y: (pillH - 16) * 0.5, width: 16, height: 16)
-		let textX = faviconView.frame.maxX + (splitDrop ? 5 : 9)
+		let textX = faviconView.frame.maxX + (splitDrop ? 5 : 11)
 		let textW = max(0, contentMaxX - textX)
 		if !subtitleLabel.isHidden {
 			titleLabel.frame = NSRect(x: textX, y: 6, width: textW, height: 17)

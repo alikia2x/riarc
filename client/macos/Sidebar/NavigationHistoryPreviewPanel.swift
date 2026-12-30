@@ -1274,7 +1274,7 @@ final class NavigationHistoryButtonNSView: NSView {
 	private func updateVisuals() {
 		setAccessibilityEnabled(isEnabled)
 		iconView.contentTintColor = foregroundColor
-		iconView.alphaValue = isEnabled ? 1.0 : 0.35
+		iconView.alphaValue = isEnabled ? 1.0 : 0.48
 		if isEnabled && (isHovered || isPressed) {
 			layer?.backgroundColor = hoverFillColor.cgColor
 		} else {

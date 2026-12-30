@@ -32,7 +32,6 @@ struct SpaceCardColumnView: View {
 	@State var themeButtonHovered = false
 	@State var profilePillHovered = false
 	@State var dragHandleHovered = false
-	@State var pendingTitleSingleTap: DispatchWorkItem?
 
 	var space: SidebarSpaceItem {
 		preview.space
@@ -296,10 +295,6 @@ struct SpaceCardColumnView: View {
 					model.updateSpaceTheme(space.id, theme: finalTheme, iconName: nil)
 				}
 			)
-		}
-		.onDisappear {
-			pendingTitleSingleTap?.cancel()
-			pendingTitleSingleTap = nil
 		}
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			if showingThemePicker {

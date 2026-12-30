@@ -220,12 +220,13 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 		let rowH = Self.rowHeight
 		let leadingX = outerPad + 10
 		let trailingEdge = max(leadingX, bounds.width - outerPad - 4)
-		var rightCursor = trailingEdge
+		let restingLineMaxX = max(leadingX, bounds.width - outerPad - 10)
+		var rightCursor = restingLineMaxX
 
 		if !clearButton.isHidden {
 			let clearSize = clearButton.preferredSize
 			let clearFrame = NSRect(
-				x: max(leadingX, rightCursor - clearSize.width),
+				x: max(leadingX, trailingEdge - clearSize.width),
 				y: rowTop + (rowH - clearSize.height) * 0.5,
 				width: clearSize.width,
 				height: clearSize.height
@@ -233,7 +234,7 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 			clearButton.frame = clearFrame
 			clearNoDrag.frame = clearFrame
 			if isClearShown {
-				rightCursor = clearFrame.minX - 4
+				rightCursor = min(rightCursor, clearFrame.minX - 4)
 			}
 		}
 
@@ -255,7 +256,8 @@ final class SidebarSectionDividerCellView: NSTableCellView {
 		}
 
 		let lineWidth = max(0, rightCursor - leadingX)
-		leftLineView.frame = NSRect(x: leadingX, y: rowTop + (rowH - 1) * 0.5, width: lineWidth, height: 1)
+		let hairline: CGFloat = 1.0 / max(1.0, window?.backingScaleFactor ?? 2.0)
+		leftLineView.frame = NSRect(x: leadingX, y: rowTop + (rowH - hairline) * 0.5, width: lineWidth, height: hairline)
 		insertionLineView.frame = NSRect(x: outerPad, y: rowTop + (rowH - 6.5) * 0.5, width: max(0, bounds.width - outerPad * 2), height: 6.5)
 	}
 }
@@ -482,7 +484,7 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 		let fg = isFocused ? colors.activeTabText : colors.mutedText
 		titleLabel.textColor = fg
 		if let plus = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Tab") {
-			let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+			let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
 			plusImageView.image = plus.withSymbolConfiguration(cfg)
 			plusImageView.contentTintColor = fg
 		}
@@ -512,7 +514,7 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 
 		let x = SidebarAppearance.tabRowLeadingInset
 		plusImageView.frame = NSRect(x: x, y: (pillRect.height - 16) * 0.5, width: 16, height: 16)
-		let titleX = x + 16 + 9
+		let titleX = x + 16 + 11
 		titleLabel.frame = NSRect(x: titleX, y: (pillRect.height - 17) * 0.5, width: max(0, pillRect.width - titleX - 10), height: 17)
 	}
 }

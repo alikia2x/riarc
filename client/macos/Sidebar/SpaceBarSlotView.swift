@@ -155,7 +155,7 @@ final class SpaceBarSlotView: NSView {
 				: SpaceBarView.iconlessDotDiameter
 			let dotAlpha: CGFloat = active
 				? 0.92
-				: (highlighted ? 0.72 : (colors.isDark ? 0.38 : 0.28))
+				: (highlighted ? 0.72 : (colors.isDark ? 0.26 : 0.28))
 			let dotRect = CGRect(
 				x: (bounds.width - dotSize) * 0.5,
 				y: (bounds.height - dotSize) * 0.5,
@@ -177,7 +177,7 @@ final class SpaceBarSlotView: NSView {
 			width: glyphSize,
 			height: glyphSize
 		)
-		let glyphAlpha: CGFloat = active ? 1.0 : (highlighted ? 0.88 : (colors.isDark ? 0.38 : 0.28))
+		let glyphAlpha: CGFloat = active ? 1.0 : (highlighted ? 0.88 : (colors.isDark ? 0.26 : 0.28))
 		let fill = BrowserAppearance.resolveSRGB(baseColor).withAlphaComponent(glyphAlpha)
 
 		switch icon {

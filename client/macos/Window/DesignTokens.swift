@@ -27,7 +27,7 @@ enum DesignTokens {
 		static let rowRadius: CGFloat = 10
 		static let tabRowLeadingInset: CGFloat = 10
 		static let folderIndentWidth: CGFloat = 14
-		static let dividerRowHeight: CGFloat = 20
+		static let dividerRowHeight: CGFloat = 14
 		static let favoriteTileHeight: CGFloat = 48
 		static let favoriteIconSize: CGFloat = 16
 		static let favoriteTileRadius: CGFloat = 12

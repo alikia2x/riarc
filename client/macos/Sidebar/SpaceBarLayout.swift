@@ -5,14 +5,14 @@ import SwiftUI
 // MARK: - 3-Tier Space Bar Layout, Color Harmonization & Reorder Math
 
 extension SpaceBarView {
-	static let topPadding: CGFloat = 4
-	static let bottomPadding: CGFloat = 8
-	static let height: CGFloat = 40
+	static let topPadding: CGFloat = 6
+	static let bottomPadding: CGFloat = 10
+	static let height: CGFloat = 44
 	static let spaceButtonSize: CGFloat = 28
 	static let spaceButtonCornerRadius: CGFloat = 8
 	static let spaceButtonSpacing: CGFloat = 2
 	static let spaceButtonStride: CGFloat = spaceButtonSize + spaceButtonSpacing
-	static let spaceIconGlyphSize: CGFloat = 14
+	static let spaceIconGlyphSize: CGFloat = 15.5
 	static let iconlessDotDiameter: CGFloat = 7.5
 	static let horizontalEdgePadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let accessoryGap: CGFloat = 6
@@ -41,7 +41,7 @@ extension SpaceBarView {
 		theme: SpaceTheme
 	) -> NSColor {
 		guard let accent = colors.themeAccentColor(for: theme) else {
-			return colors.text.withAlphaComponent(colors.isDark ? 0.90 : 0.72)
+			return colors.text.withAlphaComponent(colors.isDark ? 0.95 : 0.72)
 		}
 		// Harmonize muted low-saturation themes (such as sage/slate) so the bottom-bar active
 		// icon keeps Original Arc's deep restrained tone instead of an over-saturated accent,

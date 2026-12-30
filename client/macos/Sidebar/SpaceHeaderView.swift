@@ -25,8 +25,6 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 	var suppressCommitOnFocusLossForPicker = false
 	var wasAnyPickerOpen = false
 	var wasMenuOpen = false
-	var lastSingleClickToggledPinnedSpaceID: UUID?
-	var lastSingleClickPinnedTimestamp: TimeInterval = 0
 	private var lastObservedSpaceID: UUID?
 
 	var isHovered: Bool = false
@@ -159,7 +157,6 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
 			menuController.dismissAllPickers(commitTheme: false, in: self)
-			lastSingleClickToggledPinnedSpaceID = nil
 			isHovered = false
 			isEllipsisHovered = false
 			isDoneHovered = false
@@ -255,7 +252,6 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		let currentSpace = activeSpace
 		if lastObservedSpaceID != currentSpace?.id {
 			lastObservedSpaceID = currentSpace?.id
-			lastSingleClickToggledPinnedSpaceID = nil
 			renameState.sync(activeSpace: currentSpace)
 			isDoneHovered = false
 			menuController.dismissAllPickers(commitTheme: false, in: self)
@@ -358,10 +354,10 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 		let pillWidth = max(0, bounds.width - outerPad * 2)
 		pillView.frame = NSRect(x: outerPad, y: 0, width: pillWidth, height: Self.rowHeight)
 
-		var x: CGFloat = 10
+		var x: CGFloat = SidebarAppearance.tabRowLeadingInset
 		if !leadingGlyphView.isHidden {
 			leadingGlyphView.frame = NSRect(x: x, y: (Self.rowHeight - 16) * 0.5, width: 16, height: 16)
-			x += 16 + 7
+			x += 16 + 11
 		}
 
 		let trailingRightInset: CGFloat = 4
@@ -414,7 +410,7 @@ final class SpaceHeaderView: NSView, NSTextFieldDelegate {
 
 	static func resolvedIconNSColor(colors: BrowserColors, theme: SpaceTheme, isDropTarget: Bool) -> NSColor {
 		if let accent = colors.themeAccentColor(for: theme) { return accent }
-		return isDropTarget ? colors.text : colors.secondaryText
+		return colors.text
 	}
 
 	static func inlineSelectionFillColor(for colors: BrowserColors) -> NSColor {

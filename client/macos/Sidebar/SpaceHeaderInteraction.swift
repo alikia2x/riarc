@@ -119,23 +119,7 @@ extension SpaceHeaderView {
 			return false
 		}
 
-		if clickCount >= 2 && !isOutgoingTransition {
-			let now = ProcessInfo.processInfo.systemUptime
-			let doubleClickWindow = max(NSEvent.doubleClickInterval, 0.5)
-			if hasPinnedItems
-				&& lastSingleClickToggledPinnedSpaceID == space.id
-				&& (now - lastSingleClickPinnedTimestamp) <= doubleClickWindow {
-				lastSingleClickToggledPinnedSpaceID = nil
-				model.togglePinnedSectionCollapsed(space.id)
-			} else {
-				lastSingleClickToggledPinnedSpaceID = nil
-			}
-			beginRename(space)
-			return true
-		}
 		if hasPinnedItems {
-			lastSingleClickToggledPinnedSpaceID = space.id
-			lastSingleClickPinnedTimestamp = ProcessInfo.processInfo.systemUptime
 			model.togglePinnedSectionCollapsed(space.id)
 			return true
 		}
@@ -159,7 +143,6 @@ extension SpaceHeaderView {
 	}
 
 	func beginRename(_ space: SpaceRecord) {
-		lastSingleClickToggledPinnedSpaceID = nil
 		isDoneHovered = false
 		didFinishInlineSession = false
 		suppressCommitOnFocusLossForPicker = false
