@@ -479,40 +479,40 @@ final class CommandBarViewModel: ObservableObject {
 		return .symbol((newTab || trimmed.isEmpty) ? "magnifyingglass" : "globe")
 	}
 
+	var selectionStyle: ArcCommandBarSelectionStyle {
+		ArcCommandBarStyle.selectionStyle(for: activeTheme, isDark: colors.isDark)
+	}
+
 	var selectionFillColor: NSColor {
-		colors.commandSelectionColor(for: activeTheme)
+		selectionStyle.rowFill
 	}
 
 	var selectionTextColor: NSColor {
-		colors.commandSelectionTextColor(for: activeTheme)
+		selectionStyle.rowText
+	}
+
+	var selectionSecondaryTextColor: NSColor {
+		selectionStyle.rowSecondaryText
+	}
+
+	var inputSelectionFillColor: NSColor {
+		selectionStyle.inputSelectionFill
+	}
+
+	var inputSelectionTextColor: NSColor {
+		selectionStyle.inputSelectionText
 	}
 
 	var selectionArrowTintColor: NSColor {
-		let clampedIntensity = min(1.0, max(0.0, activeTheme.intensityFactor))
-		guard activeTheme.style != .default,
-		      clampedIntensity > 0.01,
-		      BrowserAppearance.representativeThemeRGB(for: activeTheme) != nil else {
-			return NSColor(white: colors.isDark ? 0.22 : 0.26, alpha: 1.0)
-		}
-		let base = selectionFillColor.usingColorSpace(.sRGB) ?? selectionFillColor
-		let r = Double(base.redComponent)
-		let g = Double(base.greenComponent)
-		let b = Double(base.blueComponent)
-		let lum = BrowserAppearance.relativeLuminance(r: r, g: g, b: b)
-		if lum <= 0.25 {
-			return NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1.0)
-		}
-		let hsl = BrowserAppearance.rgbToHSL(r: r, g: g, b: b)
-		return BrowserAppearance.hslToNSColor(
-			hue: hsl.hue,
-			saturation: min(0.65, max(hsl.saturation, 0.28)),
-			lightness: 0.34,
-			alpha: 1.0
-		)
+		selectionStyle.arrowChipTint
 	}
 
 	var unselectedArrowChipFillColor: NSColor {
-		colors.isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.07)
+		ArcCommandBarStyle.accessoryBackground(isDark: colors.isDark)
+	}
+
+	var unselectedArrowChipForegroundColor: NSColor {
+		ArcCommandBarStyle.accessoryForeground(isDark: colors.isDark)
 	}
 
 	func show(newTab: Bool, text: String, favicon: NSImage?, theme: SpaceTheme = .default) {

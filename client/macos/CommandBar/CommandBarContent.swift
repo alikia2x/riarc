@@ -5,10 +5,12 @@ struct CommandBarContent: View {
 	@ObservedObject var model: CommandBarViewModel
 
 	private var colors: BrowserColors { model.colors }
+	private var primaryTextColor: NSColor { ArcCommandBarStyle.primaryText(isDark: colors.isDark) }
+	private var secondaryTextColor: NSColor { ArcCommandBarStyle.secondaryText(isDark: colors.isDark) }
 
 	var body: some View {
 		VStack(spacing: 0) {
-			HStack(spacing: 12) {
+			HStack(spacing: ArcCommandBarStyle.inputIconToTextSpacing) {
 				Group {
 					switch model.resolvedLeadingIcon {
 					case .favicon(let image):
@@ -17,14 +19,14 @@ struct CommandBarContent: View {
 							.resizable()
 							.interpolation(.high)
 							.scaledToFit()
-							.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+							.clipShape(RoundedRectangle(cornerRadius: ArcCommandBarStyle.suggestionFaviconCornerRadius, style: .continuous))
 					case .symbol(let symbolName):
 						Image(systemName: symbolName)
-							.font(.system(size: 16, weight: .regular))
-							.foregroundColor(Color(nsColor: colors.secondaryText))
+							.font(.system(size: 15, weight: .regular))
+							.foregroundColor(Color(nsColor: secondaryTextColor))
 					}
 				}
-				.frame(width: 18, height: 18)
+				.frame(width: ArcCommandBarStyle.inputLeadingIconSize, height: ArcCommandBarStyle.inputLeadingIconSize)
 				.accessibilityHidden(true)
 				if let engine = model.activeSiteSearch {
 					Button {
@@ -55,10 +57,11 @@ struct CommandBarContent: View {
 					text: $model.text,
 					inlineCompletionSuffix: model.inlineCompletionSuffix,
 					placeholder: model.effectivePlaceholder,
+					placeholderColor: secondaryTextColor,
 					font: .systemFont(ofSize: 18, weight: .medium),
-					textColor: colors.commandText,
-					selectionFillColor: model.selectionFillColor,
-					selectionTextColor: model.selectionTextColor,
+					textColor: primaryTextColor,
+					selectionFillColor: model.inputSelectionFillColor,
+					selectionTextColor: model.inputSelectionTextColor,
 					presentationID: model.presentationID,
 					isPresented: model.isPresented,
 					onTextChanged: { value in model.textChanged(value) },
@@ -82,23 +85,23 @@ struct CommandBarContent: View {
 						HStack(spacing: 5) {
 							Text("Tab")
 								.font(.system(size: 10.5, weight: .semibold, design: .rounded))
-								.foregroundColor(Color(nsColor: colors.secondaryText))
+								.foregroundColor(Color(nsColor: secondaryTextColor))
 								.padding(.horizontal, 5)
 								.padding(.vertical, 2)
 								.background(
 									RoundedRectangle(cornerRadius: 4, style: .continuous)
-										.fill(colors.isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.07))
+										.fill(Color(nsColor: ArcCommandBarStyle.accessoryBackground(isDark: colors.isDark)))
 								)
 							Text("Search \(candidate.name)")
 								.font(.system(size: 12, weight: .medium))
-								.foregroundColor(Color(nsColor: colors.secondaryText))
+								.foregroundColor(Color(nsColor: secondaryTextColor))
 								.lineLimit(1)
 						}
 						.padding(.horizontal, 7)
 						.padding(.vertical, 3)
 						.background(
 							RoundedRectangle(cornerRadius: 7, style: .continuous)
-								.fill(colors.isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035))
+								.fill(Color(nsColor: ArcCommandBarStyle.accessoryBackground(isDark: colors.isDark)))
 						)
 					}
 					.buttonStyle(.plain)
@@ -107,12 +110,15 @@ struct CommandBarContent: View {
 					.accessibilityLabel("Press Tab to search \(candidate.name)")
 				}
 			}
-			.padding(.horizontal, 25)
-			.frame(height: 64)
+			.padding(.leading, 26)
+			.padding(.trailing, 20)
+			.frame(height: ArcCommandBarStyle.commandBarInputHeight)
 
 			if !model.snapshot.suggestions.isEmpty {
-				Rectangle().fill(Color(nsColor: colors.border).opacity(0.75))
-					.frame(height: 0.5).padding(.horizontal, 12)
+				Rectangle()
+					.fill(Color(nsColor: ArcCommandBarStyle.hairlineDivider(isDark: colors.isDark)))
+					.frame(height: 0.5)
+					.padding(.horizontal, ArcCommandBarStyle.hairlineHorizontalInset)
 				ScrollViewReader { proxy in
 					ScrollView(.vertical, showsIndicators: false) {
 						VStack(spacing: 0) {
@@ -121,10 +127,10 @@ struct CommandBarContent: View {
 									model: model,
 									suggestion: suggestion,
 									index: index,
-									rowHeight: 46,
+									rowHeight: ArcCommandBarStyle.suggestionRowInnerHeight,
 									outerHeight: CommandBarView.rowOuterHeight,
-									cornerRadius: 9,
-									rowHorizontalPadding: 12
+									cornerRadius: ArcCommandBarStyle.suggestionPillCornerRadius,
+									rowHorizontalPadding: ArcCommandBarStyle.suggestionRowHorizontalPadding
 								)
 								.id(index)
 							}
@@ -135,7 +141,7 @@ struct CommandBarContent: View {
 					}
 				}
 				.frame(height: model.listHeight)
-				.padding(.horizontal, 9)
+				.padding(.horizontal, ArcCommandBarStyle.suggestionListHorizontalPadding)
 				.padding(.top, 6.5)
 				.padding(.bottom, 8)
 			}
@@ -146,25 +152,25 @@ struct CommandBarContent: View {
 }
 
 struct CommandBarSuggestionRow: View {
-	static let faviconBadgeSize: CGFloat = 26
-	static let faviconBadgeCornerRadius: CGFloat = 7
-	static let arrowChipSize: CGFloat = 26
-	static let arrowChipCornerRadius: CGFloat = 7
+	static let faviconBadgeSize: CGFloat = ArcCommandBarStyle.suggestionFaviconSize
+	static let faviconBadgeCornerRadius: CGFloat = ArcCommandBarStyle.suggestionFaviconCornerRadius
+	static let arrowChipSize: CGFloat = 24
+	static let arrowChipCornerRadius: CGFloat = 6
 
 	@ObservedObject var model: CommandBarViewModel
 	let suggestion: CommandBarSuggestion
 	let index: Int
-	var rowHeight: CGFloat = 46
-	var outerHeight: CGFloat = 50
-	var cornerRadius: CGFloat = 9
-	var rowHorizontalPadding: CGFloat = 10
+	var rowHeight: CGFloat = ArcCommandBarStyle.suggestionRowInnerHeight
+	var outerHeight: CGFloat = ArcCommandBarStyle.suggestionRowOuterHeight
+	var cornerRadius: CGFloat = ArcCommandBarStyle.suggestionPillCornerRadius
+	var rowHorizontalPadding: CGFloat = ArcCommandBarStyle.suggestionRowHorizontalPadding
 	var faviconBadgeSize: CGFloat = CommandBarSuggestionRow.faviconBadgeSize
 	var faviconBadgeCornerRadius: CGFloat = CommandBarSuggestionRow.faviconBadgeCornerRadius
-	var faviconImageSize: CGFloat = 16
-	var titleFontSize: CGFloat = 14.5
+	var faviconImageSize: CGFloat = 18
+	var titleFontSize: CGFloat = 14
 	var titleWeightWhenSelected: Font.Weight = .medium
-	var titleWeightWhenUnselected: Font.Weight = .medium
-	var showsSelectedRowBorder: Bool = true
+	var titleWeightWhenUnselected: Font.Weight = .regular
+	var showsSelectedRowBorder: Bool = false
 	var showsWhiteIconBackingOnFavicon: Bool = true
 	var showsSwitchToTabBadge: Bool = true
 	var detailOverride: String? = nil
@@ -172,6 +178,8 @@ struct CommandBarSuggestionRow: View {
 	@State private var isHovered = false
 
 	private var colors: BrowserColors { model.colors }
+	private var primaryTextColor: NSColor { ArcCommandBarStyle.primaryText(isDark: colors.isDark) }
+	private var secondaryTextColor: NSColor { ArcCommandBarStyle.secondaryText(isDark: colors.isDark) }
 	private var selected: Bool { index == model.snapshot.selected }
 
 	private var rowBackgroundFill: Color {
@@ -179,7 +187,7 @@ struct CommandBarSuggestionRow: View {
 			return Color(nsColor: model.selectionFillColor)
 		}
 		if isHovered {
-			return colors.isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.045)
+			return Color(nsColor: ArcCommandBarStyle.rowHoverFill(isDark: colors.isDark))
 		}
 		return .clear
 	}
@@ -238,8 +246,8 @@ struct CommandBarSuggestionRow: View {
 							.clipShape(RoundedRectangle(cornerRadius: faviconBadgeCornerRadius, style: .continuous))
 					} else {
 						Image(systemName: fallbackSymbol(for: suggestion))
-							.font(.system(size: min(14.5, titleFontSize), weight: .regular))
-							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.92) : colors.secondaryText))
+							.font(.system(size: min(14.0, titleFontSize), weight: .regular))
+							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.92) : secondaryTextColor))
 							.frame(width: faviconBadgeSize, height: faviconBadgeSize)
 					}
 				}
@@ -259,12 +267,12 @@ struct CommandBarSuggestionRow: View {
 					HStack(spacing: 8) {
 						Text(badge)
 							.font(.system(size: 13, weight: selected ? .semibold : .medium))
-							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.96) : colors.secondaryText))
+							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.96) : secondaryTextColor))
 							.lineLimit(1)
 						if showsArrowBadge {
 							Image(systemName: "arrow.right")
 								.font(.system(size: 12, weight: .semibold))
-								.foregroundColor(Color(nsColor: selected ? model.selectionArrowTintColor : colors.secondaryText))
+								.foregroundColor(Color(nsColor: selected ? model.selectionArrowTintColor : model.unselectedArrowChipForegroundColor))
 								.frame(width: Self.arrowChipSize, height: Self.arrowChipSize)
 								.background(
 									RoundedRectangle(cornerRadius: Self.arrowChipCornerRadius, style: .continuous)
@@ -277,7 +285,7 @@ struct CommandBarSuggestionRow: View {
 					.background(
 						Group {
 							if !showsArrowBadge {
-								Capsule().fill(Color(nsColor: colors.hover))
+								Capsule().fill(Color(nsColor: ArcCommandBarStyle.accessoryBackground(isDark: colors.isDark)))
 							}
 						}
 					)
@@ -288,13 +296,6 @@ struct CommandBarSuggestionRow: View {
 			.background(
 				RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 					.fill(rowBackgroundFill)
-			)
-			.overlay(
-				RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-					.strokeBorder(
-						showsSelectedRowBorder && selected ? Color.white.opacity(colors.isDark ? 0.08 : 0.14) : Color.clear,
-						lineWidth: 0.5
-					)
 			)
 			.contentShape(Rectangle())
 		}
@@ -322,10 +323,10 @@ struct CommandBarSuggestionRow: View {
 
 	private func label(_ suggestion: CommandBarSuggestion, detail: String, selected: Bool) -> Text {
 		var title = AttributedString(suggestion.title)
-		title.foregroundColor = Color(nsColor: selected ? model.selectionTextColor : colors.text)
+		title.foregroundColor = Color(nsColor: selected ? model.selectionTextColor : primaryTextColor)
 		if !detail.isEmpty {
 			var suffix = AttributedString(" — " + detail)
-			suffix.foregroundColor = Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.72) : colors.mutedText)
+			suffix.foregroundColor = Color(nsColor: selected ? model.selectionSecondaryTextColor : secondaryTextColor)
 			title.append(suffix)
 		}
 		return Text(title)
@@ -368,11 +369,11 @@ struct CommandBarSuggestionRow: View {
 
 	@ViewBuilder
 	private func splitTitleLabel(for splitPanes: [CommandBarSplitPaneSummary], selected: Bool) -> some View {
-		let textColor = Color(nsColor: selected ? model.selectionTextColor : colors.text)
+		let textColor = Color(nsColor: selected ? model.selectionTextColor : primaryTextColor)
 		let dividerColor = Color(
 			nsColor: selected
 				? model.selectionTextColor.withAlphaComponent(0.32)
-				: colors.mutedText.withAlphaComponent(0.45)
+				: secondaryTextColor
 		)
 		HStack(spacing: 7) {
 			ForEach(Array(splitPanes.enumerated()), id: \.offset) { offset, pane in

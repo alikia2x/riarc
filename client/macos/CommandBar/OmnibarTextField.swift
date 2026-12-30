@@ -55,7 +55,8 @@ enum OmnibarFieldEditor {
 		bordered: Bool = false,
 		font: NSFont,
 		textColor: NSColor,
-		placeholder: String
+		placeholder: String,
+		placeholderColor: NSColor? = nil
 	) {
 		field.isBordered = bordered
 		field.isBezeled = bordered
@@ -72,12 +73,32 @@ enum OmnibarFieldEditor {
 		field.isSelectable = true
 		field.font = font
 		field.textColor = textColor
-		field.placeholderString = placeholder
+		applyPlaceholder(placeholder, font: font, color: placeholderColor, to: field)
 		field.lineBreakMode = .byTruncatingTail
 		field.usesSingleLineMode = true
 		field.cell?.usesSingleLineMode = true
 		field.cell?.isScrollable = true
 		field.cell?.wraps = false
+	}
+
+	static func applyPlaceholder(
+		_ placeholder: String,
+		font: NSFont,
+		color: NSColor?,
+		to field: NSTextField
+	) {
+		if let color {
+			field.placeholderAttributedString = NSAttributedString(
+				string: placeholder,
+				attributes: [
+					.font: font,
+					.foregroundColor: color
+				]
+			)
+		} else {
+			field.placeholderAttributedString = nil
+			field.placeholderString = placeholder
+		}
 	}
 
 	static func configureFieldEditor(
@@ -234,6 +255,7 @@ struct OmnibarTextField: NSViewRepresentable {
 	@Binding var text: String
 	var inlineCompletionSuffix: String = ""
 	let placeholder: String
+	var placeholderColor: NSColor? = nil
 	let font: NSFont
 	let textColor: NSColor
 	let selectionFillColor: NSColor
@@ -311,7 +333,8 @@ struct OmnibarTextField: NSViewRepresentable {
 			bordered: false,
 			font: font,
 			textColor: textColor,
-			placeholder: placeholder
+			placeholder: placeholder,
+			placeholderColor: placeholderColor
 		)
 		field.delegate = context.coordinator
 		field.stringValue = text
@@ -348,8 +371,17 @@ struct OmnibarTextField: NSViewRepresentable {
 		if nsView.textColor != textColor {
 			nsView.textColor = textColor
 		}
-		if nsView.placeholderString != placeholder {
-			nsView.placeholderString = placeholder
+		if let placeholderColor {
+			let currentPlaceholder = nsView.placeholderAttributedString
+			let existingColor = currentPlaceholder?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+			let existingFont = currentPlaceholder?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+			if currentPlaceholder?.string != placeholder
+				|| existingColor != placeholderColor
+				|| existingFont != font {
+				OmnibarFieldEditor.applyPlaceholder(placeholder, font: font, color: placeholderColor, to: nsView)
+			}
+		} else if nsView.placeholderString != placeholder {
+			OmnibarFieldEditor.applyPlaceholder(placeholder, font: font, color: nil, to: nsView)
 		}
 		let isComposing = IMECompositionGuard.hasActiveMarkedText(in: nsView)
 		let displayedText = text + inlineCompletionSuffix

@@ -18,18 +18,16 @@ final class CommandBarView: NSView {
 	weak var delegate: CommandBarDelegate?
 	var onPresentationChanged: ((Bool) -> Void)?
 	static let topInsetRatio: CGFloat = 1.0 / 3.0
-	static let compactWidth: CGFloat = 760
-	static let panelRadius: CGFloat = 12
+	static let compactWidth: CGFloat = ArcCommandBarStyle.maxWidth
+	static let panelRadius: CGFloat = ArcCommandBarStyle.panelRadius
 	static let maxVisibleRows = 5
-	static let rowOuterHeight: CGFloat = 50
+	static let rowOuterHeight: CGFloat = ArcCommandBarStyle.suggestionRowOuterHeight
 	let model: CommandBarViewModel
 	private let content: NSHostingView<CommandBarContent>
-	private let panel = NSView()
-	let glass = NSVisualEffectView()
-	private let tintView = NSView()
+	let glassSurface = ArcPopoverGlassSurfaceView(cornerRadius: CommandBarView.panelRadius)
+	var glass: NSVisualEffectView { glassSurface.glassView }
 	private weak var inputField: NSTextField?
 	private var isPreparingShow = false
-	private var lastShadowPathSize: CGSize = .zero
 	private(set) var targetHorizontalBounds: NSRect?
 	private(set) var panelFrame = NSRect.zero
 	var selectedSuggestion: Int { model.snapshot.selected }
@@ -48,39 +46,11 @@ final class CommandBarView: NSView {
 		layer?.masksToBounds = false
 		layer?.backgroundColor = NSColor.clear.cgColor
 		isHidden = true
-		panel.wantsLayer = true
-		panel.autoresizesSubviews = false
-		if #available(macOS 14.0, *) {
-			panel.clipsToBounds = false
-		}
-		panel.layer?.masksToBounds = false
-		panel.layer?.backgroundColor = NSColor.clear.cgColor
-		glass.material = .popover
-		glass.blendingMode = .withinWindow
-		glass.state = .active
-		glass.maskImage = Self.panelMask
-		glass.autoresizingMask = []
-		panel.addSubview(glass)
-
-		tintView.wantsLayer = true
-		tintView.autoresizingMask = []
-		tintView.layer?.cornerRadius = Self.panelRadius
-		tintView.layer?.cornerCurve = .continuous
-		tintView.layer?.masksToBounds = true
-		tintView.layer?.borderWidth = 1
-		panel.addSubview(tintView)
 
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
-		content.wantsLayer = true
-		content.autoresizingMask = []
-		content.layer?.backgroundColor = NSColor.clear.cgColor
-		content.layer?.isOpaque = false
-		content.layer?.cornerRadius = Self.panelRadius
-		content.layer?.cornerCurve = .continuous
-		content.layer?.masksToBounds = true
-		panel.addSubview(content)
-		addSubview(panel)
+		glassSurface.attachContentView(content)
+		addSubview(glassSurface)
 		model.onChange = { [weak self] value in self?.textChanged(value) }
 		model.onSubmit = { [weak self] in
 			guard let self else { return }
@@ -143,34 +113,18 @@ final class CommandBarView: NSView {
 		updateAppearance()
 	}
 
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		updateAppearance()
+	}
+
 	private func updateAppearance() {
-		let isDark = BrowserAppearance.chromeUsesDarkAppearance(
-			for: model.activeTheme,
-			effectiveAppearance: effectiveAppearance
-		)
+		let isDark = ArcPopoverGlassSurfaceView.systemAppearanceIsDark(for: self)
 		let colors = BrowserColors(isDark: isDark)
 		if model.colors.isDark != colors.isDark {
 			model.colors = colors
 		}
-		let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-		if glass.appearance?.name != targetAppearance?.name {
-			glass.appearance = targetAppearance
-		}
-		if tintView.appearance?.name != targetAppearance?.name {
-			tintView.appearance = targetAppearance
-		}
-		if content.appearance?.name != targetAppearance?.name {
-			content.appearance = targetAppearance
-		}
-		CATransaction.begin()
-		CATransaction.setDisableActions(true)
-		tintView.layer?.backgroundColor = colors.commandGlassTint.cgColor
-		tintView.layer?.borderColor = colors.commandBorder.cgColor
-		panel.layer?.shadowColor = NSColor.black.cgColor
-		panel.layer?.shadowOpacity = colors.commandShadowOpacity
-		panel.layer?.shadowRadius = 24
-		panel.layer?.shadowOffset = CGSize(width: 0, height: -10)
-		CATransaction.commit()
+		glassSurface.applySystemAppearance(isDark: isDark)
 	}
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
@@ -223,27 +177,10 @@ final class CommandBarView: NSView {
 			panelX = bounds.midX - width / 2
 		}
 		panelFrame = NSRect(x: panelX, y: bounds.maxY - top - height, width: width, height: height)
-		let innerBounds = NSRect(origin: .zero, size: panelFrame.size)
-		if panel.frame != panelFrame {
-			panel.frame = panelFrame
+		if glassSurface.frame != panelFrame {
+			glassSurface.frame = panelFrame
 		}
-		if glass.frame != innerBounds {
-			glass.frame = innerBounds
-		}
-		if tintView.frame != innerBounds {
-			tintView.frame = innerBounds
-		}
-		if content.frame != innerBounds {
-			content.frame = innerBounds
-		}
-		if lastShadowPathSize != innerBounds.size {
-			lastShadowPathSize = innerBounds.size
-			panel.layer?.shadowPath = CGPath(roundedRect: innerBounds,
-			                                 cornerWidth: Self.panelRadius,
-			                                 cornerHeight: Self.panelRadius,
-			                                 transform: nil)
-		}
-		content.layoutSubtreeIfNeeded()
+		glassSurface.layoutSubtreeIfNeeded()
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
@@ -282,15 +219,16 @@ final class CommandBarView: NSView {
 	private func focusInput(initialValue: String) {
 		let expectedPresentationID = model.presentationID
 		let shouldSelectAll = !initialValue.isEmpty
+		let inputTextColor = ArcCommandBarStyle.primaryText(isDark: model.colors.isDark)
 		if let field = inputField {
 			if field.stringValue != initialValue {
 				field.stringValue = initialValue
 			}
 			if CommandBarInputField.focus(
 				field,
-				textColor: model.colors.commandText,
-				selectionFillColor: model.selectionFillColor,
-				selectionTextColor: model.selectionTextColor,
+				textColor: inputTextColor,
+				selectionFillColor: model.inputSelectionFillColor,
+				selectionTextColor: model.inputSelectionTextColor,
 				selectAll: shouldSelectAll
 			) {
 				return
@@ -303,11 +241,12 @@ final class CommandBarView: NSView {
 			      self.model.presentationID == expectedPresentationID,
 			      let field = self.inputField else { return }
 			let allowSelectAll = shouldSelectAll && field.stringValue == initialValue
+			let resolvedTextColor = ArcCommandBarStyle.primaryText(isDark: self.model.colors.isDark)
 			_ = CommandBarInputField.focus(
 				field,
-				textColor: self.model.colors.commandText,
-				selectionFillColor: self.model.selectionFillColor,
-				selectionTextColor: self.model.selectionTextColor,
+				textColor: resolvedTextColor,
+				selectionFillColor: self.model.inputSelectionFillColor,
+				selectionTextColor: self.model.inputSelectionTextColor,
 				selectAll: allowSelectAll,
 				onlySelectIfFocusing: true
 			)
@@ -323,17 +262,4 @@ final class CommandBarView: NSView {
 		CATransaction.commit()
 		delegate?.commandBarDismiss()
 	}
-
-	private static let panelMask: NSImage = {
-		let size = NSSize(width: 28, height: 28)
-		let image = NSImage(size: size, flipped: false) { rect in
-			NSColor.black.setFill()
-			NSBezierPath(roundedRect: rect, xRadius: CommandBarView.panelRadius,
-			             yRadius: CommandBarView.panelRadius).fill()
-			return true
-		}
-		image.capInsets = NSEdgeInsets(top: 13, left: 13, bottom: 13, right: 13)
-		image.resizingMode = .stretch
-		return image
-	}()
 }

@@ -58,6 +58,7 @@ enum RealWindowUIInvariantTests {
 		testInvariant13_InlineRenameResignsFirstResponderOnEnterAndEscape()
 		testInvariant14_ExpandedFolderNeverWidensOutlineOrClipsRowPills()
 		testInvariant15_FolderHoverPreviewAppearanceDwellCorridorAndPopOutAnimation()
+		testInvariant16_InlineURLBarAndCommandBarSystemFrostedGlass()
 	}
 
 	// MARK: - Fixtures
@@ -2475,5 +2476,256 @@ enum RealWindowUIInvariantTests {
 		driver.pumpMainRunLoop(for: 0.42)
 		precondition(model.hoveredFolderPreview == nil, "Right-clicking during pending dwell must cancel dwell timer so preview never pops over menu")
 		menuController.menuDidClose(tabMenu!)
+	}
+
+	// MARK: - Invariant 16: Inline URL Bar & Command Bar System-Appearance Frosted Glass
+
+	static func testInvariant16_InlineURLBarAndCommandBarSystemFrostedGlass() {
+		let arcWindow = ArcWindow()
+		let driver = RealWindowTestDriver(existingWindow: arcWindow, size: NSSize(width: 1000, height: 700))
+		defer { driver.teardown() }
+
+		let layout = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		let delegate = MockCommandBarDelegate()
+		layout.inlineURLBar.delegate = delegate
+		layout.commandBar.delegate = delegate
+		driver.mount(layout)
+
+		let lightSageTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 94.0 / 255.0, green: 110.0 / 255.0, blue: 94.0 / 255.0, alpha: 1.0)],
+			intensityFactor: 0.90,
+			noiseFactor: 0.04,
+			isVibrant: false,
+			appearance: "light"
+		)
+		let darkIndigoTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.24, green: 0.28, blue: 0.52, alpha: 1.0)],
+			intensityFactor: 0.90,
+			noiseFactor: 0.04,
+			isVibrant: true,
+			appearance: "dark"
+		)
+		let sampleSuggestions = (0..<5).map { idx in
+			CommandBarSuggestion(title: "Suggestion \(idx + 1)", detail: "example\(idx).com", kind: .web)
+		}
+
+		func verifyGlassSurface(
+			_ surface: ArcPopoverGlassSurfaceView,
+			expectedDark: Bool,
+			label: String
+		) {
+			let expectedAppearanceName: NSAppearance.Name = expectedDark ? .darkAqua : .aqua
+			precondition(
+				surface.resolvedIsDark == expectedDark,
+				"\(label) must resolve system appearance isDark=\(expectedDark), got \(surface.resolvedIsDark)"
+			)
+			precondition(
+				surface.glassView.material == .popover,
+				"\(label) NSVisualEffectView material must be .popover"
+			)
+			precondition(
+				surface.glassView.blendingMode == .withinWindow,
+				"\(label) NSVisualEffectView blendingMode must be .withinWindow"
+			)
+			precondition(
+				surface.glassView.state == .active,
+				"\(label) NSVisualEffectView state must be .active"
+			)
+			precondition(
+				!surface.glassView.isEmphasized,
+				"\(label) NSVisualEffectView isEmphasized must be false"
+			)
+			precondition(
+				surface.glassView.appearance?.name == expectedAppearanceName,
+				"\(label) glassView appearance must match macOS system appearance \(expectedAppearanceName.rawValue)"
+			)
+
+			let washCG = surface.washView.layer?.backgroundColor ?? NSColor.clear.cgColor
+			let wash = BrowserAppearance.resolveSRGB(
+				NSColor(cgColor: washCG) ?? .clear,
+				appearance: NSAppearance(named: expectedAppearanceName)
+			)
+			let expectedChannel: CGFloat = expectedDark ? 0.065 : 1.0
+			precondition(
+				abs(wash.redComponent - expectedChannel) < 0.008
+					&& abs(wash.greenComponent - expectedChannel) < 0.008
+					&& abs(wash.blueComponent - expectedChannel) < 0.008
+					&& abs(wash.alphaComponent - 0.70) < 0.01,
+				"\(label) wash must be neutral \(expectedDark ? "#111111" : "#FFFFFF") @ 0.70 with zero Space tint (got rgba=\(wash.redComponent),\(wash.greenComponent),\(wash.blueComponent),\(wash.alphaComponent))"
+			)
+			precondition(
+				abs(wash.redComponent - wash.greenComponent) < 0.002
+					&& abs(wash.greenComponent - wash.blueComponent) < 0.002,
+				"\(label) wash must contain zero chromatic Space tint"
+			)
+
+			let scale = max(1.0, arcWindow.backingScaleFactor)
+			let expectedOuterBW = 1.0 / scale
+			let outerLayer = surface.outerBorderView.layer!
+			let innerLayer = surface.innerBorderView.layer!
+			precondition(
+				abs(outerLayer.borderWidth - expectedOuterBW) < 0.01
+					&& abs(outerLayer.cornerRadius - 12.0) < 0.01
+					&& outerLayer.cornerCurve == .continuous,
+				"\(label) outer rim must be 1px (1/scale=\(expectedOuterBW)) with continuous 12pt radius"
+			)
+			let outerColor = BrowserAppearance.resolveSRGB(
+				NSColor(cgColor: outerLayer.borderColor ?? NSColor.clear.cgColor) ?? .clear
+			)
+			let expectedOuterAlpha: CGFloat = expectedDark ? 0.90 : 0.34
+			precondition(
+				outerColor.redComponent < 0.02
+					&& outerColor.greenComponent < 0.02
+					&& outerColor.blueComponent < 0.02
+					&& abs(outerColor.alphaComponent - expectedOuterAlpha) < 0.02,
+				"\(label) outer rim must be black @ \(expectedOuterAlpha) (got rgba=\(outerColor.redComponent),\(outerColor.greenComponent),\(outerColor.blueComponent),\(outerColor.alphaComponent))"
+			)
+			precondition(
+				surface.outerBorderView.hitTest(NSPoint(x: 4, y: 4)) == nil
+					&& surface.innerBorderView.hitTest(NSPoint(x: 4, y: 4)) == nil,
+				"\(label) dual-layer rim overlays must never intercept pointer hit testing"
+			)
+
+			if expectedDark {
+				precondition(
+					!surface.innerBorderView.isHidden
+						&& abs(innerLayer.borderWidth - 1.0) < 0.01
+						&& abs(innerLayer.cornerRadius - (12.0 - expectedOuterBW)) < 0.02,
+					"\(label) dark inner rim must be visible 1.0pt inset by outerBorderWidth"
+				)
+				let innerColor = BrowserAppearance.resolveSRGB(
+					NSColor(cgColor: innerLayer.borderColor ?? NSColor.clear.cgColor) ?? .clear
+				)
+				precondition(
+					innerColor.redComponent > 0.98
+						&& innerColor.greenComponent > 0.98
+						&& innerColor.blueComponent > 0.98
+						&& abs(innerColor.alphaComponent - 0.23) < 0.02,
+					"\(label) dark inner rim must be white @ 0.23"
+				)
+			} else {
+				precondition(
+					surface.innerBorderView.isHidden,
+					"\(label) light mode inner rim must be hidden"
+				)
+			}
+
+			let shadowLayer = surface.layer!
+			precondition(
+				abs(shadowLayer.shadowOpacity - 0.50) < 0.02
+					&& abs(shadowLayer.shadowRadius - 48.0) < 0.5
+					&& abs(shadowLayer.shadowOffset.width) < 0.01
+					&& abs(shadowLayer.shadowOffset.height - (-24.0)) < 0.5,
+				"\(label) shadow must match Arc PopoverBackgroundView (opacity=0.50, radius=48, offset=(0,-24))"
+			)
+		}
+
+		// Case 1: Dark macOS System Appearance + Light sage Space (appearance == "light").
+		// Both Inline URL Bar and Command Bar MUST render Dark frosted glass with sage selection pills.
+		arcWindow.appearance = NSAppearance(named: .darkAqua)
+		layout.applyTheme(lightSageTheme, animated: false)
+
+		let anchor = NSRect(x: 13, y: 612, width: 240, height: 36)
+		layout.inlineURLBar.show(
+			value: "https://chatgpt.com/g/example-long-url-path",
+			theme: lightSageTheme,
+			anchorRect: anchor
+		)
+		driver.flushLayoutAndDisplay()
+		precondition(
+			!RealWindowTestDriver.hasAnyActiveAnimation(in: layout.inlineURLBar),
+			"Inline URL Bar must open instantaneously with zero CoreAnimation"
+		)
+		precondition(
+			abs(layout.inlineURLBar.panelFrame.height - 40.0) < 0.5,
+			"Inline URL Bar with no suggestions must collapse to 40pt height (got \(layout.inlineURLBar.panelFrame.height))"
+		)
+
+		layout.inlineURLBar.updateSuggestions(sampleSuggestions, selectedIndex: 0)
+		driver.flushLayoutAndDisplay()
+		verifyGlassSurface(layout.inlineURLBar.glassSurface, expectedDark: true, label: "InlineURLBar(DarkOS+LightSage)")
+		precondition(
+			abs(layout.inlineURLBar.panelFrame.width - 720.0) < 0.5
+				&& abs(layout.inlineURLBar.panelFrame.height - 308.0) < 0.5,
+			"Inline URL Bar full URL + 5 rows must measure 720x308pt (got \(layout.inlineURLBar.panelFrame.size))"
+		)
+		let sagePillDark = BrowserAppearance.resolveSRGB(
+			SidebarInlineURLBarView.selectionStyle(for: lightSageTheme, isDark: true).rowFill
+		)
+		precondition(
+			sagePillDark.alphaComponent >= 0.99
+				&& sagePillDark.greenComponent > sagePillDark.redComponent + 0.015
+				&& sagePillDark.greenComponent > sagePillDark.blueComponent + 0.015,
+			"Inline URL Bar selected row pill must be opaque Space-tinted sage (got rgba=\(sagePillDark.redComponent),\(sagePillDark.greenComponent),\(sagePillDark.blueComponent),\(sagePillDark.alphaComponent))"
+		)
+		layout.inlineURLBar.dismiss()
+		precondition(
+			!RealWindowTestDriver.hasAnyActiveAnimation(in: layout.inlineURLBar),
+			"Inline URL Bar dismiss must have zero exit CoreAnimation"
+		)
+
+		layout.commandBar.show(newTab: true, value: "", theme: lightSageTheme)
+		layout.commandBar.updateSuggestions(sampleSuggestions, selectedIndex: 0)
+		driver.flushLayoutAndDisplay()
+		precondition(
+			!RealWindowTestDriver.hasAnyActiveAnimation(in: layout.commandBar),
+			"Command Bar must open instantaneously with zero CoreAnimation"
+		)
+		verifyGlassSurface(layout.commandBar.glassSurface, expectedDark: true, label: "CommandBar(DarkOS+LightSage)")
+		precondition(
+			abs(layout.commandBar.panelFrame.width - 720.0) < 0.5,
+			"Command Bar max width must match Arc 720pt (got \(layout.commandBar.panelFrame.width))"
+		)
+		let cmdSagePillDark = BrowserAppearance.resolveSRGB(layout.commandBar.model.selectionFillColor)
+		precondition(
+			cmdSagePillDark.alphaComponent >= 0.99
+				&& cmdSagePillDark.greenComponent > cmdSagePillDark.redComponent + 0.015
+				&& cmdSagePillDark.greenComponent > cmdSagePillDark.blueComponent + 0.015,
+			"Command Bar selected row pill must be opaque Space-tinted sage"
+		)
+		layout.commandBar.dismiss()
+		precondition(
+			!RealWindowTestDriver.hasAnyActiveAnimation(in: layout.commandBar),
+			"Command Bar dismiss must have zero exit CoreAnimation"
+		)
+
+		// Case 2: Light macOS System Appearance + Dark indigo Space (appearance == "dark").
+		// Both Inline URL Bar and Command Bar MUST render Light frosted glass with indigo selection pills.
+		arcWindow.appearance = NSAppearance(named: .aqua)
+		layout.applyTheme(darkIndigoTheme, animated: false)
+
+		layout.inlineURLBar.show(
+			value: "https://example.com/article",
+			theme: darkIndigoTheme,
+			anchorRect: anchor
+		)
+		layout.inlineURLBar.updateSuggestions(sampleSuggestions, selectedIndex: 0)
+		driver.flushLayoutAndDisplay()
+		verifyGlassSurface(layout.inlineURLBar.glassSurface, expectedDark: false, label: "InlineURLBar(LightOS+DarkIndigo)")
+		let indigoPillLight = BrowserAppearance.resolveSRGB(
+			SidebarInlineURLBarView.selectionStyle(for: darkIndigoTheme, isDark: false).rowFill
+		)
+		precondition(
+			indigoPillLight.alphaComponent >= 0.99
+				&& indigoPillLight.blueComponent > indigoPillLight.redComponent + 0.04
+				&& indigoPillLight.blueComponent > indigoPillLight.greenComponent + 0.03,
+			"Light-mode Inline URL Bar selected row pill must carry opaque Space indigo accent"
+		)
+		layout.inlineURLBar.dismiss()
+
+		layout.commandBar.show(newTab: true, value: "", theme: darkIndigoTheme)
+		layout.commandBar.updateSuggestions(sampleSuggestions, selectedIndex: 0)
+		driver.flushLayoutAndDisplay()
+		verifyGlassSurface(layout.commandBar.glassSurface, expectedDark: false, label: "CommandBar(LightOS+DarkIndigo)")
+		let cmdIndigoPillLight = BrowserAppearance.resolveSRGB(layout.commandBar.model.selectionFillColor)
+		precondition(
+			cmdIndigoPillLight.alphaComponent >= 0.99
+				&& cmdIndigoPillLight.blueComponent > cmdIndigoPillLight.redComponent + 0.04
+				&& cmdIndigoPillLight.blueComponent > cmdIndigoPillLight.greenComponent + 0.03,
+			"Light-mode Command Bar selected row pill must carry opaque Space indigo accent"
+		)
+		layout.commandBar.dismiss()
 	}
 }

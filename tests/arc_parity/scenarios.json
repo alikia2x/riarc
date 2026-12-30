@@ -275,15 +275,17 @@
       "id": "inline_url_bar_glass",
       "title": "Sidebar Inline URL Bar Glass Surface",
       "surface": "inline_url_bar",
-      "tier2_suite": "InlineURLAndSwipeTests",
-      "real_ui_test_filter": "InlineURLAndSwipeTests",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant16_InlineURLBarAndCommandBarSystemFrostedGlass",
       "oracle_probes": {
         "symbols": [
-          "URLInputterHostingView"
+          "URLInputterHostingView",
+          "PopoverBackgroundView"
         ],
         "strings": [
           "URLInputter/URLInputterHostingView.swift",
-          "ARC_URLInputter.bundle"
+          "ARC_URLInputter.bundle",
+          "ARCUI/PopoverBackgroundView.swift"
         ],
         "assets": [
           {
@@ -293,6 +295,14 @@
               "PlaceholderBackground",
               "TextFieldBackground",
               "FontColor"
+            ]
+          },
+          {
+            "catalog": "ARC_CommandBar.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "CommandBarTextPrimaryColor",
+              "CommandBarTextSecondaryColor",
+              "CommandBarRowHoverBackgroundColor"
             ]
           }
         ]
@@ -319,7 +329,9 @@
         }
       ],
       "invariants": {
-        "background_appearance_source": "space_theme",
+        "background_appearance_source": "system_appearance",
+        "material": "popover",
+        "blending_mode": "withinWindow",
         "min_similarity_score": 0.75
       }
     },
@@ -328,14 +340,16 @@
       "title": "Floating Command Bar Glass Panel",
       "surface": "command_bar",
       "tier2_suite": "real-ui-invariants",
-      "real_ui_test_filter": "testInvariant6_CommandBarInstantPresentationAndFiveSeamCJKIME",
+      "real_ui_test_filter": "testInvariant16_InlineURLBarAndCommandBarSystemFrostedGlass",
       "oracle_probes": {
         "symbols": [
-          "CommandBarPlaceholderTextView"
+          "CommandBarPlaceholderTextView",
+          "PopoverBackgroundView"
         ],
         "strings": [
           "CommandBarWindowContentInfo",
-          "CommandBarWindowSidebarContext"
+          "CommandBarWindowSidebarContext",
+          "ARCUI/PopoverBackgroundView.swift"
         ],
         "assets": [
           {
@@ -344,7 +358,8 @@
               "CommandBarAccessoryBackgroundColor",
               "CommandBarRowHoverBackgroundColor",
               "CommandBarHairlineDividerColor",
-              "CommandBarTextPrimaryColor"
+              "CommandBarTextPrimaryColor",
+              "CommandBarTextSecondaryColor"
             ]
           }
         ]
@@ -373,6 +388,9 @@
         }
       ],
       "invariants": {
+        "background_appearance_source": "system_appearance",
+        "material": "popover",
+        "blending_mode": "withinWindow",
         "instant_presentation": true,
         "ime_cjk_seams_preserved": 5,
         "min_similarity_score": 0.72

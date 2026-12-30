@@ -1082,8 +1082,8 @@ struct LayoutTests {
 		commandBar.show(newTab: true, value: "")
 		precondition(!commandBar.isHidden)
 		commandBar.layout()
-		precondition(CommandBarView.compactWidth == 760, "command bar target width must match Arc (~760pt)")
-		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use 760pt Arc width in wide windows")
+		precondition(CommandBarView.compactWidth == 720, "command bar target width must match Arc (720pt)")
+		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use 720pt Arc width in wide windows")
 
 		// Narrow windows must clamp Command Bar width with comfortable 32pt horizontal margins.
 		commandBar.frame = NSRect(x: 0, y: 0, width: 680, height: 700)
