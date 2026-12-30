@@ -1,0 +1,745 @@
+{
+  "schema_version": 1,
+  "description": "Declarative 3-tier Arc observation and parity scenario registry for RiArc.",
+  "scenarios": [
+    {
+      "id": "sidebar_dark_resting",
+      "title": "Sidebar Resting State (Dark Appearance)",
+      "surface": "sidebar",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant2_FavoritesGridStrictMax3ColumnsLayout",
+      "oracle_probes": {
+        "symbols": [
+          "TablistOutlineView",
+          "SidebarResizeRegionView"
+        ],
+        "strings": [
+          "TablistOutlineView",
+          "SidebarBorderColor"
+        ],
+        "assets": [
+          {
+            "catalog": "Assets.car",
+            "names": [
+              "SidebarBorderColor",
+              "CellDropShadow"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "hover",
+          "x": 16,
+          "y": 16
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 150
+        },
+        {
+          "action": "capture_still",
+          "name": "sidebar_dark_resting",
+          "crop": "0,0,260,760"
+        }
+      ],
+      "invariants": {
+        "appearance": "dark",
+        "favorites_max_columns": 3,
+        "min_similarity_score": 0.75
+      }
+    },
+    {
+      "id": "sidebar_light_tinted_resting",
+      "title": "Sidebar Resting State (Light / Tinted Theme)",
+      "surface": "sidebar",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant3_SpaceHeaderFullRowClickAndHover",
+      "oracle_probes": {
+        "symbols": [
+          "WindowThemeBackgroundContainerView"
+        ],
+        "strings": [
+          "WindowThemeBackgroundConfiguration",
+          "WindowThemeBackgroundContainerView"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_WindowThemeUI.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "grain",
+              "grain_metal"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "hover",
+          "x": 140,
+          "y": 180
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 150
+        },
+        {
+          "action": "capture_still",
+          "name": "sidebar_light_tinted_resting",
+          "crop": "0,0,260,760"
+        }
+      ],
+      "invariants": {
+        "appearance": "light_tinted",
+        "background_appearance_source": "space_theme",
+        "min_similarity_score": 0.75
+      }
+    },
+    {
+      "id": "folder_icons_closed_open",
+      "title": "Folder Icons Closed and Open States",
+      "surface": "sidebar_folders",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant14_ExpandedFolderNeverWidensOutlineOrClipsRowPills",
+      "oracle_probes": {
+        "symbols": [
+          "FolderIconView"
+        ],
+        "strings": [
+          "FolderIconView",
+          "FolderIcon/FolderIconView.swift",
+          "FolderIconViewRepresentable"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_SidebarPlusButton.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "folder"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "capture_still",
+          "name": "folder_closed",
+          "crop": "0,180,260,220"
+        },
+        {
+          "action": "click",
+          "x": 96,
+          "y": 240
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 220
+        },
+        {
+          "action": "capture_still",
+          "name": "folder_open",
+          "crop": "0,180,260,220"
+        }
+      ],
+      "invariants": {
+        "max_row_width_delta_pt": 0.5,
+        "clip_row_pills": false,
+        "min_similarity_score": 0.75
+      }
+    },
+    {
+      "id": "folder_hover_preview",
+      "title": "Collapsed Folder Hover Preview Popover",
+      "surface": "folder_preview",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant15_FolderHoverPreviewAppearanceDwellCorridorAndPopOutAnimation",
+      "oracle_probes": {
+        "symbols": [
+          "SidebarPreviewHoverTracker",
+          "FolderPreviewHostView",
+          "PopoverBackgroundView"
+        ],
+        "strings": [
+          "Arc/SidebarPreviewHoverTracker.swift",
+          "FolderPreviewView",
+          "FolderPreviewHostView",
+          "ARCUI/PopoverBackgroundView.swift"
+        ],
+        "assets": [
+          {
+            "catalog": "Assets.car",
+            "names": [
+              "PreviewBackgroundColor"
+            ]
+          },
+          {
+            "catalog": "ARCUI_ARCUI.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "PopoverBackground",
+              "PopoverBorder"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "hover",
+          "x": 96,
+          "y": 240
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 250
+        },
+        {
+          "action": "capture_motion_fps",
+          "name": "folder_hover_preview_popout",
+          "fps": 60,
+          "duration_ms": 600,
+          "crop": "200,160,360,280",
+          "trigger": {
+            "action": "hover",
+            "x": 96,
+            "y": 240
+          }
+        },
+        {
+          "action": "capture_still",
+          "name": "folder_hover_preview",
+          "crop": "0,160,560,280"
+        }
+      ],
+      "invariants": {
+        "hover_dwell_ms": 200,
+        "background_appearance_source": "sidebar_effective_appearance",
+        "motion_duration_ms": 180,
+        "max_duration_tolerance_ms": 90
+      }
+    },
+    {
+      "id": "tab_close_animation",
+      "title": "Today Tab Close Clip and Slide Animation",
+      "surface": "sidebar_tabs",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant1_TabCloseRenderedFrameAndNonOverlap",
+      "oracle_probes": {
+        "symbols": [
+          "TablistOutlineView",
+          "TablistOutlineDelegate"
+        ],
+        "strings": [
+          "TablistOutlineView",
+          "TabCloseDebugClient"
+        ],
+        "assets": [
+          {
+            "catalog": "Assets.car",
+            "names": [
+              "SidebarBorderColor"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "hover",
+          "x": 120,
+          "y": 380
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 120
+        },
+        {
+          "action": "capture_motion_fps",
+          "name": "tab_close_motion",
+          "fps": 60,
+          "duration_ms": 500,
+          "crop": "0,300,260,260",
+          "trigger": {
+            "action": "hotkey",
+            "key": "w",
+            "modifiers": [
+              "cmd"
+            ]
+          }
+        }
+      ],
+      "invariants": {
+        "max_overlap_pt": 0.5,
+        "active_pill_count_during_transition": 1,
+        "motion_duration_ms": 150,
+        "max_duration_tolerance_ms": 75
+      }
+    },
+    {
+      "id": "inline_url_bar_glass",
+      "title": "Sidebar Inline URL Bar Glass Surface",
+      "surface": "inline_url_bar",
+      "tier2_suite": "InlineURLAndSwipeTests",
+      "real_ui_test_filter": "InlineURLAndSwipeTests",
+      "oracle_probes": {
+        "symbols": [
+          "URLInputterHostingView"
+        ],
+        "strings": [
+          "URLInputter/URLInputterHostingView.swift",
+          "ARC_URLInputter.bundle"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_URLInputter.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "Background",
+              "PlaceholderBackground",
+              "TextFieldBackground",
+              "FontColor"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "capture_still",
+          "name": "inline_url_resting",
+          "crop": "0,40,260,64"
+        },
+        {
+          "action": "hover",
+          "x": 130,
+          "y": 64
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 140
+        },
+        {
+          "action": "capture_still",
+          "name": "inline_url_hover",
+          "crop": "0,40,260,64"
+        }
+      ],
+      "invariants": {
+        "background_appearance_source": "space_theme",
+        "min_similarity_score": 0.75
+      }
+    },
+    {
+      "id": "command_bar_glass",
+      "title": "Floating Command Bar Glass Panel",
+      "surface": "command_bar",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant6_CommandBarInstantPresentationAndFiveSeamCJKIME",
+      "oracle_probes": {
+        "symbols": [
+          "CommandBarPlaceholderTextView"
+        ],
+        "strings": [
+          "CommandBarWindowContentInfo",
+          "CommandBarWindowSidebarContext"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_CommandBar.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "CommandBarAccessoryBackgroundColor",
+              "CommandBarRowHoverBackgroundColor",
+              "CommandBarHairlineDividerColor",
+              "CommandBarTextPrimaryColor"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "hotkey",
+          "key": "t",
+          "modifiers": [
+            "cmd"
+          ]
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 160
+        },
+        {
+          "action": "capture_still",
+          "name": "command_bar_glass",
+          "crop": "200,120,700,420"
+        },
+        {
+          "action": "hotkey",
+          "key": "escape",
+          "modifiers": []
+        }
+      ],
+      "invariants": {
+        "instant_presentation": true,
+        "ime_cjk_seams_preserved": 5,
+        "min_similarity_score": 0.72
+      }
+    },
+    {
+      "id": "plus_action_popover",
+      "title": "Sidebar Plus Action Popover Menu",
+      "surface": "plus_popover",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant8_AnchoredKeyPanelSurvivalAndIconPickerEmojiResize",
+      "oracle_probes": {
+        "symbols": [
+          "SidebarPlusButton",
+          "PopoverBackgroundView"
+        ],
+        "strings": [
+          "ARC_SidebarPlusButton.bundle",
+          "SidebarPlusButtonMenuItemType",
+          "SidebarPlusButtonAction"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_SidebarPlusButton.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "add-space",
+              "add-tab",
+              "folder",
+              "space",
+              "split-add-right"
+            ]
+          },
+          {
+            "catalog": "Assets.car",
+            "names": [
+              "AddSpacePlusBackgroundColor",
+              "AddSpacePlusIconTintColor"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "click",
+          "x": 236,
+          "y": 732
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 180
+        },
+        {
+          "action": "capture_still",
+          "name": "plus_action_popover",
+          "crop": "0,480,320,280"
+        },
+        {
+          "action": "hotkey",
+          "key": "escape",
+          "modifiers": []
+        }
+      ],
+      "invariants": {
+        "background_appearance_source": "popover_material",
+        "min_similarity_score": 0.72
+      }
+    },
+    {
+      "id": "space_icon_picker_56",
+      "title": "Space Icon Picker (56 Ionicons + Emoji Grid)",
+      "surface": "space_icon_picker",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant4_IconAndEmojiPickerZeroOffsetCursorHitAlignment",
+      "oracle_probes": {
+        "symbols": [
+          "CustomInfoPickerHostingView"
+        ],
+        "strings": [
+          "SpaceIconPickerState",
+          "CustomInfoPickerHostingView",
+          "Ionicon"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_CustomInfoPicker.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "CustomizationBackground"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "right_click",
+          "x": 96,
+          "y": 732
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 180
+        },
+        {
+          "action": "capture_still",
+          "name": "space_icon_picker_56",
+          "crop": "0,360,340,380"
+        },
+        {
+          "action": "hotkey",
+          "key": "escape",
+          "modifiers": []
+        }
+      ],
+      "invariants": {
+        "icon_count": 56,
+        "grid_columns": 8,
+        "grid_rows": 7,
+        "max_hit_offset_pt": 0.5
+      }
+    },
+    {
+      "id": "theme_color_picker",
+      "title": "Space Theme and Color Picker Editor",
+      "surface": "theme_editor",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant8_AnchoredKeyPanelSurvivalAndIconPickerEmojiResize",
+      "oracle_probes": {
+        "symbols": [
+          "SpaceStyleEditorViewController"
+        ],
+        "strings": [
+          "ARC_SpaceStyleEditor.bundle",
+          "SpaceStyleEditor.SpaceStyleEditorViewController",
+          "SpaceStyleEditorColorSet"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_SpaceStyleEditor.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "ColorPickerDrab1",
+              "ColorPickerDrab2",
+              "ColorPickerGreyscale1"
+            ]
+          },
+          {
+            "catalog": "ARC_WindowThemeUI.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "grain",
+              "denim"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "right_click",
+          "x": 120,
+          "y": 540
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 180
+        },
+        {
+          "action": "capture_still",
+          "name": "theme_color_picker",
+          "crop": "0,280,360,420"
+        },
+        {
+          "action": "hotkey",
+          "key": "escape",
+          "modifiers": []
+        }
+      ],
+      "invariants": {
+        "background_appearance_source": "space_theme",
+        "min_similarity_score": 0.72
+      }
+    },
+    {
+      "id": "peek_action_rail",
+      "title": "Link Peek Sheet and Trailing Action Rail",
+      "surface": "peek_sheet",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant12_PeekActionRailClickHitsButtonInsteadOfBackdrop",
+      "oracle_probes": {
+        "symbols": [
+          "LittleBrowserWindow"
+        ],
+        "strings": [
+          "PeekOpenSource",
+          "PeekExpansionDestination",
+          "topBarInPeekWindowContentOverlapEnabled",
+          "LittleBrowserWindow"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_LittleBrowser.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "LittleBrowserCommandBarPlaceholderBackground"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "click",
+          "x": 520,
+          "y": 320
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 220
+        },
+        {
+          "action": "capture_still",
+          "name": "peek_action_rail",
+          "crop": "160,60,960,680"
+        },
+        {
+          "action": "hotkey",
+          "key": "escape",
+          "modifiers": []
+        }
+      ],
+      "invariants": {
+        "action_rail_hits_button": true,
+        "min_similarity_score": 0.72
+      }
+    },
+    {
+      "id": "space_bar_drag_reorder",
+      "title": "Bottom Space Bar Drag Reorder and Hysteresis",
+      "surface": "space_bar",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant5_FolderDragSteadyScaleAndSpaceBarHysteresis",
+      "oracle_probes": {
+        "symbols": [
+          "SidebarPagingContainerViewController",
+          "SidebarPagingContainerCollectionViewLayout"
+        ],
+        "strings": [
+          "Arc/SidebarPagingContainerViewController.swift",
+          "Arc/SidebarPagingContainerCollectionViewLayout.swift"
+        ],
+        "assets": [
+          {
+            "catalog": "ARC_SidebarPlusButton.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "space"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "capture_still",
+          "name": "space_bar_before",
+          "crop": "0,690,260,70"
+        },
+        {
+          "action": "drag",
+          "from_x": 76,
+          "from_y": 732,
+          "to_x": 144,
+          "to_y": 732,
+          "duration_ms": 280
+        },
+        {
+          "action": "dwell_ms",
+          "ms": 150
+        },
+        {
+          "action": "capture_still",
+          "name": "space_bar_after",
+          "crop": "0,690,260,70"
+        }
+      ],
+      "invariants": {
+        "drag_hysteresis_stable": true,
+        "folder_drag_scale_delta_max": 0.01
+      }
+    },
+    {
+      "id": "trackpad_space_swipe",
+      "title": "Horizontal Trackpad Space Swipe and Idle Cleanup",
+      "surface": "space_paging",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant10_TrackpadSpaceSwipeConsumedIdleVisualCleanup",
+      "oracle_probes": {
+        "symbols": [
+          "PageSwipeController",
+          "SidebarPagingContainerViewController"
+        ],
+        "strings": [
+          "PageSwipeController",
+          "PageSwipeTrackingState",
+          "SidebarPagingContainerViewController"
+        ],
+        "assets": []
+      },
+      "live_actions": [
+        {
+          "action": "capture_motion_fps",
+          "name": "trackpad_space_swipe",
+          "fps": 60,
+          "duration_ms": 700,
+          "crop": "0,0,260,760",
+          "trigger": {
+            "action": "hotkey",
+            "key": "right",
+            "modifiers": [
+              "ctrl"
+            ]
+          }
+        }
+      ],
+      "invariants": {
+        "idle_visual_cleanup": true,
+        "motion_duration_ms": 240,
+        "max_duration_tolerance_ms": 120
+      }
+    },
+    {
+      "id": "modal_alert_slide",
+      "title": "Modal Alert Constant-Scale Vertical Slide",
+      "surface": "modal_alert",
+      "tier2_suite": "real-ui-invariants",
+      "real_ui_test_filter": "testInvariant7_ModalAlertConstantScaleVerticalSlideAndFocusLockCleanup",
+      "oracle_probes": {
+        "symbols": [
+          "AlertState"
+        ],
+        "strings": [
+          "AlertClient.runModal",
+          "AlertState",
+          "ModalContent"
+        ],
+        "assets": [
+          {
+            "catalog": "ARCUI_ARCUI.bundle/Contents/Resources/Assets.car",
+            "names": [
+              "PopoverBackground",
+              "PopoverBorder"
+            ]
+          }
+        ]
+      },
+      "live_actions": [
+        {
+          "action": "capture_motion_fps",
+          "name": "modal_alert_slide",
+          "fps": 60,
+          "duration_ms": 600,
+          "crop": "220,160,640,360",
+          "trigger": {
+            "action": "hotkey",
+            "key": "escape",
+            "modifiers": []
+          }
+        }
+      ],
+      "invariants": {
+        "constant_scale": 1.0,
+        "max_scale_overshoot": 0.02,
+        "motion_duration_ms": 200,
+        "max_duration_tolerance_ms": 100
+      }
+    }
+  ]
+}

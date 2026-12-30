@@ -4,7 +4,7 @@
 CLANG_FORMAT ?= clang-format
 PYTHON ?= python3
 
-.PHONY: all help format format-check lang-check boundary-check test lint archive-arc sdk client package sample smoke run
+.PHONY: all help format format-check lang-check boundary-check test lint archive-arc sdk client package sample smoke run parity-doctor parity-oracle parity-run
 
 all: help
 
@@ -101,3 +101,15 @@ lint: format-check lang-check boundary-check test
 ## archive-arc: Create a snapshot of local Arc metadata and schemas
 archive-arc:
 	@./scripts/archive-arc.sh
+
+## parity-doctor: Check readiness of the 3-tier Arc parity verification framework
+parity-doctor:
+	@$(PYTHON) scripts/arc_parity_suite.py doctor
+
+## parity-oracle: Extract Tier 1 ground-truth assets and symbols from /Applications/Arc.app
+parity-oracle:
+	@$(PYTHON) scripts/arc_parity_suite.py oracle
+
+## parity-run: Run 3-tier Arc parity verification (optional: SCENARIO=<id> TIER=1,2,3 LIVE=1)
+parity-run:
+	@$(PYTHON) scripts/arc_parity_suite.py run $(if $(SCENARIO),--scenario $(SCENARIO),) $(if $(TIER),--tier $(TIER),) $(if $(LIVE),--live,)

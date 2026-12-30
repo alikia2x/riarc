@@ -9,14 +9,14 @@ Original macOS Arc is the sole visual and behavioral target for RiArc UI surface
 
 ## 1. Replicate Original Arc Without Improvising
 
-- Inspect ground-truth Arc references before designing or editing any UI surface: live `/Applications/Arc.app` (via `scripts/arc_parity_probe.py` or `open-computer-use`), `/Applications/Arc.app` binary symbols and `Assets.car` catalogs, local Arc reference screenshots under `references/`, archived Arc metadata under `tools/arc-archive/`, and recorded behavior in [Arc Analysis](../../../docs/research/arc-analysis.md) and [Product Model](../../../docs/specs/product-model.md).
+- Inspect ground-truth Arc references before designing or editing any UI surface using the standardized 3-tier Arc parity framework (`make parity-doctor`, `make parity-oracle`, `make parity-run SCENARIO=<id>`), backed by `/Applications/Arc.app` binary symbols and `Assets.car` catalogs, real-window AppKit invariants (`RealWindowUIInvariantTests`), live dual-app `/Applications/Arc.app` vs `build/Riarc.app` observation, local Arc reference screenshots under `references/`, archived Arc metadata under `tools/arc-archive/`, and recorded behavior in [Arc Analysis](../../../docs/research/arc-analysis.md) and [Product Model](../../../docs/specs/product-model.md).
 - Match original macOS Arc geometry, visual hierarchy, typography, iconography, hit targets, hover and active states, focus rings, keyboard shortcuts, and motion timing faithfully.
 - Never improvise alternative layouts, custom visual styles, decorative badges, or unrequested redesigns when original Arc defines the surface.
 
 ## 2. Never Guess From a Single Static Screenshot
 
 - A single resting screenshot hides hover states, click targets, scrollbars, reveal animations, popovers, drag feedback, and appearance differences.
-- Never guess or invent hover states, click targets, scrollbars, popovers, or motion curves from a static image. Verify them interactively against live `/Applications/Arc.app` using `scripts/arc_parity_probe.py` (or `open-computer-use`), or verify against 60/120fps screen recordings combined with `/Applications/Arc.app` binary symbols and `Assets.car` assets.
+- Never guess or invent hover states, click targets, scrollbars, popovers, or motion curves from a static image, and never write ad-hoc `/tmp` inspection scripts. Use the standardized scenario registry in `tests/arc_parity/scenarios.json` via `scripts/arc_parity_suite.py` (and `scripts/arc_parity_probe.py` primitives when exploring new surfaces) to verify against `/Applications/Arc.app` symbols, `Assets.car` renditions, headless real-AppKit invariants, and 60fps live dual-app captures.
 - Never add, remove, or revert a UI behavior until both its **resting** and **interactive** states (hover, pressed, active, dark mode, and light mode) have been checked in live Arc.
 
 ## 3. Treat External Codebases as Reference Only
@@ -40,11 +40,49 @@ Original macOS Arc is the sole visual and behavioral target for RiArc UI surface
 - Never leak internal engineering rules, implementation mechanics (such as process/WebContents/SQLite/TCC/payload/dry-run jargon), or defensive disclaimers into UI text, modals, tooltips, empty states, or toasts.
 - Prefer direct verbs and concise sentences over multi-sentence caveats or parenthetical developer explanations.
 
-## 7. Live Arc Parity Probe & Visual Verification Workflow
+## 7. Standardized 3-Tier Arc Observation & Parity Verification Workflow
 
 - Automated unit tests cannot verify visual quality or Arc fidelity. Never assert layout numbers, spacing constants, colors, or copy strings in unit tests as a substitute for visual checks.
-- Use `scripts/arc_parity_probe.py` to inspect live Arc and RiArc side by side. Keep all temporary output directories outside the repository (e.g. `/tmp/arc-parity/`). The tool is read-only on Arc user data and never modifies the system clipboard.
-- If macOS Screen Recording or Accessibility permission is missing, report the exact permission error from `scripts/arc_parity_probe.py` and fall back to headless 2x Retina PNGs plus `probe-binary` until permission is enabled; never attempt permission workarounds.
+- Do NOT write throwaway `/tmp` observation scripts. Use the permanent 3-tier verification framework orchestrated by `scripts/arc_parity_suite.py` and driven by the declarative scenario registry in `tests/arc_parity/scenarios.json`:
+  - **Tier 1 (Arc Oracle — Zero TCC)**: `scripts/arc_parity_oracle.py` extracts `/Applications/Arc.app` `Info.plist`, `Assets.car` catalogs (`assetutil`), linked frameworks (`otool`), and targeted UI class symbols/strings (`nm`/`strings`), caching verified results in `build/parity-report/arc-oracle.json`.
+  - **Tier 2 (Real-AppKit Invariants — Headless)**: runs `build/riarc-layout-tests --suite real-ui-invariants` (and scenario-mapped suites) against real AppKit windows without requiring TCC.
+  - **Tier 3 (Live Dual-App Observer — TCC Required)**: `scripts/arc_parity_live.py` pre-flights `CGPreflightScreenCaptureAccess()` and `AXIsProcessTrusted()`, attaches read-only to `/Applications/Arc.app`, launches `build/Riarc.app` with an isolated auto-cleaned `--user-data-dir`, runs declarative `live_actions` (still captures, hover/click/drag/hotkey, 60fps motion bursts), and writes side-by-side Arc-vs-RiArc PNG contact sheets to `build/parity-report/frames/<scenario_id>.png`.
+- If macOS Screen Recording or Accessibility permission is missing, Tier 3 reports an explicit `blocked_tcc` verdict with exact System Settings paths (`python3 scripts/arc_parity_suite.py doctor --open-tcc-settings`). Never attempt permission workarounds or treat `blocked_tcc` as a pass.
+
+### Mandatory Verification Commands
+
+1. **Check 3-tier readiness and TCC status**:
+
+```bash
+make parity-doctor
+# Or with System Settings helper if TCC permissions are missing:
+python3 scripts/arc_parity_suite.py doctor --open-tcc-settings
+```
+
+2. **Extract and verify Tier 1 `/Applications/Arc.app` ground truth (zero TCC)**:
+
+```bash
+make parity-oracle
+```
+
+3. **Run scenario parity verification (Tier 1 + Tier 2, plus Tier 3 with `LIVE=1` / `--live`)**:
+
+```bash
+# Run Tier 1 + Tier 2 for a specific scenario:
+make parity-run SCENARIO=folder_hover_preview
+
+# Run Tier 1 + Tier 2 + Tier 3 live dual-app comparison and inspect build/parity-report/frames/<id>.png:
+make parity-run SCENARIO=folder_hover_preview LIVE=1
+
+# Direct CLI form with full flags:
+python3 scripts/arc_parity_suite.py run --scenario folder_hover_preview --tier 1,2,3 --live
+```
+
+Outputs are written to `build/parity-report/report.json`, `build/parity-report/summary.md`, `build/parity-report/arc-oracle.json`, and `build/parity-report/frames/<scenario_id>.png`. Always inspect generated side-by-side PNGs directly with `read_file`.
+
+### Low-Level Interactive Primitives (`scripts/arc_parity_probe.py`)
+
+When exploring a brand-new Arc surface before registering it as a permanent scenario in `tests/arc_parity/scenarios.json`, use the underlying `scripts/arc_parity_probe.py` primitives directly (keeping any scratch files outside the repository, e.g. `/tmp/arc-parity/`):
 
 ### Ground-Truth Bundle, Asset, and Symbol Lookup
 
