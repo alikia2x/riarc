@@ -1,0 +1,1493 @@
+import AppKit
+import QuartzCore
+import SwiftUI
+
+// MARK: - Test Spies
+
+private final class RealUIWindowCommandSpy: WindowCommandDelegate {
+	var escapeHandledCount = 0
+	var performedCommands: [BrowserCommand] = []
+	var onHandleEscape: (() -> Bool)?
+
+	func perform(_ command: BrowserCommand) {
+		performedCommands.append(command)
+	}
+
+	func handleEscapeKey() -> Bool {
+		if let onHandleEscape {
+			let handled = onHandleEscape()
+			if handled {
+				escapeHandledCount += 1
+			}
+			return handled
+		}
+		escapeHandledCount += 1
+		return true
+	}
+}
+
+private final class RealUISidebarActionSpy: SidebarActionDelegate {
+	var toggledPinnedCollapseSpaceIDs: [UUID] = []
+	var reorderedSpaceIDs: [[UUID]] = []
+	var selectedItemIDs: [UUID] = []
+	var closedItemIDs: [UUID] = []
+
+	func sidebarPerform(_ command: BrowserCommand) {}
+	func sidebarSelectItem(_ itemID: UUID) { selectedItemIDs.append(itemID) }
+	func sidebarCloseItem(_ itemID: UUID) { closedItemIDs.append(itemID) }
+	func sidebarTogglePinnedSectionCollapsed(_ spaceID: UUID) { toggledPinnedCollapseSpaceIDs.append(spaceID) }
+	func sidebarReorderSpaces(_ orderedIDs: [UUID]) { reorderedSpaceIDs.append(orderedIDs) }
+}
+
+// MARK: - Real-Window UI Interaction & Rendered-Frame Invariant Suite
+
+enum RealWindowUIInvariantTests {
+	static func runAll() {
+		testInvariant1_TabCloseRenderedFrameAndNonOverlap()
+		testInvariant2_FavoritesGridStrictMax3ColumnsLayout()
+		testInvariant3_SpaceHeaderFullRowClickAndHover()
+		testInvariant4_IconAndEmojiPickerZeroOffsetCursorHitAlignment()
+		testInvariant5_FolderDragSteadyScaleAndSpaceBarHysteresis()
+		testInvariant6_CommandBarInstantPresentationAndFiveSeamCJKIME()
+		testInvariant7_ModalAlertConstantScaleVerticalSlideAndFocusLockCleanup()
+	}
+
+	// MARK: - Fixtures
+
+	private static func makeSpace(
+		id: UUID = UUID(),
+		profileID: UUID = UUID(),
+		name: String = "Work",
+		iconName: String = "terminal",
+		sortOrder: Int = 0
+	) -> SpaceRecord {
+		SpaceRecord(id: id, profileID: profileID, name: name, iconName: iconName, theme: .default, sortOrder: sortOrder)
+	}
+
+	private static func waitUntil(
+		maxDuration: TimeInterval = 0.08,
+		step: TimeInterval = 0.002,
+		_ predicate: () -> Bool
+	) -> Bool {
+		let deadline = Date(timeIntervalSinceNow: maxDuration)
+		while !predicate() && Date() < deadline {
+			RunLoop.main.run(until: Date(timeIntervalSinceNow: step))
+		}
+		return predicate()
+	}
+
+	// MARK: - Invariant 1: Tab-Close Rendered-Frame & Non-Overlap
+
+	static func testInvariant1_TabCloseRenderedFrameAndNonOverlap() {
+		let previousReduceMotion = ArcMotion.reduceMotionOverride
+		ArcMotion.reduceMotionOverride = false
+		defer { ArcMotion.reduceMotionOverride = previousReduceMotion }
+
+		let driver = RealWindowTestDriver(size: NSSize(width: 280, height: 560))
+		defer { driver.teardown() }
+
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 560))
+		let spy = RealUISidebarActionSpy()
+		sidebar.actionDelegate = spy
+		driver.mount(sidebar)
+
+		let profileID = UUID()
+		let profile = ProfileRecord(id: profileID, engineKey: "main", name: "Main")
+		let space = makeSpace(profileID: profileID, name: "Work")
+		let spaceItem = SidebarSpaceItem(
+			id: space.id,
+			profileID: profileID,
+			profileName: profile.name,
+			name: space.name,
+			iconName: space.iconName,
+			theme: .default,
+			isActive: true
+		)
+		let pinned = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Linear",
+			urlString: "https://linear.app/", isLive: true, depth: 0, section: .pinned
+		)
+		let tab1 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://alpha.example/", isLive: true, depth: 0, section: .today)
+		let tab2 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://beta.example/", isLive: true, depth: 0, section: .today)
+		let tab3 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Gamma", urlString: "https://gamma.example/", isLive: true, depth: 0, section: .today)
+		let tab4 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Delta", urlString: "https://delta.example/", isLive: true, depth: 0, section: .today)
+		let tab5 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Epsilon", urlString: "https://epsilon.example/", isLive: true, depth: 0, section: .today)
+
+		let initialSnapshot = SidebarSnapshot(
+			activeItemID: tab2.id,
+			activeSpace: space,
+			activeProfile: profile,
+			spaces: [spaceItem],
+			profiles: [profile],
+			activeSpaceID: space.id,
+			activeTheme: .default,
+			pinnedNodes: [pinned],
+			todayNodes: [tab1, tab2, tab3, tab4, tab5],
+			animated: true
+		)
+		sidebar.update(initialSnapshot)
+		driver.flushLayoutAndDisplay()
+		precondition(
+			waitUntil { RealWindowTestDriver.findSubview(ofType: SidebarOutlineView.self, in: sidebar) != nil },
+			"SidebarContainerView must mount SidebarOutlineView inside NSHostingView<SidebarView>"
+		)
+
+		guard let containerBefore = RealWindowTestDriver.findSubview(ofType: SidebarOutlineContainerView.self, in: sidebar),
+		      let outlineView = RealWindowTestDriver.findSubview(ofType: SidebarOutlineView.self, in: sidebar) else {
+			preconditionFailure("Expected SidebarOutlineContainerView and SidebarOutlineView in SidebarContainerView")
+		}
+		precondition(
+			waitUntil { outlineView.nodeStore.item(for: .tab(tab5.id)) != nil && outlineView.numberOfRows >= 7 },
+			"Initial Today tabs must populate SidebarOutlineView"
+		)
+		driver.flushLayoutAndDisplay()
+
+		let reloadsBefore = outlineView.fullReloadCount
+		let tab2RowBefore = outlineView.row(forItem: outlineView.nodeStore.item(for: .tab(tab2.id))!)
+		let tab3Item = outlineView.nodeStore.item(for: .tab(tab3.id))!
+		let tab4Item = outlineView.nodeStore.item(for: .tab(tab4.id))!
+		let tab5Item = outlineView.nodeStore.item(for: .tab(tab5.id))!
+		let oldTab2Rect = outlineView.rect(ofRow: tab2RowBefore)
+		let oldTab3Y = outlineView.rect(ofRow: outlineView.row(forItem: tab3Item)).minY
+		let oldTab4Y = outlineView.rect(ofRow: outlineView.row(forItem: tab4Item)).minY
+		let oldTab5Y = outlineView.rect(ofRow: outlineView.row(forItem: tab5Item)).minY
+
+		// Part A: Close active middle Today tab (`tab2`), activating incoming `tab3`.
+		var afterMiddleClose = initialSnapshot
+		afterMiddleClose.activeItemID = tab3.id
+		afterMiddleClose.todayNodes = [tab1, tab3, tab4, tab5]
+		sidebar.update(afterMiddleClose)
+		precondition(
+			waitUntil { outlineView.nodeStore.item(for: .tab(tab2.id)) == nil },
+			"Closing middle Today tab must remove tab2 from SidebarOutlineView"
+		)
+
+		let containerAfterMiddle = RealWindowTestDriver.findSubview(ofType: SidebarOutlineContainerView.self, in: sidebar)
+		let outlineAfterMiddle = RealWindowTestDriver.findSubview(ofType: SidebarOutlineView.self, in: sidebar)
+		precondition(containerAfterMiddle === containerBefore, "Tab close must never recreate SidebarOutlineContainerView")
+		precondition(outlineAfterMiddle === outlineView, "Tab close must never recreate SidebarOutlineView")
+		precondition(outlineView.fullReloadCount == reloadsBefore, "Middle tab close must keep fullReloadCount == 0 delta")
+		precondition(outlineView.rowAnimator.isAnimating, "Middle tab close must start row animator")
+
+		// Locate the real dying-row overlay view and its lockstep clip mask layer.
+		let dyingOverlays = outlineView.subviews.filter { $0.layer?.animation(forKey: "sidebarOutlineDyingFadeOut") != nil }
+		precondition(dyingOverlays.count == 1, "Closing one visible middle tab must attach exactly 1 dying overlay (got \(dyingOverlays.count))")
+		let dyingOverlay = dyingOverlays[0]
+		guard let dyingLayer = dyingOverlay.layer, let dyingMaskLayer = dyingLayer.mask else {
+			preconditionFailure("Middle tab close dying overlay must attach a top-anchored clip mask layer")
+		}
+		precondition(
+			abs(dyingOverlay.frame.minY - oldTab2Rect.minY) <= 0.5 && abs(dyingOverlay.frame.height - oldTab2Rect.height) <= 0.5,
+			"Dying overlay frame must align with pre-close tab2 rect"
+		)
+
+		let tab3RowAfter = outlineView.row(forItem: tab3Item)
+		let tab4RowAfter = outlineView.row(forItem: tab4Item)
+		let tab5RowAfter = outlineView.row(forItem: tab5Item)
+		guard let tab3RowView = outlineView.rowView(atRow: tab3RowAfter, makeIfNecessary: false),
+		      let tab4RowView = outlineView.rowView(atRow: tab4RowAfter, makeIfNecessary: false),
+		      let tab5RowView = outlineView.rowView(atRow: tab5RowAfter, makeIfNecessary: false),
+		      let tab3Layer = tab3RowView.layer,
+		      let tab4Layer = tab4RowView.layer,
+		      let tab5Layer = tab5RowView.layer else {
+			preconditionFailure("Surviving rows below closed tab must have live NSTableRowView layers")
+		}
+
+		let finalTab3Y = outlineView.rect(ofRow: tab3RowAfter).minY
+		let finalTab4Y = outlineView.rect(ofRow: tab4RowAfter).minY
+		let finalTab5Y = outlineView.rect(ofRow: tab5RowAfter).minY
+		let sampleTimesMs: [Double] = [0, 17, 33, 50, 67, 100, 150]
+
+		var prevTab3Y = CGFloat.greatestFiniteMagnitude
+		var prevTab4Y = CGFloat.greatestFiniteMagnitude
+		var prevTab5Y = CGFloat.greatestFiniteMagnitude
+		var prevDyingOpacity: CGFloat = 2.0
+
+		for ms in sampleTimesMs {
+			let t = ms / 1000.0
+			let dyingOpacity = RealWindowTestDriver.evaluateScalarAnimation(
+				on: dyingLayer,
+				keyPath: "opacity",
+				at: t,
+				modelValue: CGFloat(dyingLayer.opacity)
+			)
+			let maskHeight = RealWindowTestDriver.evaluateScalarAnimation(
+				on: dyingMaskLayer,
+				keyPath: "bounds.size.height",
+				at: t,
+				modelValue: dyingMaskLayer.bounds.size.height
+			)
+			let tab3DeltaY = RealWindowTestDriver.evaluateTransformAnimation(on: tab3Layer, at: t).m42
+			let tab4DeltaY = RealWindowTestDriver.evaluateTransformAnimation(on: tab4Layer, at: t).m42
+			let tab5DeltaY = RealWindowTestDriver.evaluateTransformAnimation(on: tab5Layer, at: t).m42
+
+			let tab3VisY = finalTab3Y + tab3DeltaY
+			let tab4VisY = finalTab4Y + tab4DeltaY
+			let tab5VisY = finalTab5Y + tab5DeltaY
+
+			// (b) Zero vertical overlap (<= 0.5pt) between dying row's clipped visible rect and incoming active row.
+			let dyingVisibleMaxY = dyingOverlay.frame.minY + max(0, maskHeight)
+			let verticalOverlap = dyingVisibleMaxY - tab3VisY
+			if ms >= 17 && ms <= 67 {
+				precondition(
+					verticalOverlap <= 0.5,
+					"At t=\(Int(ms))ms, dying row visible maxY (\(dyingVisibleMaxY)) overlapped incoming active row minY (\(tab3VisY)) by \(verticalOverlap)pt (> 0.5pt)"
+				)
+			}
+			precondition(
+				dyingOpacity <= prevDyingOpacity + 0.001,
+				"Dying row opacity must decrease monotonically (t=\(Int(ms))ms: \(dyingOpacity) > \(prevDyingOpacity))"
+			)
+			prevDyingOpacity = dyingOpacity
+
+			// (c) Monotonic upward motion for every surviving row below the closed tab.
+			precondition(tab3VisY <= prevTab3Y + 0.001, "tab3 must slide monotonically upward at t=\(Int(ms))ms")
+			precondition(tab4VisY <= prevTab4Y + 0.001, "tab4 must slide monotonically upward at t=\(Int(ms))ms")
+			precondition(tab5VisY <= prevTab5Y + 0.001, "tab5 must slide monotonically upward at t=\(Int(ms))ms")
+			prevTab3Y = tab3VisY
+			prevTab4Y = tab4VisY
+			prevTab5Y = tab5VisY
+
+			if ms == 0 {
+				precondition(abs(tab3VisY - oldTab3Y) <= 0.5, "tab3 must start at old Y (\(oldTab3Y)), got \(tab3VisY)")
+				precondition(abs(tab4VisY - oldTab4Y) <= 0.5, "tab4 must start at old Y (\(oldTab4Y)), got \(tab4VisY)")
+				precondition(abs(tab5VisY - oldTab5Y) <= 0.5, "tab5 must start at old Y (\(oldTab5Y)), got \(tab5VisY)")
+			} else if ms == 150 {
+				precondition(abs(tab3VisY - finalTab3Y) <= 0.5, "tab3 must land at final Y (\(finalTab3Y)), got \(tab3VisY)")
+				precondition(abs(tab4VisY - finalTab4Y) <= 0.5, "tab4 must land at final Y (\(finalTab4Y)), got \(tab4VisY)")
+				precondition(abs(tab5VisY - finalTab5Y) <= 0.5, "tab5 must land at final Y (\(finalTab5Y)), got \(tab5VisY)")
+				precondition(dyingOpacity <= 0.001, "Dying row must be fully faded out by 150ms")
+			}
+
+			// Render real composited frame at t and verify pixel invariants.
+			let frameRep = RealWindowTestDriver.captureAnimatedLayerBitmap(of: outlineView, at: t)
+			if ms == 17 {
+				// (a) Count rendered active-pill backgrounds across all visible tab rows AND dying row band.
+				// Probe the trailing pill background strip (away from short titles & left favicon).
+				let probeWidth: CGFloat = 24
+				let probeX = outlineView.bounds.width - SidebarAppearance.outerHorizontalPadding - 36
+				var renderedPillRowIndices: [Int] = []
+				for row in 0..<outlineView.numberOfRows {
+					guard let item = outlineView.item(atRow: row) as? OutlineRowItem,
+					      case .tab = item.node,
+					      let rowView = outlineView.rowView(atRow: row, makeIfNecessary: false) else { continue }
+					let rowDeltaY = rowView.layer.map {
+						RealWindowTestDriver.evaluateTransformAnimation(on: $0, at: t).m42
+					} ?? 0
+					let rowRect = outlineView.rect(ofRow: row)
+					let pillBand = NSRect(
+						x: probeX,
+						y: rowRect.minY + rowDeltaY + 10,
+						width: probeWidth,
+						height: max(4, rowRect.height - 20)
+					)
+					let avgA = RealWindowTestDriver.averageAlpha(
+						in: frameRep,
+						rectInView: pillBand,
+						viewBounds: outlineView.bounds,
+						isFlipped: outlineView.isFlipped
+					)
+					if avgA >= 0.08 {
+						renderedPillRowIndices.append(row)
+					}
+				}
+				precondition(
+					renderedPillRowIndices == [tab3RowAfter],
+					"At t=17ms, exactly 1 active-pill background must render and it must be on newly active tab3 (row \(tab3RowAfter)), got rows \(renderedPillRowIndices)"
+				)
+
+				// Verify the dying row's unmasked top band has NO pill background alpha (stripped before snapshot).
+				if maskHeight > 12 {
+					let dyingTrailingStrip = NSRect(
+						x: probeX,
+						y: dyingOverlay.frame.minY + 4,
+						width: probeWidth,
+						height: min(10, maskHeight - 6)
+					)
+					let dyingPillAlpha = RealWindowTestDriver.averageAlpha(
+						in: frameRep,
+						rectInView: dyingTrailingStrip,
+						viewBounds: outlineView.bounds,
+						isFlipped: outlineView.isFlipped
+					)
+					precondition(
+						dyingPillAlpha < 0.03,
+						"Dying row overlay at t=17ms must not render a residual active pill (alpha=\(dyingPillAlpha))"
+					)
+				}
+			}
+		}
+
+		// Mid-flight metadata + updateActiveSelection refresh must NOT cancel or reset the in-flight slide.
+		let animGenMidFlight = outlineView.rowAnimator.generation
+		sidebar.model.updateActiveSelection(SidebarActiveSelectionUpdate(
+			activeItemID: tab3.id,
+			hasActiveLiveTab: true,
+			isActiveTabDevToolsOpen: false,
+			isActiveTabInSplitView: false,
+			canCreateSplit: true,
+			activeSpace: space,
+			activeSiteOrigin: "https://gamma.example",
+			activeSitePermissions: [],
+			locationURL: "https://gamma.example/live",
+			locationFavicon: nil,
+			canGoBack: false,
+			canGoForward: false,
+			isLoading: false,
+			loadProgress: 1.0,
+			zoomFactor: 1.0,
+			commandBarFocusTarget: .none,
+			isDeveloperModeEnabled: false,
+			isCapturingPage: false,
+			activeSecurityInfo: nil,
+			animated: true
+		))
+		var titleRefresh = afterMiddleClose
+		titleRefresh.todayNodes[1].title = "Gamma Live"
+		sidebar.update(titleRefresh)
+		driver.pumpMainRunLoop(for: 0.008)
+
+		precondition(
+			outlineView.rowAnimator.generation == animGenMidFlight && outlineView.rowAnimator.isAnimating,
+			"Mid-flight updateActiveSelection and title refresh must not abort or restart tab-close animation"
+		)
+		precondition(
+			RealWindowTestDriver.activeBasicAnimation(on: tab3Layer, keyPath: "transform.translation.y") != nil
+				&& RealWindowTestDriver.activeBasicAnimation(on: tab4Layer, keyPath: "transform.translation.y") != nil,
+			"Surviving rows must retain their monotonic slide animations after mid-flight metadata refresh"
+		)
+		precondition(outlineView.fullReloadCount == reloadsBefore, "Mid-flight metadata refresh must not trigger reloadData()")
+
+		outlineView.rowAnimator.cancelAndSnapToFinalState()
+
+		// Part B: Close bottom-most active Today tab (`tab5`), activating `tab4`.
+		var activateBottom = titleRefresh
+		activateBottom.activeItemID = tab5.id
+		sidebar.update(activateBottom)
+		driver.pumpMainRunLoop(for: 0.008)
+		driver.flushLayoutAndDisplay()
+
+		let reloadsBeforeBottomClose = outlineView.fullReloadCount
+		let tab5RowBefore = outlineView.row(forItem: tab5Item)
+		let oldTab5Rect = outlineView.rect(ofRow: tab5RowBefore)
+
+		var afterBottomClose = activateBottom
+		afterBottomClose.activeItemID = tab4.id
+		afterBottomClose.todayNodes = [tab1, titleRefresh.todayNodes[1], tab4]
+		sidebar.update(afterBottomClose)
+		precondition(
+			waitUntil { outlineView.nodeStore.item(for: .tab(tab5.id)) == nil },
+			"Closing bottom-most Today tab must remove tab5 from SidebarOutlineView"
+		)
+
+		let containerAfterBottom = RealWindowTestDriver.findSubview(ofType: SidebarOutlineContainerView.self, in: sidebar)
+		precondition(containerAfterBottom === containerBefore, "Bottom tab close must not recreate SidebarOutlineContainerView")
+		precondition(outlineView.fullReloadCount == reloadsBeforeBottomClose, "Bottom tab close must never call reloadData()")
+		precondition(outlineView.rowAnimator.lastAnimatedRemovalCount == 1, "Bottom tab close must spawn 1 dying overlay")
+		precondition(
+			outlineView.rowAnimator.lastAnimatedClippedRemovalCount == 0,
+			"Bottom tab close with no row gliding upward must fade in place without clip collapse"
+		)
+
+		let bottomDyingOverlays = outlineView.subviews.filter { $0.layer?.animation(forKey: "sidebarOutlineDyingFadeOut") != nil }
+		precondition(bottomDyingOverlays.count == 1, "Expected 1 dying overlay for bottom tab close")
+		let bottomDyingLayer = bottomDyingOverlays[0].layer!
+		precondition(bottomDyingLayer.mask == nil, "Bottom-most dying overlay must not attach clip mask")
+
+		// Sample rendered bitmap at t=17ms: active pill is solely on newly active tab4, zero pill on dying tab5.
+		let bottomFrame17 = RealWindowTestDriver.captureAnimatedLayerBitmap(of: outlineView, at: 0.017)
+		let probeX = outlineView.bounds.width - SidebarAppearance.outerHorizontalPadding - 36
+		let tab4RowNow = outlineView.row(forItem: tab4Item)
+		var bottomPillRows: [Int] = []
+		for row in 0..<outlineView.numberOfRows {
+			guard let item = outlineView.item(atRow: row) as? OutlineRowItem, case .tab = item.node else { continue }
+			let r = outlineView.rect(ofRow: row)
+			let strip = NSRect(x: probeX, y: r.minY + 10, width: 24, height: max(4, r.height - 20))
+			if RealWindowTestDriver.averageAlpha(in: bottomFrame17, rectInView: strip, viewBounds: outlineView.bounds, isFlipped: outlineView.isFlipped) >= 0.08 {
+				bottomPillRows.append(row)
+			}
+		}
+		precondition(
+			bottomPillRows == [tab4RowNow],
+			"At t=17ms on bottom tab close, exactly 1 active pill must render on tab4 (row \(tab4RowNow)), got \(bottomPillRows)"
+		)
+		let bottomDyingPillStrip = NSRect(x: probeX, y: oldTab5Rect.minY + 10, width: 24, height: max(4, oldTab5Rect.height - 20))
+		let bottomDyingPillAlpha = RealWindowTestDriver.averageAlpha(
+			in: bottomFrame17,
+			rectInView: bottomDyingPillStrip,
+			viewBounds: outlineView.bounds,
+			isFlipped: outlineView.isFlipped
+		)
+		precondition(bottomDyingPillAlpha < 0.03, "Dying bottom tab must not show active pill at t=17ms (alpha=\(bottomDyingPillAlpha))")
+
+		// Monotonic fade-out across 0..100ms, fully gone by 100ms (95ms standalone fade duration).
+		var lastBottomOpacity: CGFloat = 2.0
+		for ms in sampleTimesMs {
+			let op = RealWindowTestDriver.evaluateScalarAnimation(
+				on: bottomDyingLayer,
+				keyPath: "opacity",
+				at: ms / 1000.0,
+				modelValue: CGFloat(bottomDyingLayer.opacity)
+			)
+			precondition(op <= lastBottomOpacity + 0.001, "Bottom dying row opacity must decrease monotonically")
+			lastBottomOpacity = op
+			if ms >= 100 {
+				precondition(op <= 0.001, "Bottom dying row must reach 0 opacity by \(Int(ms))ms (got \(op))")
+			}
+		}
+		outlineView.rowAnimator.cancelAndSnapToFinalState()
+	}
+
+	// MARK: - Invariant 2: Favorites Grid Strict Max-3-Columns Layout
+
+	static func testInvariant2_FavoritesGridStrictMax3ColumnsLayout() {
+		let profileID = UUID()
+		let profile = ProfileRecord(id: profileID, engineKey: "main", name: "Main")
+		let space = makeSpace(profileID: profileID)
+		let spaceItem = SidebarSpaceItem(
+			id: space.id, profileID: profileID, profileName: profile.name,
+			name: space.name, iconName: space.iconName, theme: .default, isActive: true
+		)
+		let testCounts = [1, 3, 4, 6, 7, 9]
+
+		func verifyGridLayout(
+			gridView: FavoritesCollectionView,
+			enclosingBoundsInWindow: NSRect,
+			driver: RealWindowTestDriver,
+			width: CGFloat,
+			count: Int,
+			label: String
+		) {
+			let gridWindowRect = driver.windowRect(of: gridView)
+			let tileViews = Array(gridView.tileViewsByID.values)
+			precondition(tileViews.count == count, "\(label): expected \(count) laid-out tiles at width=\(width), got \(tileViews.count)")
+			let tileWindowRects = tileViews.map { driver.windowRect(of: $0) }
+
+			var distinctColumnXs: [CGFloat] = []
+			for rect in tileWindowRects {
+				precondition(rect.width > 1 && rect.height > 1, "\(label): tile rect must be non-empty at width=\(width), count=\(count)")
+				if !distinctColumnXs.contains(where: { abs($0 - rect.minX) <= 0.5 }) {
+					distinctColumnXs.append(rect.minX)
+				}
+				precondition(
+					rect.minX >= gridWindowRect.minX - 0.5
+						&& rect.maxX <= gridWindowRect.maxX + 0.5
+						&& rect.minY >= gridWindowRect.minY - 0.5
+						&& rect.maxY <= gridWindowRect.maxY + 0.5,
+					"\(label): tile \(rect) escaped grid bounds \(gridWindowRect) at width=\(width), count=\(count)"
+				)
+				precondition(
+					rect.minX >= enclosingBoundsInWindow.minX - 0.5 && rect.maxX <= enclosingBoundsInWindow.maxX + 0.5,
+					"\(label): tile \(rect) escaped container bounds \(enclosingBoundsInWindow) at width=\(width), count=\(count)"
+				)
+			}
+			precondition(
+				distinctColumnXs.count >= 1 && distinctColumnXs.count <= 3,
+				"\(label): favorites grid violated strict max-3-columns at width=\(width)pt, count=\(count): got \(distinctColumnXs.count) columns"
+			)
+			for i in 0..<tileWindowRects.count {
+				for j in (i + 1)..<tileWindowRects.count {
+					let a = tileWindowRects[i].insetBy(dx: 0.25, dy: 0.25)
+					let b = tileWindowRects[j].insetBy(dx: 0.25, dy: 0.25)
+					precondition(
+						!a.intersects(b),
+						"\(label): tiles \(i) and \(j) overlapped at width=\(width), count=\(count): \(tileWindowRects[i]) vs \(tileWindowRects[j])"
+					)
+				}
+			}
+		}
+
+		// Part A: Real FavoritesCollectionView mounted directly in offscreen NSWindow at [200, 240, 300, 360]pt.
+		do {
+			let driver = RealWindowTestDriver(size: NSSize(width: 200, height: 600))
+			defer { driver.teardown() }
+
+			let model = SidebarViewModel()
+			let gridView = FavoritesCollectionView(frame: NSRect(x: 0, y: 0, width: 200, height: 600))
+			gridView.bind(model: model)
+			driver.mount(gridView)
+
+			for width in [CGFloat(200), 240, 300, 360] {
+				driver.resize(to: NSSize(width: width, height: 600))
+				for count in testCounts {
+					let favorites = (0..<count).map { idx in
+						SidebarFavoriteItem(id: UUID(), title: "Fav \(idx)", urlString: "https://fav\(idx).example/", isLive: true)
+					}
+					model.update(SidebarSnapshot(
+						activeItemID: favorites.first?.id,
+						activeSpace: space,
+						activeProfile: profile,
+						spaces: [spaceItem],
+						profiles: [profile],
+						activeSpaceID: space.id,
+						activeTheme: .default,
+						favorites: favorites,
+						animated: false
+					))
+					gridView.syncFromModel(animated: false)
+					driver.flushLayoutAndDisplay()
+					verifyGridLayout(
+						gridView: gridView,
+						enclosingBoundsInWindow: driver.windowRect(of: gridView),
+						driver: driver,
+						width: width,
+						count: count,
+						label: "FavoritesCollectionView"
+					)
+				}
+			}
+		}
+
+		// Part B: Full hosted SidebarContainerView -> NSHostingView<SidebarView> -> FavoritesCollectionView
+		// across valid sidebar widths [220, 240, 300, 360]pt.
+		do {
+			let driver = RealWindowTestDriver(size: NSSize(width: 240, height: 600))
+			defer { driver.teardown() }
+
+			let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 240, height: 600))
+			driver.mount(sidebar)
+
+			for width in [SidebarPresentation.minimumWidth, 240, 300, 360] {
+				driver.resize(to: NSSize(width: width, height: 600))
+				for count in testCounts {
+					let favorites = (0..<count).map { idx in
+						SidebarFavoriteItem(id: UUID(), title: "Fav \(idx)", urlString: "https://fav\(idx).example/", isLive: true)
+					}
+					sidebar.update(SidebarSnapshot(
+						activeItemID: favorites.first?.id,
+						activeSpace: space,
+						activeProfile: profile,
+						spaces: [spaceItem],
+						profiles: [profile],
+						activeSpaceID: space.id,
+						activeTheme: .default,
+						favorites: favorites,
+						animated: false
+					))
+					driver.flushLayoutAndDisplay()
+					precondition(
+						waitUntil {
+							guard let grid = RealWindowTestDriver.findSubview(ofType: FavoritesCollectionView.self, in: sidebar) else {
+								return false
+							}
+							return grid.tileViewsByID.count == count && abs(grid.bounds.width - width) <= 1.0
+						},
+						"SidebarContainerView must mount \(count) favorite tiles at width \(width)pt"
+					)
+					driver.flushLayoutAndDisplay()
+
+					guard let gridView = RealWindowTestDriver.findSubview(ofType: FavoritesCollectionView.self, in: sidebar) else {
+						preconditionFailure("Expected FavoritesCollectionView inside SidebarContainerView")
+					}
+					verifyGridLayout(
+						gridView: gridView,
+						enclosingBoundsInWindow: driver.windowRect(of: sidebar),
+						driver: driver,
+						width: width,
+						count: count,
+						label: "SidebarContainerView"
+					)
+				}
+			}
+		}
+	}
+
+	// MARK: - Invariant 3: Space Header (`> Name ...`) Full-Row Click & Hover
+
+	static func testInvariant3_SpaceHeaderFullRowClickAndHover() {
+		let driver = RealWindowTestDriver(size: NSSize(width: 280, height: 520))
+		defer { driver.teardown() }
+
+		let spy = RealUISidebarActionSpy()
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 520))
+		sidebar.actionDelegate = spy
+		driver.mount(sidebar)
+
+		let profileID = UUID()
+		let profile = ProfileRecord(id: profileID, engineKey: "main", name: "Main")
+		let space = makeSpace(profileID: profileID, name: "Work")
+		let spaceItem = SidebarSpaceItem(
+			id: space.id, profileID: profileID, profileName: profile.name,
+			name: space.name, iconName: space.iconName, theme: .default, isActive: true
+		)
+		let pinned = SidebarTreeNode(
+			id: UUID(), kind: .tab, title: "Docs",
+			urlString: "https://docs.example/", isLive: true, depth: 0, section: .pinned
+		)
+
+		var snapshot = SidebarSnapshot(
+			activeItemID: pinned.id,
+			activeSpace: space,
+			activeProfile: profile,
+			spaces: [spaceItem],
+			profiles: [profile],
+			activeSpaceID: space.id,
+			activeTheme: .default,
+			pinnedNodes: [pinned],
+			isPinnedSectionCollapsed: false,
+			animated: false
+		)
+		sidebar.update(snapshot)
+		driver.flushLayoutAndDisplay()
+		precondition(
+			waitUntil {
+				guard let header = RealWindowTestDriver.findSubview(ofType: SpaceHeaderView.self, in: sidebar) else {
+					return false
+				}
+				return header.bounds.width > 100 && !header.pillView.isHidden
+			},
+			"SidebarContainerView must mount SpaceHeaderView with valid layout"
+		)
+		driver.flushLayoutAndDisplay()
+
+		guard let header = RealWindowTestDriver.findSubview(ofType: SpaceHeaderView.self, in: sidebar) else {
+			preconditionFailure("Expected SpaceHeaderView in SidebarContainerView")
+		}
+
+		let expectedPillWidth = header.bounds.width - SidebarAppearance.outerHorizontalPadding * 2
+		precondition(
+			abs(header.pillView.frame.width - expectedPillWidth) <= 0.5,
+			"SpaceHeaderView hover pill must span full row width minus outer padding"
+		)
+
+		// Capture resting bitmap (unhovered): right-middle pill region must have 0 alpha.
+		let restingRep = RealWindowTestDriver.captureDisplayBitmap(of: header)
+		let emptyRightMiddleInPill = NSPoint(x: header.pillView.bounds.width * 0.68, y: header.pillView.bounds.midY)
+		let emptyRightMiddleInHeader = header.convert(emptyRightMiddleInPill, from: header.pillView)
+		let restingAlpha = RealWindowTestDriver.averageAlpha(
+			in: restingRep,
+			rectInView: NSRect(x: emptyRightMiddleInHeader.x - 10, y: emptyRightMiddleInHeader.y - 6, width: 20, height: 12),
+			viewBounds: header.bounds,
+			isFlipped: header.isFlipped
+		)
+		precondition(restingAlpha < 0.01, "Unhovered SpaceHeaderView must have transparent pill background (got \(restingAlpha))")
+
+		// Compute real window-coordinate hit points: left chevron, title text, empty right-middle area.
+		let chevronPointInWindow = driver.windowPoint(
+			from: NSPoint(x: header.leadingGlyphView.bounds.midX, y: header.leadingGlyphView.bounds.midY),
+			in: header.leadingGlyphView
+		)
+		let titlePointInWindow = driver.windowPoint(
+			from: NSPoint(x: header.titleLabel.frame.minX + 12, y: header.titleLabel.frame.midY),
+			in: header.pillView
+		)
+		let rightMiddlePointInWindow = driver.windowPoint(from: emptyRightMiddleInPill, in: header.pillView)
+
+		// Drive real pointer hover over empty right-middle area -> full-row hover pill lights up & ellipsis appears.
+		let moveEvent = driver.makeMouseEvent(type: .mouseMoved, windowPoint: rightMiddlePointInWindow, clickCount: 0)
+		header.mouseEntered(with: moveEvent)
+		header.mouseMoved(with: moveEvent)
+		driver.flushLayoutAndDisplay()
+
+		precondition(header.isHovered && header.isPillHoverFillVisible, "Hovering empty right-middle area must activate full-row hover pill")
+		precondition(!header.ellipsisButton.isHidden, "Hovering SpaceHeaderView must reveal trailing ellipsis button")
+		precondition(
+			{
+				if case .chevronDown = header.leadingGlyphView.mode { return true }
+				return false
+			}(),
+			"Hovering SpaceHeaderView with pinned tabs must show disclosure chevron"
+		)
+
+		// Verify rendered bitmap shows full-width hover fill spanning across empty right-middle area.
+		let hoveredRep = RealWindowTestDriver.captureDisplayBitmap(of: header)
+		let hoveredAlpha = RealWindowTestDriver.averageAlpha(
+			in: hoveredRep,
+			rectInView: NSRect(x: emptyRightMiddleInHeader.x - 10, y: emptyRightMiddleInHeader.y - 6, width: 20, height: 12),
+			viewBounds: header.bounds,
+			isFlipped: header.isFlipped
+		)
+		precondition(hoveredAlpha > 0.02, "Hovered SpaceHeaderView must render visible hover pill across full row width (got alpha=\(hoveredAlpha))")
+
+		// Clicks at left chevron, title text, and empty right-middle area MUST each toggle pinned collapse.
+		let clickTargets: [(label: String, point: NSPoint)] = [
+			("left chevron", chevronPointInWindow),
+			("title text", titlePointInWindow),
+			("empty right-middle", rightMiddlePointInWindow)
+		]
+		for (idx, target) in clickTargets.enumerated() {
+			let expectedCount = idx + 1
+			let hit = driver.hitTest(windowPoint: target.point)
+			precondition(
+				hit != nil && (hit === header || hit!.isDescendant(of: header)) && hit !== header.ellipsisButton,
+				"Hit-testing \(target.label) must target SpaceHeaderView, not ellipsis button"
+			)
+			let down = driver.makeMouseEvent(type: .leftMouseDown, windowPoint: target.point, clickCount: 1)
+			let up = driver.makeMouseEvent(type: .leftMouseUp, windowPoint: target.point, clickCount: 1)
+			header.mouseDown(with: down)
+			header.mouseUp(with: up)
+			precondition(
+				spy.toggledPinnedCollapseSpaceIDs.count == expectedCount && spy.toggledPinnedCollapseSpaceIDs.last == space.id,
+				"Clicking \(target.label) must toggle pinned section collapse (count=\(spy.toggledPinnedCollapseSpaceIDs.count), expected=\(expectedCount))"
+			)
+		}
+
+		// Collapse snapshot and verify leading glyph reflects collapsed chevronRight.
+		snapshot.isPinnedSectionCollapsed = true
+		sidebar.update(snapshot)
+		driver.flushLayoutAndDisplay()
+		precondition(
+			waitUntil {
+				if case .chevronRight = header.leadingGlyphView.mode { return true }
+				return false
+			},
+			"Collapsed SpaceHeaderView must display chevronRight"
+		)
+
+		// Click at trailing `...` button MUST NOT toggle pinned collapse.
+		header.mouseMoved(with: driver.makeMouseEvent(type: .mouseMoved, windowPoint: rightMiddlePointInWindow, clickCount: 0))
+		driver.flushLayoutAndDisplay()
+		precondition(!header.ellipsisButton.isHidden, "Ellipsis button must remain visible while header is hovered")
+		let ellipsisCenterInWindow = driver.windowPoint(
+			from: NSPoint(x: header.ellipsisButton.bounds.midX, y: header.ellipsisButton.bounds.midY),
+			in: header.ellipsisButton
+		)
+		let ellipsisHit = driver.hitTest(windowPoint: ellipsisCenterInWindow)
+		precondition(ellipsisHit === header.ellipsisButton, "Hit-testing trailing `...` area must hit ellipsisButton directly")
+
+		let countBeforeEllipsis = spy.toggledPinnedCollapseSpaceIDs.count
+		let ellipsisDown = driver.makeMouseEvent(type: .leftMouseDown, windowPoint: ellipsisCenterInWindow, clickCount: 1)
+		let ellipsisUp = driver.makeMouseEvent(type: .leftMouseUp, windowPoint: ellipsisCenterInWindow, clickCount: 1)
+		header.mouseDown(with: ellipsisDown)
+		header.mouseUp(with: ellipsisUp)
+		precondition(
+			spy.toggledPinnedCollapseSpaceIDs.count == countBeforeEllipsis,
+			"Clicking trailing `...` button must NOT toggle pinned section collapse"
+		)
+
+		// Exiting header clears hover state cleanly.
+		header.mouseExited(with: driver.makeMouseEvent(type: .mouseExited, windowPoint: NSPoint(x: -20, y: -20), clickCount: 0))
+		driver.flushLayoutAndDisplay()
+		precondition(!header.isHovered && !header.isPillHoverFillVisible, "Exiting SpaceHeaderView must clear hover pill")
+	}
+
+	// MARK: - Invariant 4: Space Icon Picker & Emoji Grid 1:1 Cursor-to-Cell Hit Alignment
+
+	static func testInvariant4_IconAndEmojiPickerZeroOffsetCursorHitAlignment() {
+		// Part A: 8x7 Space Icon Grid (`ArcIconPickerGridNSView`) hosted inside real SidebarIconPickerPopover.
+		do {
+			let driver = RealWindowTestDriver(size: NSSize(width: 300, height: 320))
+			defer { driver.teardown() }
+
+			var selectedTokens: [String] = []
+			let popover = SidebarIconPickerPopover(
+				selectedIcon: .constant(""),
+				initialTab: .icon,
+				onSelect: { token in selectedTokens.append(token) }
+			)
+			let hosting = NSHostingView(rootView: popover)
+			hosting.frame = NSRect(x: 14, y: 14, width: SidebarIconPickerLayout.popoverWidth, height: 280)
+			let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 320))
+			container.addSubview(hosting)
+			driver.mount(container)
+			driver.pumpMainRunLoop(for: 0.02)
+			driver.flushLayoutAndDisplay()
+
+			guard let iconGrid = RealWindowTestDriver.findSubview(named: "ArcIconPickerGridNSView", in: hosting) else {
+				preconditionFailure("SidebarIconPickerPopover(.icon) must mount ArcIconPickerGridNSView")
+			}
+			precondition(iconGrid.isFlipped, "ArcIconPickerGridNSView must be flipped for 1:1 top-down cell hit-testing")
+
+			let entries = ArcSpaceIconCatalog.all
+			let cols = SidebarIconPickerLayout.iconColumns
+			let cell = SidebarIconPickerLayout.iconCellSize
+			let gap = SidebarIconPickerLayout.iconSpacing
+
+			// Capture unhovered baseline bitmap for pixel-level hover-offset verification.
+			let baselineRep = RealWindowTestDriver.captureDisplayBitmap(of: iconGrid)
+			let pixelProbeIndices: Set<Int> = [0, 7, 27, entries.count - 8, entries.count - 1]
+
+			for (index, entry) in entries.enumerated() {
+				let row = index / cols
+				let col = index % cols
+				let cellRect = NSRect(
+					x: CGFloat(col) * (cell + gap),
+					y: CGFloat(row) * (cell + gap),
+					width: cell,
+					height: cell
+				)
+				let cellCenterInWindow = driver.windowPoint(from: NSPoint(x: cellRect.midX, y: cellRect.midY), in: iconGrid)
+				let hit = driver.hitTest(windowPoint: cellCenterInWindow)
+				precondition(hit === iconGrid, "Icon grid cell (\(row),\(col)) must hit-test directly to ArcIconPickerGridNSView")
+
+				// Real mouseMoved -> toolTip must match exact cell under cursor (0pt drift).
+				iconGrid.mouseMoved(with: driver.makeMouseEvent(type: .mouseMoved, windowPoint: cellCenterInWindow, clickCount: 0))
+				precondition(
+					iconGrid.toolTip == entry.title,
+					"Icon grid hover drift at (\(row),\(col)): expected '\(entry.title)', got '\(iconGrid.toolTip ?? "nil")'"
+				)
+
+				// Rendered bitmap verification on corners and center: hover fill appears in exact cellRect, not neighbor.
+				if pixelProbeIndices.contains(index) {
+					let hoveredRep = RealWindowTestDriver.captureDisplayBitmap(of: iconGrid)
+					let cellDiff = RealWindowTestDriver.pixelDiffFraction(
+						between: baselineRep,
+						and: hoveredRep,
+						rectInView: cellRect.insetBy(dx: 2, dy: 2),
+						viewBounds: iconGrid.bounds,
+						isFlipped: iconGrid.isFlipped
+					)
+					precondition(cellDiff > 0.15, "Hovering icon cell (\(row),\(col)) must paint hover fill inside its exact rect (diff=\(cellDiff))")
+					let neighborCol = (col + 1 < cols) ? (col + 1) : (col - 1)
+					let neighborRect = NSRect(
+						x: CGFloat(neighborCol) * (cell + gap),
+						y: CGFloat(row) * (cell + gap),
+						width: cell,
+						height: cell
+					)
+					let neighborDiff = RealWindowTestDriver.pixelDiffFraction(
+						between: baselineRep,
+						and: hoveredRep,
+						rectInView: neighborRect.insetBy(dx: 2, dy: 2),
+						viewBounds: iconGrid.bounds,
+						isFlipped: iconGrid.isFlipped
+					)
+					precondition(neighborDiff < 0.01, "Hovering icon cell (\(row),\(col)) must not bleed highlight into neighbor cell (diff=\(neighborDiff))")
+				}
+
+				// Real click -> onSelect must fire exact token for (row, col).
+				let countBefore = selectedTokens.count
+				iconGrid.mouseDown(with: driver.makeMouseEvent(type: .leftMouseDown, windowPoint: cellCenterInWindow, clickCount: 1))
+				iconGrid.mouseUp(with: driver.makeMouseEvent(type: .leftMouseUp, windowPoint: cellCenterInWindow, clickCount: 1))
+				precondition(
+					selectedTokens.count == countBefore + 1 && selectedTokens.last == entry.token,
+					"Clicking icon cell (\(row),\(col)) must select '\(entry.token)', got '\(selectedTokens.last ?? "nil")'"
+				)
+			}
+
+			// Clicking inside the 2pt gap between cell (0,0) and (0,1) must NOT select any icon.
+			let gapPointInWindow = driver.windowPoint(from: NSPoint(x: cell + gap * 0.5, y: cell * 0.5), in: iconGrid)
+			let countBeforeGap = selectedTokens.count
+			iconGrid.mouseMoved(with: driver.makeMouseEvent(type: .mouseMoved, windowPoint: gapPointInWindow, clickCount: 0))
+			precondition(iconGrid.toolTip == nil, "Hovering inter-cell gap must clear icon hover tooltip")
+			iconGrid.mouseDown(with: driver.makeMouseEvent(type: .leftMouseDown, windowPoint: gapPointInWindow, clickCount: 1))
+			iconGrid.mouseUp(with: driver.makeMouseEvent(type: .leftMouseUp, windowPoint: gapPointInWindow, clickCount: 1))
+			precondition(selectedTokens.count == countBeforeGap, "Clicking inter-cell gap must not select an icon")
+		}
+
+		// Part B: Scrollable Emoji Grid (`ArcEmojiGridDocumentNSView`) at scrollY = 0 AND scrollY > 0.
+		do {
+			let driver = RealWindowTestDriver(size: NSSize(width: 300, height: 360))
+			defer { driver.teardown() }
+
+			var selectedEmojis: [String] = []
+			let popover = SidebarIconPickerPopover(
+				selectedIcon: .constant(""),
+				initialTab: .emoji,
+				onSelect: { emoji in selectedEmojis.append(emoji) }
+			)
+			let hosting = NSHostingView(rootView: popover)
+			hosting.frame = NSRect(x: 14, y: 10, width: SidebarIconPickerLayout.popoverWidth, height: 340)
+			let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 360))
+			container.addSubview(hosting)
+			driver.mount(container)
+			driver.pumpMainRunLoop(for: 0.02)
+			driver.flushLayoutAndDisplay()
+
+			guard let emojiDoc = RealWindowTestDriver.findSubview(named: "ArcEmojiGridDocumentNSView", in: hosting),
+			      let scrollView = emojiDoc.enclosingScrollView else {
+				preconditionFailure("SidebarIconPickerPopover(.emoji) must mount ArcEmojiGridDocumentNSView inside NSScrollView")
+			}
+			precondition(emojiDoc.isFlipped, "ArcEmojiGridDocumentNSView must be flipped")
+
+			// Compute exact geometric cell layout matching SidebarIconPickerLayout across all categories.
+			let cols = SidebarIconPickerLayout.emojiColumns
+			let cell = SidebarIconPickerLayout.emojiCellSize
+			let gap = SidebarIconPickerLayout.emojiSpacing
+			let originX = SidebarIconPickerLayout.emojiHorizontalInset
+			var expectedCells: [(emoji: String, rect: NSRect)] = []
+			var cursorY: CGFloat = 4
+			for category in SidebarEmojiCategory.allCases {
+				if category != .smileys {
+					cursorY += 4 + 22
+				}
+				let emojis = SidebarIconPickerCatalog.emojis(in: category).map(\.emoji)
+				for (idx, emoji) in emojis.enumerated() {
+					let r = idx / cols
+					let c = idx % cols
+					let rect = NSRect(
+						x: originX + CGFloat(c) * (cell + gap),
+						y: cursorY + CGFloat(r) * (cell + gap),
+						width: cell,
+						height: cell
+					)
+					expectedCells.append((emoji, rect))
+				}
+				let rowCount = (emojis.count + cols - 1) / cols
+				if rowCount > 0 {
+					cursorY += CGFloat(rowCount) * cell + CGFloat(max(0, rowCount - 1)) * gap + 6
+				}
+			}
+
+			let scrollOffsets: [CGFloat] = [0, 144, 660]
+			for scrollY in scrollOffsets {
+				let maxScrollY = max(0, emojiDoc.frame.height - scrollView.contentView.bounds.height)
+				let targetY = min(scrollY, maxScrollY)
+				scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+				scrollView.reflectScrolledClipView(scrollView.contentView)
+				driver.flushLayoutAndDisplay()
+				precondition(
+					abs(scrollView.contentView.bounds.origin.y - targetY) <= 0.5,
+					"Emoji scrollView must scroll cleanly to offset \(targetY)"
+				)
+
+				let visibleBounds = emojiDoc.visibleRect.insetBy(dx: 0, dy: 2)
+				let visibleCells = expectedCells.filter { visibleBounds.contains($0.rect) }
+				precondition(visibleCells.count >= 21, "Expected at least 3 full rows visible at scrollY=\(targetY), got \(visibleCells.count)")
+
+				// Clear hover for clean baseline bitmap of the current scroll viewport.
+				emojiDoc.mouseExited(with: driver.makeMouseEvent(type: .mouseExited, windowPoint: NSPoint(x: -50, y: -50), clickCount: 0))
+				let viewportBaseline = RealWindowTestDriver.captureDisplayBitmap(of: scrollView.contentView)
+
+				let probePositions: Set<Int> = [0, 6, visibleCells.count / 2, visibleCells.count - 1]
+				for (visIdx, expected) in visibleCells.enumerated() {
+					let centerInDoc = NSPoint(x: expected.rect.midX, y: expected.rect.midY)
+					let centerInWindow = driver.windowPoint(from: centerInDoc, in: emojiDoc)
+					let hit = driver.hitTest(windowPoint: centerInWindow)
+					precondition(
+						hit === emojiDoc,
+						"Emoji cell '\(expected.emoji)' at scrollY=\(targetY) must hit-test to ArcEmojiGridDocumentNSView"
+					)
+
+					// Real mouseMoved + pixel hover check on representative cells (0pt scroll drift!).
+					emojiDoc.mouseMoved(with: driver.makeMouseEvent(type: .mouseMoved, windowPoint: centerInWindow, clickCount: 0))
+					if probePositions.contains(visIdx) {
+						let hoveredViewport = RealWindowTestDriver.captureDisplayBitmap(of: scrollView.contentView)
+						let rectInClip = scrollView.contentView.convert(expected.rect, from: emojiDoc)
+						let cellDiff = RealWindowTestDriver.pixelDiffFraction(
+							between: viewportBaseline,
+							and: hoveredViewport,
+							rectInView: rectInClip.insetBy(dx: 2, dy: 2),
+							viewBounds: scrollView.contentView.bounds,
+							isFlipped: scrollView.contentView.isFlipped
+						)
+						precondition(
+							cellDiff > 0.10,
+							"Hovered emoji '\(expected.emoji)' at scrollY=\(targetY) must highlight exact cell rect (diff=\(cellDiff))"
+						)
+						let neighborIdx = (visIdx + 1 < visibleCells.count) ? (visIdx + 1) : (visIdx - 1)
+						let neighborRectInClip = scrollView.contentView.convert(visibleCells[neighborIdx].rect, from: emojiDoc)
+						let neighborDiff = RealWindowTestDriver.pixelDiffFraction(
+							between: viewportBaseline,
+							and: hoveredViewport,
+							rectInView: neighborRectInClip.insetBy(dx: 2, dy: 2),
+							viewBounds: scrollView.contentView.bounds,
+							isFlipped: scrollView.contentView.isFlipped
+						)
+						precondition(
+							neighborDiff < 0.01,
+							"Hovered emoji '\(expected.emoji)' at scrollY=\(targetY) must not bleed highlight into neighbor (diff=\(neighborDiff))"
+						)
+					}
+
+					// Real click must select the exact emoji under cursor with 0pt offset.
+					let countBefore = selectedEmojis.count
+					emojiDoc.mouseDown(with: driver.makeMouseEvent(type: .leftMouseDown, windowPoint: centerInWindow, clickCount: 1))
+					emojiDoc.mouseUp(with: driver.makeMouseEvent(type: .leftMouseUp, windowPoint: centerInWindow, clickCount: 1))
+					precondition(
+						selectedEmojis.count == countBefore + 1 && selectedEmojis.last == expected.emoji,
+						"Clicking emoji at scrollY=\(targetY) drifted: expected '\(expected.emoji)', got '\(selectedEmojis.last ?? "nil")'"
+					)
+				}
+			}
+		}
+	}
+
+	// MARK: - Invariant 5: Folder Drag Steady Scale & Space Bar Hysteresis
+
+	static func testInvariant5_FolderDragSteadyScaleAndSpaceBarHysteresis() {
+		// Part A: Lifted DragPreviewOverlay folder preview keeps constant 1.0 scale across all zones.
+		do {
+			let driver = RealWindowTestDriver(size: NSSize(width: 900, height: 640))
+			defer { driver.teardown() }
+
+			let overlay = DragPreviewOverlay()
+			defer { overlay.hideImmediately() }
+
+			let folderDescriptor = DragPreviewItemDescriptor(
+				favicon: nil,
+				iconName: "folder",
+				title: "Projects",
+				isFolder: true,
+				isFolderOpen: false,
+				folderTintHex: nil,
+				isFavorite: false,
+				activeTheme: .default,
+				isDark: false
+			)
+			let sourceFrame = NSRect(x: -19980, y: -19600, width: 220, height: 38)
+			let grabPoint = NSPoint(x: sourceFrame.minX + 44, y: sourceFrame.midY)
+			overlay.beginPreview(
+				in: driver.window,
+				descriptor: folderDescriptor,
+				initialStyle: .folderPill,
+				initialScaleContext: .standard,
+				sidebarWidth: 240,
+				favoriteCount: 3,
+				sourceFrameInScreen: sourceFrame,
+				grabPointInScreen: grabPoint,
+				currentCursorInScreen: grabPoint
+			)
+
+			func assertSteadyUnitScale(zone: String) {
+				precondition(
+					abs(overlay.currentCardScale - 1.0) < 0.001,
+					"Folder drag preview scale pumped in zone '\(zone)': currentCardScale=\(overlay.currentCardScale)"
+				)
+				if let cardLayer = overlay.canvasView?.cardLayer {
+					let decomposed = RealWindowTestDriver.decomposeTransform2D(cardLayer.transform)
+					precondition(
+						abs(decomposed.scaleX - 1.0) < 0.001 && abs(decomposed.scaleY - 1.0) < 0.001,
+						"Folder drag CALayer scale pumped in zone '\(zone)': (\(decomposed.scaleX), \(decomposed.scaleY))"
+					)
+				}
+			}
+
+			assertSteadyUnitScale(zone: "initial-lift")
+
+			let zoneTransitions: [(String, SidebarDragPreviewStyle, SidebarDragPreviewScaleContext, Int)] = [
+				("compact-drop-zone", .folderPill, .compactDropZone, 3),
+				("favorite-grid-zone", .favoriteTile, .morphedTile, 4),
+				("split-target-zone", .splitHalf, .splitTarget, 4),
+				("return-to-folder-pill", .folderPill, .standard, 3)
+			]
+			for (zoneName, style, scaleCtx, favCount) in zoneTransitions {
+				overlay.updateStyle(style, scaleContext: scaleCtx, favoriteCount: favCount)
+				let baseNow = CACurrentMediaTime()
+				for offset in [0.0, 0.03, 0.08, 0.15, 0.40] {
+					overlay.stepAnimation(now: baseNow + offset)
+					assertSteadyUnitScale(zone: "\(zoneName)@\(Int(offset * 1000))ms")
+				}
+			}
+		}
+
+		// Part B: Tier-3 SpaceBarView pointer drag sweep around midpoint boundary with hysteresis deadband.
+		do {
+			let driver = RealWindowTestDriver(size: NSSize(width: 200, height: 80))
+			defer { driver.teardown() }
+
+			let spy = RealUISidebarActionSpy()
+			let model = SidebarViewModel()
+			model.delegate = spy
+
+			let profileID = UUID()
+			let profile = ProfileRecord(id: profileID, engineKey: "main", name: "Main")
+			let spaces: [SidebarSpaceItem] = (0..<7).map { idx in
+				SidebarSpaceItem(
+					id: UUID(),
+					profileID: profileID,
+					profileName: profile.name,
+					name: "Space \(idx)",
+					iconName: "star",
+					theme: .default,
+					isActive: idx == 0
+				)
+			}
+			let activeSpace = SpaceRecord(
+				id: spaces[0].id,
+				profileID: profileID,
+				name: spaces[0].name,
+				iconName: spaces[0].iconName,
+				theme: .default,
+				sortOrder: 0
+			)
+			model.update(SidebarSnapshot(
+				activeSpace: activeSpace,
+				activeProfile: profile,
+				spaces: spaces,
+				profiles: [profile],
+				activeSpaceID: spaces[0].id,
+				activeTheme: .default,
+				animated: false
+			))
+
+			let spaceBar = SpaceBarView(frame: NSRect(x: 0, y: 0, width: 200, height: SpaceBarView.height))
+			spaceBar.bind(model: model)
+			driver.mount(spaceBar)
+			driver.flushLayoutAndDisplay()
+
+			// Confirm genuine Tier-3 dot compression is active (active space full-width, inactive spaces dots).
+			precondition(spaceBar.currentSlotFrames.count == 7, "Expected 7 Tier-3 Space slots")
+			precondition(!spaceBar.currentSlotFrames[0].compactAsDot, "Active Space slot 0 must stay full-sized in Tier 3")
+			for idx in 1..<7 {
+				precondition(spaceBar.currentSlotFrames[idx].compactAsDot, "Inactive Space slot \(idx) must collapse to dot in Tier 3")
+			}
+
+			let slot0 = spaceBar.currentSlotFrames[0].frame
+			let slot1 = spaceBar.currentSlotFrames[1].frame
+			let pairMid = (slot0.minX + slot1.maxX) * 0.5
+			let pairSpan = (slot0.width + slot1.width) * 0.5 + spaceBar.currentBarLayout.spacing
+			let deadbandHalf = pairSpan * SpaceBarView.spaceReorderHysteresisFraction
+
+			let startInTrack = NSPoint(x: slot0.midX, y: slot0.midY)
+			let startInWindow = driver.windowPoint(from: startInTrack, in: spaceBar.spacesTrackView)
+			spaceBar.mouseDown(with: driver.makeMouseEvent(type: .leftMouseDown, windowPoint: startInWindow, clickCount: 1))
+
+			// Sweep rightward past slot 0/1 midpoint + hysteresis to trigger first swap cleanly.
+			let swapThresholdX = pairMid + deadbandHalf + 2.0
+			var currentX = startInTrack.x
+			while currentX <= swapThresholdX {
+				currentX += 1.0
+				let pt = driver.windowPoint(from: NSPoint(x: currentX, y: slot0.midY), in: spaceBar.spacesTrackView)
+				spaceBar.mouseDragged(with: driver.makeMouseEvent(type: .leftMouseDragged, windowPoint: pt, clickCount: 1))
+			}
+
+			precondition(spaceBar.draggedSpaceID == spaces[0].id, "Dragging >=5pt must enter Space reorder drag")
+			precondition(
+				spaceBar.orderedSpaceIDs[1] == spaces[0].id && spaceBar.orderedSpaceIDs[0] == spaces[1].id,
+				"Sweeping past pair midpoint + hysteresis must swap Space 0 past Space 1"
+			)
+
+			// Dither pointer repeatedly across the midpoint inside the hysteresis deadband: ZERO oscillation!
+			let orderAfterFirstSwap = spaceBar.orderedSpaceIDs
+			let ditherAmplitude = max(0.5, deadbandHalf * 0.70)
+			let ditherOffsets: [CGFloat] = [
+				pairMid + ditherAmplitude,
+				pairMid,
+				pairMid - ditherAmplitude,
+				pairMid + ditherAmplitude * 0.5,
+				pairMid - ditherAmplitude * 0.8,
+				pairMid + ditherAmplitude * 0.9,
+				pairMid - ditherAmplitude * 0.9
+			]
+			var oscillationCount = 0
+			for targetCenterX in ditherOffsets {
+				let lockedHalfWidth = min(SpaceBarView.spaceButtonSize, spaceBar.spacesTrackView.bounds.width) * 0.5
+				let requiredTrackX = startInTrack.x + (targetCenterX - (spaceBar.dragStartSlotOriginX + lockedHalfWidth))
+				let pt = driver.windowPoint(from: NSPoint(x: requiredTrackX, y: slot0.midY), in: spaceBar.spacesTrackView)
+				spaceBar.mouseDragged(with: driver.makeMouseEvent(type: .leftMouseDragged, windowPoint: pt, clickCount: 1))
+				if spaceBar.orderedSpaceIDs != orderAfterFirstSwap {
+					oscillationCount += 1
+				}
+			}
+			precondition(
+				oscillationCount == 0,
+				"Hysteresis deadband must prevent ping-pong reorder oscillation around Tier-3 midpoint (oscillations=\(oscillationCount))"
+			)
+
+			// Moving decisively past the reverse hysteresis boundary swaps back cleanly once.
+			let lockedHalfWidth = min(SpaceBarView.spaceButtonSize, spaceBar.spacesTrackView.bounds.width) * 0.5
+			let reverseTargetCenterX = pairMid - deadbandHalf - 2.5
+			let reverseTrackX = startInTrack.x + (reverseTargetCenterX - (spaceBar.dragStartSlotOriginX + lockedHalfWidth))
+			let reversePt = driver.windowPoint(from: NSPoint(x: reverseTrackX, y: slot0.midY), in: spaceBar.spacesTrackView)
+			spaceBar.mouseDragged(with: driver.makeMouseEvent(type: .leftMouseDragged, windowPoint: reversePt, clickCount: 1))
+			precondition(
+				spaceBar.orderedSpaceIDs[0] == spaces[0].id,
+				"Moving decisively past reverse hysteresis threshold must swap Space 0 back to index 0"
+			)
+
+			// Sweep forward again and release mouseUp to verify commit & cleanup.
+			let finalForwardPt = driver.windowPoint(from: NSPoint(x: swapThresholdX + 2.0, y: slot0.midY), in: spaceBar.spacesTrackView)
+			spaceBar.mouseDragged(with: driver.makeMouseEvent(type: .leftMouseDragged, windowPoint: finalForwardPt, clickCount: 1))
+			spaceBar.mouseUp(with: driver.makeMouseEvent(type: .leftMouseUp, windowPoint: finalForwardPt, clickCount: 1))
+			precondition(spaceBar.draggedSpaceID == nil, "mouseUp must cleanly finish Space reorder drag")
+			precondition(spy.reorderedSpaceIDs.count == 1 && spy.reorderedSpaceIDs[0][1] == spaces[0].id, "Committing Space drag must persist reordered Space IDs")
+		}
+	}
+
+	// MARK: - Invariant 6: Command Bar Instant Presentation & 5-Seam CJK IME Protection
+
+	static func testInvariant6_CommandBarInstantPresentationAndFiveSeamCJKIME() {
+		let arcWindow = ArcWindow()
+		let driver = RealWindowTestDriver(existingWindow: arcWindow, size: NSSize(width: 1000, height: 700))
+		defer { driver.teardown() }
+
+		let layout = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		let commandBarDelegate = MockCommandBarDelegate()
+		let windowCommandSpy = RealUIWindowCommandSpy()
+		windowCommandSpy.onHandleEscape = { [weak layout] in
+			guard let layout, !layout.commandBar.isHidden else { return false }
+			layout.commandBar.dismiss()
+			return true
+		}
+		layout.commandBar.delegate = commandBarDelegate
+		arcWindow.commandDelegate = windowCommandSpy
+		driver.mount(layout)
+
+		// Present Command Bar and verify 100% instant presentation (zero entrance CAAnimation).
+		layout.overlayController.acquireFocusLock(.commandBar)
+		layout.commandBar.show(newTab: true, value: "arc", theme: .default)
+		driver.flushLayoutAndDisplay()
+		precondition(!layout.commandBar.isHidden, "CommandBarView must be immediately visible on show")
+		precondition(
+			!RealWindowTestDriver.hasAnyActiveAnimation(in: layout.commandBar),
+			"Command Bar entrance must have ZERO CoreAnimation on panel or container"
+		)
+
+		// Verify zero darkened full-window scrim: rendered bitmap outside panelFrame has alpha == 0.
+		let cmdRep = RealWindowTestDriver.captureDisplayBitmap(of: layout.commandBar)
+		let outsidePoints = [
+			NSPoint(x: 16, y: 16),
+			NSPoint(x: layout.commandBar.bounds.width - 16, y: 16),
+			NSPoint(x: 16, y: layout.commandBar.bounds.height - 16),
+			NSPoint(x: layout.commandBar.bounds.width - 16, y: layout.commandBar.bounds.height - 16)
+		]
+		for pt in outsidePoints {
+			precondition(!layout.commandBar.panelFrame.contains(pt), "Probe point must lie outside panelFrame")
+			let rgba = RealWindowTestDriver.samplePixel(
+				in: cmdRep,
+				at: pt,
+				viewBounds: layout.commandBar.bounds,
+				isFlipped: layout.commandBar.isFlipped
+			)
+			precondition(
+				rgba.a < 0.005,
+				"Command Bar must NOT render a darkened full-window scrim outside panelFrame (point \(pt) had alpha=\(rgba.a))"
+			)
+		}
+		let panelCenterAlpha = RealWindowTestDriver.maxAlpha(
+			in: cmdRep,
+			rectInView: layout.commandBar.panelFrame.insetBy(dx: 16, dy: 12),
+			viewBounds: layout.commandBar.bounds,
+			isFlipped: layout.commandBar.isFlipped
+		)
+		precondition(panelCenterAlpha > 0.25, "Command Bar panel must render visible content inside panelFrame")
+
+		// Locate the real OmnibarNSTextField and focus it to install the live NSTextView field editor.
+		precondition(
+			waitUntil { RealWindowTestDriver.findSubview(ofType: OmnibarNSTextField.self, in: layout.commandBar) != nil },
+			"CommandBarView must mount OmnibarNSTextField"
+		)
+		guard let omnibarField = RealWindowTestDriver.findSubview(ofType: OmnibarNSTextField.self, in: layout.commandBar) else {
+			preconditionFailure("Expected OmnibarNSTextField in CommandBarView")
+		}
+		_ = arcWindow.makeFirstResponder(omnibarField)
+		driver.pumpMainRunLoop(for: 0.01)
+		guard let fieldEditor = omnibarField.currentEditor() as? NSTextView else {
+			preconditionFailure("Focused OmnibarNSTextField must have an active NSTextView field editor")
+		}
+		precondition(arcWindow.firstResponder === fieldEditor, "ArcWindow firstResponder must be the OmnibarNSTextField editor")
+
+		// Set active CJK IME marked text (Pinyin composition buffer).
+		fieldEditor.setMarkedText(
+			"zhongwen",
+			selectedRange: NSRange(location: 8, length: 0),
+			replacementRange: NSRange(location: 0, length: (fieldEditor.string as NSString).length)
+		)
+		precondition(fieldEditor.hasMarkedText(), "Field editor must hold active IME marked text")
+		precondition(IMECompositionGuard.hasActiveMarkedText(in: arcWindow), "IMECompositionGuard must detect marked text in ArcWindow")
+		precondition(layout.overlayController.hasActiveMarkedText(), "WindowOverlayController must detect marked text")
+
+		// Seam check: IME-guarded local keyDown monitor passes through untouched during composition.
+		var monitorIntercepted = false
+		let monitorToken = layout.overlayController.installIMEGuardedKeyDownMonitor { event in
+			monitorIntercepted = true
+			return event
+		}
+		defer { layout.overlayController.removeKeyDownMonitor(monitorToken) }
+
+		// Dispatch real Escape (keyCode 53) through field delegate, performKeyEquivalent, and sendEvent.
+		let escEvent = driver.makeKeyEvent(keyCode: 53, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}")
+		let coordinatorEscHandled = omnibarField.delegate?.control?(
+			omnibarField,
+			textView: fieldEditor,
+			doCommandBy: #selector(NSResponder.cancelOperation(_:))
+		) ?? false
+		precondition(
+			!coordinatorEscHandled && !layout.commandBar.isHidden && !commandBarDelegate.dismissed,
+			"OmnibarTextField delegate must pass Escape through untouched during IME composition"
+		)
+		let escKeyEquivHandled = arcWindow.performKeyEquivalent(with: escEvent)
+		precondition(
+			!escKeyEquivHandled && !layout.commandBar.isHidden && !commandBarDelegate.dismissed && windowCommandSpy.escapeHandledCount == 0,
+			"ArcWindow.performKeyEquivalent(Escape) during active CJK IME marked text must NOT dismiss Command Bar"
+		)
+		arcWindow.sendEvent(escEvent)
+		precondition(
+			!layout.commandBar.isHidden && !commandBarDelegate.dismissed && windowCommandSpy.escapeHandledCount == 0,
+			"ArcWindow.sendEvent(Escape) during active CJK IME marked text must NOT dismiss Command Bar"
+		)
+
+		// Re-establish marked text before testing Return across all seams.
+		fieldEditor.setMarkedText(
+			"zhongwen",
+			selectedRange: NSRange(location: 8, length: 0),
+			replacementRange: NSRange(location: 0, length: (fieldEditor.string as NSString).length)
+		)
+		precondition(fieldEditor.hasMarkedText(), "Field editor must hold active IME marked text before Return test")
+
+		// Dispatch real Return (keyCode 36) through field delegate, performKeyEquivalent, and sendEvent.
+		let returnEvent = driver.makeKeyEvent(keyCode: 36, characters: "\r", charactersIgnoringModifiers: "\r")
+		let coordinatorReturnHandled = omnibarField.delegate?.control?(
+			omnibarField,
+			textView: fieldEditor,
+			doCommandBy: #selector(NSResponder.insertNewline(_:))
+		) ?? false
+		precondition(
+			!coordinatorReturnHandled && commandBarDelegate.submittedText == nil && !layout.commandBar.isHidden,
+			"OmnibarTextField delegate must pass Return through untouched during IME composition"
+		)
+		let returnKeyEquivHandled = arcWindow.performKeyEquivalent(with: returnEvent)
+		precondition(
+			!returnKeyEquivHandled && commandBarDelegate.submittedText == nil && !layout.commandBar.isHidden,
+			"ArcWindow.performKeyEquivalent(Return) during active CJK IME marked text must NOT prematurely submit"
+		)
+		arcWindow.sendEvent(returnEvent)
+		precondition(
+			commandBarDelegate.submittedText == nil && !layout.commandBar.isHidden,
+			"ArcWindow.sendEvent(Return) during active CJK IME marked text must NOT prematurely submit (submitted=\(commandBarDelegate.submittedText ?? "nil"))"
+		)
+		precondition(!monitorIntercepted, "IME-guarded monitor must not intercept events during composition")
+
+		// After committing composition (unmarkText), Return submits and Escape dismisses with ZERO exit animation.
+		fieldEditor.unmarkText()
+		let committedCJK = "\u{4E2D}\u{6587}"
+		fieldEditor.string = committedCJK
+		omnibarField.stringValue = committedCJK
+		layout.commandBar.model.text = committedCJK
+		precondition(!IMECompositionGuard.hasActiveMarkedText(in: arcWindow), "Unmarked text must clear IME composition guard")
+
+		let submittedAfterCommit = omnibarField.delegate?.control?(
+			omnibarField,
+			textView: fieldEditor,
+			doCommandBy: #selector(NSResponder.insertNewline(_:))
+		) ?? false
+		precondition(
+			submittedAfterCommit && commandBarDelegate.submittedText == committedCJK,
+			"Return after unmarking CJK text must submit committed query"
+		)
+
+		let escDismissed = arcWindow.performKeyEquivalent(with: escEvent)
+		precondition(
+			escDismissed && layout.commandBar.isHidden && commandBarDelegate.dismissed && windowCommandSpy.escapeHandledCount == 1,
+			"Escape after unmarking text must dismiss Command Bar cleanly"
+		)
+		precondition(
+			!RealWindowTestDriver.hasAnyActiveAnimation(in: layout.commandBar),
+			"Command Bar dismissal must have ZERO exit CoreAnimation"
+		)
+		layout.overlayController.releaseFocusLock(.commandBar, restoreWebFocusIfAppropriate: false)
+		precondition(layout.overlayController.focusLockOwners.isEmpty, "Command Bar cleanup must leave focusLockOwners empty")
+	}
+
+	// MARK: - Invariant 7: Modal Alert Constant-Scale Vertical Slide & Focus-Lock Cleanup
+
+	static func testInvariant7_ModalAlertConstantScaleVerticalSlideAndFocusLockCleanup() {
+		let previousReduceMotion = ArcMotion.reduceMotionOverride
+		let previousAllowHeadlessDismiss = ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting
+		ArcMotion.reduceMotionOverride = false
+		ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = true
+		defer {
+			ArcMotion.reduceMotionOverride = previousReduceMotion
+			ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = previousAllowHeadlessDismiss
+		}
+
+		let driver = RealWindowTestDriver(size: NSSize(width: 960, height: 640))
+		defer { driver.teardown() }
+
+		let layout = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+		driver.mount(layout)
+
+		let modalToken = UUID()
+		let folderID = UUID()
+		var cancelled = false
+		layout.overlayController.acquireFocusLock(.modal(modalToken))
+		precondition(layout.overlayController.focusLockOwners == [.modal(modalToken)], "Presenting modal must acquire focus lock")
+
+		guard let overlay = ArcModalPresenter.present(
+			in: driver.window,
+			id: .deleteFolder(folderID),
+			accessibilityIdentifier: "deleteFolderModal",
+			focusOverlayImmediately: true,
+			onConfirm: {},
+			onCancel: { cancelled = true },
+			content: { dismiss in
+				DeleteFolderModalView(onDelete: dismiss, onCancel: dismiss)
+			}
+		) else {
+			preconditionFailure("ArcModalPresenter.present must mount ArcModalOverlayHostView")
+		}
+
+		// Wait for the 1ms presentation timer to launch enter CoreAnimation on hostingView.layer.
+		guard let cardLayer = overlay.hostingView?.layer else {
+			preconditionFailure("Modal overlay must host a layer-backed SwiftUI card view")
+		}
+		precondition(
+			waitUntil(maxDuration: 0.1) {
+				RealWindowTestDriver.activeBasicAnimation(on: cardLayer, keyPath: "transform") != nil
+			},
+			"Modal alert entrance must attach vertical-slide transform animation"
+		)
+
+		// Sample entrance animation across 0..250ms: constant 1.0 scale, purely vertical monotonic slide.
+		let enterTimesMs: [Double] = [0, 25, 50, 100, 150, 200, 250]
+		var prevAbsTy = CGFloat.greatestFiniteMagnitude
+		for ms in enterTimesMs {
+			let t = ms / 1000.0
+			let transform = RealWindowTestDriver.evaluateTransformAnimation(on: cardLayer, at: t)
+			let d = RealWindowTestDriver.decomposeTransform2D(transform)
+			precondition(
+				abs(d.scaleX - 1.0) < 0.0001 && abs(d.scaleY - 1.0) < 0.0001,
+				"Modal entrance at t=\(Int(ms))ms violated constant 1.0 scale: (\(d.scaleX), \(d.scaleY))"
+			)
+			precondition(
+				abs(d.tx) < 0.0001,
+				"Modal entrance at t=\(Int(ms))ms must translate purely vertically (tx=\(d.tx))"
+			)
+			let absTy = abs(d.ty)
+			precondition(
+				absTy <= prevAbsTy + 0.001,
+				"Modal entrance vertical offset must decrease monotonically toward 0 (t=\(Int(ms))ms: \(absTy) > \(prevAbsTy))"
+			)
+			prevAbsTy = absTy
+			if ms == 0 {
+				precondition(abs(absTy - abs(ArcModalPalette.enterCardOffsetY)) <= 0.5, "Modal entrance must start offset by 32pt (got \(absTy))")
+			} else if ms == 250 {
+				precondition(absTy <= 0.01, "Modal entrance must settle at ty=0 by 250ms (got \(absTy))")
+			}
+		}
+
+		// Render real composited frame at t=250ms and verify card pixels render in window center.
+		let presentedRep = RealWindowTestDriver.captureAnimatedLayerBitmap(of: overlay, at: 0.25)
+		let centerRect = NSRect(
+			x: overlay.bounds.midX - 120,
+			y: overlay.bounds.midY - 60,
+			width: 240,
+			height: 120
+		)
+		let centerAlpha = RealWindowTestDriver.averageAlpha(
+			in: presentedRep,
+			rectInView: centerRect,
+			viewBounds: overlay.bounds,
+			isFlipped: overlay.isFlipped
+		)
+		precondition(centerAlpha > 0.7, "Presented modal alert card must render visibly in window center (alpha=\(centerAlpha))")
+
+		// Dismiss via ArcModalPresenter.cancelActiveModal and verify constant 1.0 scale on exit + zero focus-lock leaks.
+		let didCancel = ArcModalPresenter.cancelActiveModal(in: driver.window)
+		precondition(didCancel && cancelled, "Cancelling modal alert must invoke onCancel")
+		precondition(
+			RealWindowTestDriver.activeBasicAnimation(on: cardLayer, keyPath: "transform") != nil,
+			"Animated modal exit must attach vertical-slide transform animation"
+		)
+
+		var prevExitAbsTy: CGFloat = -1.0
+		for ms in enterTimesMs {
+			let t = ms / 1000.0
+			let transform = RealWindowTestDriver.evaluateTransformAnimation(on: cardLayer, at: t)
+			let d = RealWindowTestDriver.decomposeTransform2D(transform)
+			precondition(
+				abs(d.scaleX - 1.0) < 0.0001 && abs(d.scaleY - 1.0) < 0.0001,
+				"Modal exit at t=\(Int(ms))ms violated constant 1.0 scale: (\(d.scaleX), \(d.scaleY))"
+			)
+			precondition(abs(d.tx) < 0.0001, "Modal exit at t=\(Int(ms))ms must stay purely vertical (tx=\(d.tx))")
+			let absTy = abs(d.ty)
+			precondition(
+				absTy >= prevExitAbsTy - 0.001,
+				"Modal exit vertical offset must move monotonically away from 0 (t=\(Int(ms))ms: \(absTy) < \(prevExitAbsTy))"
+			)
+			prevExitAbsTy = absTy
+		}
+
+		// Finish dismissal synchronously and pump RunLoop to verify didDismissNotification releases all modal focus locks.
+		overlay.dismiss(animated: false)
+		driver.pumpMainRunLoop(for: 0.015)
+
+		precondition(!ArcModalPresenter.isPresented(in: driver.window), "Dismissed modal must no longer be active")
+		precondition(overlay.superview == nil, "Dismissed modal overlay must be removed from view hierarchy")
+		precondition(
+			layout.overlayController.focusLockOwners.isEmpty && !layout.overlayController.hasActiveFocusLock,
+			"Dismissing modal alert must release all focus locks without leaks (remaining: \(layout.overlayController.focusLockOwners))"
+		)
+	}
+}

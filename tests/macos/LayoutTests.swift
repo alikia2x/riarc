@@ -245,7 +245,32 @@ class HeadlessTestWindow: NSWindow {
 struct LayoutTests {
 	struct TestSuiteEntry {
 		let name: String
+		let aliases: [String]
 		let run: () -> Void
+
+		init(name: String, aliases: [String] = [], run: @escaping () -> Void) {
+			self.name = name
+			self.aliases = aliases
+			self.run = run
+		}
+
+		func matchesSuiteName(_ requestedLowercased: Set<String>) -> Bool {
+			if requestedLowercased.contains(name.lowercased()) {
+				return true
+			}
+			return aliases.contains { requestedLowercased.contains($0.lowercased()) }
+		}
+
+		func matchesFilter(_ loweredFilters: [String]) -> Bool {
+			let loweredName = name.lowercased()
+			if loweredFilters.contains(where: { loweredName.contains($0) }) {
+				return true
+			}
+			return aliases.contains { alias in
+				let loweredAlias = alias.lowercased()
+				return loweredFilters.contains(where: { loweredAlias.contains($0) })
+			}
+		}
 	}
 
 	private struct CLIOptions {
@@ -410,7 +435,12 @@ struct LayoutTests {
 		TestSuiteEntry(name: "Phase3BControllersTests", run: Phase3BControllersTests.runAll),
 		TestSuiteEntry(name: "Phase3BServicesTests", run: Phase3BServicesTests.runAll),
 		TestSuiteEntry(name: "Phase3CMultiWindowTests", run: Phase3CMultiWindowTests.runAll),
-		TestSuiteEntry(name: "Phase4APersistenceTests", run: Phase4APersistenceTests.runAll)
+		TestSuiteEntry(name: "Phase4APersistenceTests", run: Phase4APersistenceTests.runAll),
+		TestSuiteEntry(
+			name: "real-ui-invariants",
+			aliases: ["RealWindowUIInvariantTests"],
+			run: RealWindowUIInvariantTests.runAll
+		)
 	]
 
 	static func main() {
@@ -434,9 +464,8 @@ struct LayoutTests {
 			let requestedSuites = Set(options.suites.map { $0.lowercased() })
 			let loweredFilters = options.filters.map { $0.lowercased() }
 			selectedSuites = registeredSuites.filter { suite in
-				let loweredName = suite.name.lowercased()
-				let matchesSuite = requestedSuites.isEmpty || requestedSuites.contains(loweredName)
-				let matchesFilter = loweredFilters.isEmpty || loweredFilters.contains { loweredName.contains($0) }
+				let matchesSuite = requestedSuites.isEmpty || suite.matchesSuiteName(requestedSuites)
+				let matchesFilter = loweredFilters.isEmpty || suite.matchesFilter(loweredFilters)
 				return matchesSuite && matchesFilter
 			}
 			if selectedSuites.isEmpty {
