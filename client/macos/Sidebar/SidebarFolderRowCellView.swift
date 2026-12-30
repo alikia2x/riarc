@@ -19,6 +19,23 @@ enum FolderHoverBridgeGeometry {
 		return pointInTriangle(point, a: expandedApex, b: expandedTop, c: expandedBottom)
 	}
 
+	/// Original Arc's diagonal hover-aim corridor: moving rightward from the hovered folder row
+	/// toward the preview card within |dy/dx| <= 3.0 (~71.5 deg cone) and within 250 pt past the
+	/// sidebar edge locks hover so crossing adjacent sidebar rows never switches or dismisses.
+	static func isMovingTowardPreviewCard(
+		from previousPoint: NSPoint,
+		to currentPoint: NSPoint,
+		sidebarRightEdgeX: CGFloat,
+		maxSlope: CGFloat = 3.0,
+		maxReachPastSidebar: CGFloat = 250.0
+	) -> Bool {
+		let dx = currentPoint.x - previousPoint.x
+		guard dx > 0.25 else { return false }
+		guard currentPoint.x < sidebarRightEdgeX + maxReachPastSidebar else { return false }
+		let dy = abs(currentPoint.y - previousPoint.y)
+		return (dy / dx) <= maxSlope
+	}
+
 	private static func sign(_ p1: NSPoint, _ p2: NSPoint, _ p3: NSPoint) -> CGFloat {
 		(p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
 	}

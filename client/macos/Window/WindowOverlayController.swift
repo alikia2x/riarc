@@ -451,7 +451,7 @@ final class WindowOverlayController {
 		guard commandBar.isHidden, inlineURLBar.isHidden else {
 			return true
 		}
-		if !folderPreviewOverlay.isHidden {
+		if folderPreviewOverlay.isEffectivelyVisible {
 			let windowPoint = host.convert(localPoint, to: nil)
 			if folderPreviewOverlay.containsWindowPoint(windowPoint) {
 				return true
@@ -473,7 +473,7 @@ final class WindowOverlayController {
 		if !inlineURLBar.isHidden, owningControl.isDescendant(of: inlineURLBar) {
 			return true
 		}
-		if !folderPreviewOverlay.isHidden,
+		if folderPreviewOverlay.isEffectivelyVisible,
 		   owningControl.isDescendant(of: folderPreviewOverlay),
 		   folderPreviewOverlay.containsWindowPoint(windowPoint) {
 			return true
@@ -509,13 +509,15 @@ final class WindowOverlayController {
 		folderPreviewOverlay.onHoverChanged = { [weak sidebar] hovered in
 			sidebar?.model.folderPreviewCardHoverChanged(hovered)
 		}
-		folderPreviewOverlay.onSearchFocusChanged = { [weak self, weak sidebar] focused in
-			sidebar?.model.folderPreviewSearchFocusChanged(focused)
+		folderPreviewOverlay.onSearchFocusChanged = { [weak self] focused in
 			if focused {
 				self?.acquireFocusLock(.folderPreviewSearch)
 			} else {
 				self?.releaseFocusLock(.folderPreviewSearch, restoreWebFocusIfAppropriate: false)
 			}
+		}
+		folderPreviewOverlay.onSearchPinChanged = { [weak sidebar] pinned in
+			sidebar?.model.folderPreviewSearchFocusChanged(pinned)
 		}
 		folderPreviewOverlay.onDidDismissWithFocus = { [weak self, weak sidebar] in
 			guard let self else { return }
@@ -531,14 +533,14 @@ final class WindowOverlayController {
 		}
 		folderPreviewOverlay.onSelectTab = { [weak self, weak sidebar] tabID in
 			guard let self, let sidebar else { return }
-			self.folderPreviewOverlay.hide(restoreFocus: false)
+			self.folderPreviewOverlay.hide(restoreFocus: false, animated: false)
 			self.releaseFocusLock(.folderPreviewSearch, restoreWebFocusIfAppropriate: false)
 			sidebar.model.dismissFolderPreview()
 			sidebar.model.selectItem(id: tabID)
 		}
 		folderPreviewOverlay.onRequestDismiss = { [weak self, weak sidebar] restoreFocus in
 			guard let self, let sidebar else { return }
-			self.folderPreviewOverlay.hide(restoreFocus: restoreFocus)
+			self.folderPreviewOverlay.hide(restoreFocus: restoreFocus, animated: true)
 			sidebar.model.dismissFolderPreview()
 		}
 		inlineURLBar.onOutsideMouseDown = { [weak sidebar] windowPoint in

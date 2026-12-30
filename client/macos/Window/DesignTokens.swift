@@ -46,7 +46,7 @@ enum DesignTokens {
 		static let splitTabTitleSize: CGFloat = 12.5
 		static let dividerActionSize: CGFloat = 11
 		static let findBarInputSize: CGFloat = 13
-		static let folderPreviewSearchSize: CGFloat = 13.5
+		static let folderPreviewSearchSize: CGFloat = 13
 		static let inlineURLInputSize: CGFloat = 14
 		static let commandBarInputSize: CGFloat = 18
 	}
@@ -61,11 +61,11 @@ enum DesignTokens {
 		static let inlineURLBarCornerRadius: CGFloat = 14
 		static let inlineURLBarCompactWidth: CGFloat = 340
 		static let inlineURLBarPreferredWidth: CGFloat = 520
-		static let folderPreviewCardWidth: CGFloat = 278
+		static let folderPreviewCardWidth: CGFloat = 240
 		static let folderPreviewCardRadius: CGFloat = 12
-		static let folderPreviewSearchBarHeight: CGFloat = 42
-		static let folderPreviewRowHeight: CGFloat = 48
-		static let folderPreviewMaxCardHeight: CGFloat = 356
+		static let folderPreviewSearchBarHeight: CGFloat = 48
+		static let folderPreviewRowHeight: CGFloat = 44
+		static let folderPreviewMaxCardHeight: CGFloat = 320
 		static let toastAnchorEdgeInset: CGFloat = 14
 		static let toastShareButtonCornerRadius: CGFloat = 8.5
 	}

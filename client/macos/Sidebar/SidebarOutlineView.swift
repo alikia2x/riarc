@@ -35,6 +35,7 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	var hoveredRowIndex: Int = -1
 	var hoveredFolderID: UUID?
 	var bridgeApexInWindow: NSPoint?
+	var lastMouseWindowPoint: NSPoint?
 	var bridgeHoldTimer: Timer?
 	private var hoverTrackingArea: NSTrackingArea?
 	private var flagsChangedMonitor: Any?

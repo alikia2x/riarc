@@ -57,6 +57,7 @@ enum RealWindowUIInvariantTests {
 		testInvariant12_PeekActionRailClickHitsButtonInsteadOfBackdrop()
 		testInvariant13_InlineRenameResignsFirstResponderOnEnterAndEscape()
 		testInvariant14_ExpandedFolderNeverWidensOutlineOrClipsRowPills()
+		testInvariant15_FolderHoverPreviewAppearanceDwellCorridorAndPopOutAnimation()
 	}
 
 	// MARK: - Fixtures
@@ -2146,5 +2147,295 @@ enum RealWindowUIInvariantTests {
 				)
 			}
 		}
+	}
+
+	// MARK: - Invariant 15: Folder Hover Preview Neutral Appearance, Deliberate Dwell, Corridor & Left-Center Pop-Out Animation
+
+	static func testInvariant15_FolderHoverPreviewAppearanceDwellCorridorAndPopOutAnimation() {
+		let previousReduceMotion = ArcMotion.reduceMotionOverride
+		ArcMotion.reduceMotionOverride = false
+		defer { ArcMotion.reduceMotionOverride = previousReduceMotion }
+
+		let driver = RealWindowTestDriver(size: NSSize(width: 960, height: 700))
+		defer { driver.teardown() }
+
+		let host = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 700))
+		host.wantsLayer = true
+		let overlay = SidebarFolderPreviewOverlayView(frame: host.bounds)
+		overlay.allowsOffscreenAnimationForTesting = true
+		host.addSubview(overlay)
+		driver.mount(host)
+
+		let now = Date()
+		var folderAChildren: [SidebarTreeNode] = []
+		for idx in 0..<7 {
+			let created = now.addingTimeInterval(TimeInterval(-(idx + 1) * 3600))
+			folderAChildren.append(
+				SidebarTreeNode(
+					id: UUID(),
+					kind: .tab,
+					title: "Design Specification Part \(idx + 1)",
+					urlString: "https://example.com/spec/\(idx)",
+					isLive: idx == 0,
+					depth: 1,
+					section: .pinned,
+					createdAt: created
+				)
+			)
+		}
+		let folderA = SidebarTreeNode(
+			id: UUID(),
+			kind: .folder,
+			title: "Docs",
+			isCollapsed: true,
+			depth: 0,
+			section: .pinned,
+			children: folderAChildren
+		)
+		let folderB = SidebarTreeNode(
+			id: UUID(),
+			kind: .folder,
+			title: "Archive",
+			isCollapsed: true,
+			depth: 0,
+			section: .pinned,
+			children: [
+				SidebarTreeNode(
+					id: UUID(),
+					kind: .tab,
+					title: "Quarterly Notes",
+					urlString: "https://example.com/notes",
+					isLive: false,
+					depth: 1,
+					section: .pinned,
+					createdAt: Date().addingTimeInterval(-86_400)
+				),
+			]
+		)
+
+		// (a) Neutral macOS System Light (#FFFFFF) / Dark (#212222) surface independent of tinted Space theme.
+		let sageGreenDarkFlagTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.675, green: 0.737, blue: 0.682, alpha: 1.0)],
+			intensityFactor: 0.9,
+			noiseFactor: 0.04,
+			isVibrant: true,
+			appearance: "dark"
+		)
+
+		driver.window.appearance = NSAppearance(named: .aqua)
+		overlay.present(folder: folderA, theme: sageGreenDarkFlagTheme, sidebarRightX: 248, rowMidYFromTop: 340, animated: true)
+		driver.flushLayoutAndDisplay()
+
+		let lightBG = BrowserAppearance.resolveSRGB(
+			NSColor(cgColor: overlay.contentBackgroundLayer?.backgroundColor ?? NSColor.clear.cgColor) ?? .clear,
+			appearance: NSAppearance(named: .aqua)
+		)
+		precondition(
+			abs(lightBG.redComponent - 1.0) < 0.01
+				&& abs(lightBG.greenComponent - 1.0) < 0.01
+				&& abs(lightBG.blueComponent - 1.0) < 0.01,
+			"Light-mode folder preview must stay pure white #FFFFFF even over sage-green Space theme (got r=\(lightBG.redComponent), g=\(lightBG.greenComponent), b=\(lightBG.blueComponent))"
+		)
+
+		// (b) Outer border, Dark inner rim, drop shadow, -4pt sidebar overlap, and -40pt tracking bridge.
+		guard let panelLayer = overlay.panelLayer else {
+			preconditionFailure("Folder preview panel must have a live CALayer")
+		}
+		precondition(
+			overlay.outerBorderOverlayLayer.borderWidth > 0
+				&& overlay.outerBorderOverlayLayer.borderColor != nil
+				&& (overlay.outerBorderOverlayLayer.borderColor?.alpha ?? 0) > 0.25,
+			"Folder preview must render a crisp outer border in Light mode"
+		)
+		precondition(
+			overlay.innerBorderOverlayLayer.isHidden,
+			"Light-mode folder preview inner highlight border must remain hidden"
+		)
+		precondition(
+			panelLayer.shadowOpacity >= 0.35 && panelLayer.shadowRadius >= 14.0 && panelLayer.shadowOffset.height < 0,
+			"Folder preview must render downward drop shadow (opacity=\(panelLayer.shadowOpacity), radius=\(panelLayer.shadowRadius), offset=\(panelLayer.shadowOffset))"
+		)
+		precondition(
+			abs(overlay.panelFrame.minX - 244.0) <= 1.0,
+			"Folder preview must overlap sidebar right edge by -4pt (minX=\(overlay.panelFrame.minX), sidebarRightX=248)"
+		)
+		if let trackingRect = overlay.currentPanelTrackingRect {
+			precondition(
+				trackingRect.minX <= -39.5 && trackingRect.width >= overlay.panelFrame.width + 39.5,
+				"Folder preview NSTrackingArea must extend 40pt leftward across the sidebar seam (got \(trackingRect))"
+			)
+		} else {
+			preconditionFailure("Folder preview must install an NSTrackingArea")
+		}
+
+		// (d) Left-center anchored pop-out scale (< 1.0 -> 1.0) + opacity (0 -> 1) without frame jump.
+		precondition(
+			abs(panelLayer.anchorPoint.x - 0.0) < 0.001 && abs(panelLayer.anchorPoint.y - 0.5) < 0.01,
+			"Unclamped folder preview must anchor at left-center (0, 0.5) (got \(panelLayer.anchorPoint))"
+		)
+		precondition(
+			abs(panelLayer.frame.minX - overlay.panelFrame.minX) <= 0.5
+				&& abs(panelLayer.frame.minY - overlay.panelFrame.minY) <= 0.5
+				&& abs(panelLayer.frame.width - overlay.panelFrame.width) <= 0.5
+				&& abs(panelLayer.frame.height - overlay.panelFrame.height) <= 0.5,
+			"Adjusted CALayer anchorPoint must not jump panel layer frame (layer=\(panelLayer.frame), panel=\(overlay.panelFrame))"
+		)
+		guard let scaleAnim = panelLayer.animation(forKey: SidebarFolderPreviewOverlayView.popInScaleAnimationKey) as? CABasicAnimation,
+		      let opacityAnim = panelLayer.animation(forKey: SidebarFolderPreviewOverlayView.popInOpacityAnimationKey) as? CABasicAnimation else {
+			preconditionFailure("Presenting folder preview must attach both scale and opacity pop-out animations")
+		}
+		if let fromTransform = (scaleAnim.fromValue as? NSValue)?.caTransform3DValue {
+			precondition(
+				fromTransform.m11 < 0.99 && fromTransform.m11 >= 0.85,
+				"Pop-out animation must scale up from < 1.0 (got m11=\(fromTransform.m11))"
+			)
+		} else {
+			preconditionFailure("Scale animation must animate CATransform3D fromValue")
+		}
+		precondition(
+			((opacityAnim.fromValue as? NSNumber)?.floatValue ?? 1.0) < 0.1
+				&& ((opacityAnim.toValue as? NSNumber)?.floatValue ?? 0.0) > 0.99,
+			"Pop-out animation must animate opacity from 0 to 1"
+		)
+
+		// Verify Dark mode surface (#212222) and Dark inner border regardless of bright light Space theme.
+		let brightLightTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.95, green: 0.92, blue: 0.86, alpha: 1.0)],
+			intensityFactor: 0.85,
+			noiseFactor: 0.04,
+			isVibrant: false,
+			appearance: "light"
+		)
+		driver.window.appearance = NSAppearance(named: .darkAqua)
+		overlay.applyTheme(brightLightTheme)
+		driver.flushLayoutAndDisplay()
+		let darkBG = BrowserAppearance.resolveSRGB(
+			NSColor(cgColor: overlay.contentBackgroundLayer?.backgroundColor ?? NSColor.clear.cgColor) ?? .clear,
+			appearance: NSAppearance(named: .darkAqua)
+		)
+		precondition(
+			abs(darkBG.redComponent - 0.129) < 0.015
+				&& abs(darkBG.greenComponent - 0.133) < 0.015
+				&& abs(darkBG.blueComponent - 0.133) < 0.015,
+			"Dark-mode folder preview must stay neutral #212222 even over a light Space theme (got r=\(darkBG.redComponent), g=\(darkBG.greenComponent), b=\(darkBG.blueComponent))"
+		)
+		precondition(
+			!overlay.innerBorderOverlayLayer.isHidden
+				&& (overlay.innerBorderOverlayLayer.borderColor?.alpha ?? 0) > 0.18,
+			"Dark-mode folder preview must show white inner highlight border"
+		)
+
+		// Verify dismiss animation reverses cleanly and re-showing mid-dismiss cancels exit cleanly.
+		overlay.hide(restoreFocus: false, animated: true)
+		precondition(overlay.isDismissing, "Animated hide must enter dismissing state")
+		precondition(
+			panelLayer.animation(forKey: SidebarFolderPreviewOverlayView.dismissScaleAnimationKey) != nil
+				&& panelLayer.animation(forKey: SidebarFolderPreviewOverlayView.dismissOpacityAnimationKey) != nil,
+			"Animated dismiss must attach reverse scale + opacity animations"
+		)
+		overlay.present(folder: folderA, theme: sageGreenDarkFlagTheme, sidebarRightX: 248, rowMidYFromTop: 60, animated: true)
+		driver.flushLayoutAndDisplay()
+		precondition(overlay.isEffectivelyVisible && !overlay.isDismissing, "Re-showing mid-dismiss must cancel exit cleanly")
+		precondition(
+			overlay.panelAnchorNormalizedY > 0.80,
+			"Top-clamped folder preview must dynamically align left-edge anchor toward top folder row (got y=\(overlay.panelAnchorNormalizedY))"
+		)
+		precondition(
+			abs(panelLayer.frame.minX - overlay.panelFrame.minX) <= 0.5
+				&& abs(panelLayer.frame.minY - overlay.panelFrame.minY) <= 0.5,
+			"Clamped anchor must not corrupt layer frame geometry"
+		)
+
+		// Reduce Motion must present/dismiss instantaneously without animations.
+		ArcMotion.reduceMotionOverride = true
+		overlay.hide(restoreFocus: false, animated: true)
+		precondition(overlay.isHidden && !overlay.isDismissing, "Reduce Motion hide must finish immediately")
+		overlay.present(folder: folderA, theme: sageGreenDarkFlagTheme, sidebarRightX: 248, rowMidYFromTop: 340, animated: true)
+		precondition(
+			panelLayer.animation(forKey: SidebarFolderPreviewOverlayView.popInScaleAnimationKey) == nil,
+			"Reduce Motion present must skip scale animation"
+		)
+		ArcMotion.reduceMotionOverride = false
+
+		// (c) Deliberate non-aggressive hover dwell (does not open at t=0 or t=100ms, cancels on leave, opens after dwell).
+		let model = SidebarViewModel()
+		let profile = ProfileRecord(id: UUID(), engineKey: "main", name: "Main")
+		let space = makeSpace(profileID: profile.id, name: "Main")
+		model.update(SidebarSnapshot(
+			activeSpace: space,
+			activeProfile: profile,
+			spaces: [SidebarSpaceItem(id: space.id, profileID: profile.id, profileName: profile.name, name: space.name, iconName: space.iconName, theme: sageGreenDarkFlagTheme, isActive: true)],
+			profiles: [profile],
+			activeSpaceID: space.id,
+			activeTheme: sageGreenDarkFlagTheme,
+			pinnedNodes: [folderA, folderB],
+			todayNodes: [],
+			animated: false
+		))
+
+		model.folderRowHoverChanged(folderID: folderA.id, isCollapsed: true, hovered: true, rowMidYFromTop: 220)
+		precondition(model.hoveredFolderPreview == nil, "Hover preview must not pop open immediately at t=0")
+		driver.pumpMainRunLoop(for: 0.12)
+		precondition(model.hoveredFolderPreview == nil, "Hover preview must not pop open at t=120ms before deliberate 380ms dwell")
+
+		// Leaving before dwell completes must cancel cleanly so passing across folders never flashes popups.
+		model.folderRowHoverChanged(folderID: folderA.id, isCollapsed: true, hovered: false)
+		driver.pumpMainRunLoop(for: 0.35)
+		precondition(model.hoveredFolderPreview == nil, "Leaving folder before dwell completes must cancel pending popup")
+
+		// Deliberate dwell opens preview after ~380ms.
+		model.folderRowHoverChanged(folderID: folderA.id, isCollapsed: true, hovered: true, rowMidYFromTop: 220)
+		precondition(
+			waitUntil(maxDuration: 0.65, step: 0.01) { model.hoveredFolderPreview?.folderID == folderA.id },
+			"Hover preview must open after deliberate 380ms dwell"
+		)
+
+		// Switching to another collapsed folder while open uses crisp 160ms switch dwell (not instant).
+		model.folderRowHoverChanged(folderID: folderA.id, isCollapsed: true, hovered: false)
+		model.folderRowHoverChanged(folderID: folderB.id, isCollapsed: true, hovered: true, rowMidYFromTop: 260)
+		precondition(model.hoveredFolderPreview?.folderID == folderA.id, "Switching folders must wait for crisp switch dwell")
+		precondition(
+			waitUntil(maxDuration: 0.35, step: 0.01) { model.hoveredFolderPreview?.folderID == folderB.id },
+			"Switching to another collapsed folder must settle after ~160ms switch dwell"
+		)
+
+		// Search focus pin keeps preview open even after leaving row/card.
+		model.folderPreviewSearchFocusChanged(true)
+		model.folderRowHoverChanged(folderID: folderB.id, isCollapsed: true, hovered: false)
+		driver.pumpMainRunLoop(for: 0.12)
+		precondition(model.hoveredFolderPreview?.folderID == folderB.id, "Active search focus must keep folder preview open")
+		model.folderPreviewSearchFocusChanged(false)
+		precondition(
+			waitUntil(maxDuration: 0.25, step: 0.01) { model.hoveredFolderPreview == nil },
+			"Releasing search focus while outside folder and card must dismiss preview cleanly"
+		)
+
+		// Diagonal safe corridor verifies rightward aim cone (|dy/dx| <= 3.0) vs vertical/leftward motion.
+		precondition(
+			FolderHoverBridgeGeometry.isMovingTowardPreviewCard(
+				from: NSPoint(x: 120, y: 300),
+				to: NSPoint(x: 140, y: 340),
+				sidebarRightEdgeX: 248
+			),
+			"Diagonal rightward motion within |dy/dx| <= 3.0 must stay inside safe corridor"
+		)
+		precondition(
+			!FolderHoverBridgeGeometry.isMovingTowardPreviewCard(
+				from: NSPoint(x: 120, y: 300),
+				to: NSPoint(x: 120, y: 340),
+				sidebarRightEdgeX: 248
+			),
+			"Pure vertical motion between sidebar rows must exit safe corridor immediately"
+		)
+		precondition(
+			!FolderHoverBridgeGeometry.isMovingTowardPreviewCard(
+				from: NSPoint(x: 140, y: 300),
+				to: NSPoint(x: 120, y: 310),
+				sidebarRightEdgeX: 248
+			),
+			"Leftward motion away from card must exit safe corridor immediately"
+		)
 	}
 }

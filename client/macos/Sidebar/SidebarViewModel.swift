@@ -666,6 +666,12 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var draggedItemSourceSpaceID: UUID?
 	private(set) var lastDragDidCommit = false
 	static let defaultSpaceSlideDuration: TimeInterval = 0.30
+	static let defaultFolderPreviewOpenDelay: TimeInterval = 0.38
+	static let defaultFolderPreviewSwitchDelay: TimeInterval = 0.16
+	static let defaultFolderPreviewDismissDelay: TimeInterval = 0.04
+	var folderPreviewOpenDelay: TimeInterval = defaultFolderPreviewOpenDelay
+	var folderPreviewSwitchDelay: TimeInterval = defaultFolderPreviewSwitchDelay
+	var folderPreviewDismissDelay: TimeInterval = defaultFolderPreviewDismissDelay
 	var favoritesZoneCollapseDelay: TimeInterval = 0.18
 	var libraryHoverDismissDelay: TimeInterval = 0.16
 	var spaceSpringLoadDelay: TimeInterval = 0.20
@@ -2076,21 +2082,22 @@ final class SidebarViewModel: ObservableObject {
 			let resolvedY = folderRowMidY(for: folderID) ?? rowMidYFromTop ?? 220
 			let anchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: resolvedY)
 			if hoveredFolderPreview?.folderID == folderID {
-				hoveredFolderPreview = anchor
-				onFolderPreviewChanged?(anchor)
-				return
-			}
-			if hoveredFolderPreview != nil {
+				pendingPreviewFolderID = nil
 				previewOpenTimer?.invalidate()
 				previewOpenTimer = nil
-				pendingPreviewFolderID = nil
 				hoveredFolderPreview = anchor
 				onFolderPreviewChanged?(anchor)
 				return
 			}
+			// Require a deliberate initial dwell (380ms) so sweeping across folders never flashes
+			// popups, and a crisp shorter switch dwell (160ms) when another preview is already open.
+			if pendingPreviewFolderID == folderID && previewOpenTimer != nil {
+				return
+			}
+			let dwellDelay = hoveredFolderPreview == nil ? folderPreviewOpenDelay : folderPreviewSwitchDelay
 			pendingPreviewFolderID = folderID
 			previewOpenTimer?.invalidate()
-			previewOpenTimer = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
+			let timer = Timer(timeInterval: dwellDelay, repeats: false) { [weak self] _ in
 				guard let self,
 				      self.pendingPreviewFolderID == folderID,
 				      self.hoveredFolderRowID == folderID,
@@ -2100,11 +2107,15 @@ final class SidebarViewModel: ObservableObject {
 				      let folder = self.node(for: folderID),
 				      folder.kind == .folder,
 				      folder.isCollapsed else { return }
+				self.pendingPreviewFolderID = nil
+				self.previewOpenTimer = nil
 				let latestY = self.folderRowMidY(for: folderID) ?? anchor.rowMidYFromTop
 				let latestAnchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: latestY)
 				self.hoveredFolderPreview = latestAnchor
 				self.onFolderPreviewChanged?(latestAnchor)
 			}
+			RunLoop.main.add(timer, forMode: .common)
+			previewOpenTimer = timer
 		} else {
 			if hoveredFolderRowID == folderID {
 				hoveredFolderRowID = nil
@@ -2185,14 +2196,17 @@ final class SidebarViewModel: ObservableObject {
 			&& !isPointerInFolderPreviewBridge
 			&& !isFolderPreviewSearchFocused else { return }
 		previewDismissTimer?.invalidate()
-		previewDismissTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: false) { [weak self] _ in
+		let timer = Timer(timeInterval: folderPreviewDismissDelay, repeats: false) { [weak self] _ in
 			guard let self,
 			      self.hoveredFolderRowID == nil,
 			      !self.isPointerInPreviewCard,
 			      !self.isPointerInFolderPreviewBridge,
 			      !self.isFolderPreviewSearchFocused else { return }
+			self.previewDismissTimer = nil
 			self.dismissFolderPreview(restoreFocus: true)
 		}
+		RunLoop.main.add(timer, forMode: .common)
+		previewDismissTimer = timer
 	}
 
 	func addToSplit(_ itemID: UUID, with targetItemID: UUID) {

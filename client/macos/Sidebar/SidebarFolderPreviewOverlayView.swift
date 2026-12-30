@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 enum SidebarFolderPreviewLogic {
@@ -43,6 +44,76 @@ enum SidebarFolderPreviewLogic {
 	}
 }
 
+/// Pure neutral macOS System Light/Dark palette matching Original Arc's PreviewView
+/// and PopoverBackgroundView, completely independent of Space theme color or appearance.
+struct FolderPreviewPalette: Equatable {
+	let isDark: Bool
+
+	var background: NSColor {
+		isDark
+			? NSColor(srgbRed: 0.129, green: 0.133, blue: 0.133, alpha: 1.0)
+			: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+	}
+
+	var outerBorder: NSColor {
+		isDark
+			? NSColor.black.withAlphaComponent(0.90)
+			: NSColor.black.withAlphaComponent(0.34)
+	}
+
+	var innerBorder: NSColor {
+		isDark
+			? NSColor.white.withAlphaComponent(0.23)
+			: NSColor.clear
+	}
+
+	var basePrimary: NSColor {
+		isDark ? NSColor.white : NSColor.black
+	}
+
+	var primaryText: NSColor {
+		isDark
+			? NSColor(white: 1.0, alpha: 0.94)
+			: NSColor(white: 0.0, alpha: 0.86)
+	}
+
+	var timestampText: NSColor {
+		isDark
+			? NSColor(white: 1.0, alpha: 0.50)
+			: NSColor(white: 0.0, alpha: 0.50)
+	}
+
+	var searchIcon: NSColor {
+		isDark
+			? NSColor(white: 1.0, alpha: 0.55)
+			: NSColor(white: 0.0, alpha: 0.55)
+	}
+
+	var searchPlaceholder: NSColor {
+		isDark
+			? NSColor(white: 1.0, alpha: 0.45)
+			: NSColor(white: 0.0, alpha: 0.44)
+	}
+
+	var divider: NSColor {
+		basePrimary.withAlphaComponent(0.13)
+	}
+
+	var rowHoverOrSelectedFill: NSColor {
+		basePrimary.withAlphaComponent(0.08)
+	}
+
+	var rowHoverAndSelectedFill: NSColor {
+		basePrimary.withAlphaComponent(0.16)
+	}
+
+	var faviconTint: NSColor {
+		isDark
+			? NSColor(white: 1.0, alpha: 0.60)
+			: NSColor(white: 0.0, alpha: 0.55)
+	}
+}
+
 final class SidebarFolderPreviewModel: ObservableObject {
 	@Published var folderID: UUID?
 	@Published var folderTitle: String = ""
@@ -56,8 +127,9 @@ final class SidebarFolderPreviewModel: ObservableObject {
 		}
 	}
 	@Published var selectedIndex: Int = 0
+	@Published var hoveredRowID: UUID?
 	@Published var keyboardSelectionToken: Int = 0
-	@Published var colors: BrowserColors = BrowserColors(isDark: false)
+	@Published var palette: FolderPreviewPalette = FolderPreviewPalette(isDark: false)
 	@Published var presentationToken: Int = 0
 
 	var onSelectTab: ((UUID) -> Void)?
@@ -65,6 +137,7 @@ final class SidebarFolderPreviewModel: ObservableObject {
 	var onFieldReady: ((NSTextField) -> Void)?
 	var onWillFocusSearch: ((NSResponder?) -> Void)?
 	var onSearchFocusChanged: ((Bool) -> Void)?
+	var onSearchUserInteracted: (() -> Void)?
 	var onContentSizeChanged: (() -> Void)?
 
 	var filteredTabs: [SidebarTreeNode] {
@@ -84,6 +157,7 @@ final class SidebarFolderPreviewModel: ObservableObject {
 		if resetQuery {
 			query = ""
 			selectedIndex = 0
+			hoveredRowID = nil
 			presentationToken &+= 1
 		} else {
 			clampSelection()
@@ -119,19 +193,42 @@ final class SidebarFolderPreviewModel: ObservableObject {
 final class SidebarFolderPreviewOverlayView: NSView {
 	static let cardWidth: CGFloat = DesignTokens.Overlay.folderPreviewCardWidth
 	static let cardRadius: CGFloat = DesignTokens.Overlay.folderPreviewCardRadius
+	static let innerBorderRadius: CGFloat = 11.0
 	static let searchBarHeight: CGFloat = DesignTokens.Overlay.folderPreviewSearchBarHeight
 	static let rowHeight: CGFloat = DesignTokens.Overlay.folderPreviewRowHeight
 	static let maxCardHeight: CGFloat = DesignTokens.Overlay.folderPreviewMaxCardHeight
+	static let maxListHeight: CGFloat = maxCardHeight - searchBarHeight
+	static let listOuterPadding: CGFloat = 4.0
+	static let rowSpacing: CGFloat = 1.0
+	static let sidebarHorizontalOverlap: CGFloat = 4.0
+	static let windowVerticalClampMargin: CGFloat = 18.0
+	static let trackingBridgeLeftInset: CGFloat = 40.0
+
+	static let shadowOpacity: Float = 0.40
+	static let shadowRadius: CGFloat = 16.0
+	static let shadowOffset = CGSize(width: 0, height: -5.0)
+
+	static let popInScale: CGFloat = 0.90
+	static let popInDuration: CFTimeInterval = 0.16
+	static let dismissDuration: CFTimeInterval = 0.11
+	static let popInScaleAnimationKey = "folderPreviewPopInScale"
+	static let popInOpacityAnimationKey = "folderPreviewPopInOpacity"
+	static let dismissScaleAnimationKey = "folderPreviewDismissScale"
+	static let dismissOpacityAnimationKey = "folderPreviewDismissOpacity"
 
 	let previewModel = SidebarFolderPreviewModel()
 	var onHoverChanged: ((Bool) -> Void)?
 	var onSelectTab: ((UUID) -> Void)?
 	var onRequestDismiss: ((Bool) -> Void)?
 	var onSearchFocusChanged: ((Bool) -> Void)?
+	var onSearchPinChanged: ((Bool) -> Void)?
 	var onDidDismissWithFocus: (() -> Void)?
+	var allowsOffscreenAnimationForTesting = false
 
 	private let panel = NSView()
 	private let panelContent = NSView()
+	private let innerBorderLayer = CALayer()
+	private let outerBorderLayer = CALayer()
 	private var content: NSHostingView<SidebarFolderPreviewCardView>?
 	private weak var searchField: NSTextField?
 	private weak var previousFirstResponder: NSResponder?
@@ -142,9 +239,20 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	private var anchorX: CGFloat = 0
 	private var anchorMidYFromTop: CGFloat = 0
 	private var bridgeApexInWindow: NSPoint?
-	private var activeTheme: SpaceTheme = .default
+	private var isAutoFocusingSearchField = false
+	private var isSearchPinned = false
+	private var animationGeneration: UInt64 = 0
+	private(set) var isDismissing = false
 	private(set) var isSearchFieldFocused = false
 	private(set) var panelFrame: NSRect = .zero
+	private(set) var panelAnchorNormalizedY: CGFloat = 0.5
+
+	var isEffectivelyVisible: Bool { !isHidden && !isDismissing }
+	var panelLayer: CALayer? { panel.layer }
+	var contentBackgroundLayer: CALayer? { panelContent.layer }
+	var outerBorderOverlayLayer: CALayer { outerBorderLayer }
+	var innerBorderOverlayLayer: CALayer { innerBorderLayer }
+	var currentPanelTrackingRect: NSRect? { panelTracking?.rect }
 
 	override init(frame: NSRect) {
 		super.init(frame: frame)
@@ -160,14 +268,34 @@ final class SidebarFolderPreviewOverlayView: NSView {
 			panel.clipsToBounds = false
 		}
 		panel.layer?.masksToBounds = false
+		panel.layer?.zPosition = 8.0
+		panel.layer?.shadowColor = NSColor.black.cgColor
+		panel.layer?.shadowOpacity = Self.shadowOpacity
+		panel.layer?.shadowRadius = Self.shadowRadius
+		panel.layer?.shadowOffset = Self.shadowOffset
 		addSubview(panel)
 
 		panelContent.wantsLayer = true
 		panelContent.layer?.masksToBounds = true
 		panelContent.layer?.cornerRadius = Self.cardRadius
 		panelContent.layer?.cornerCurve = .continuous
-		panelContent.layer?.borderWidth = 0.5
+		panelContent.layer?.borderWidth = 0
 		panel.addSubview(panelContent)
+
+		innerBorderLayer.masksToBounds = false
+		innerBorderLayer.backgroundColor = nil
+		innerBorderLayer.cornerRadius = Self.innerBorderRadius
+		innerBorderLayer.cornerCurve = .continuous
+		innerBorderLayer.borderWidth = 1.0
+		innerBorderLayer.zPosition = 9.0
+		panel.layer?.addSublayer(innerBorderLayer)
+
+		outerBorderLayer.masksToBounds = false
+		outerBorderLayer.backgroundColor = nil
+		outerBorderLayer.cornerRadius = Self.cardRadius
+		outerBorderLayer.cornerCurve = .continuous
+		outerBorderLayer.zPosition = 10.0
+		panel.layer?.addSublayer(outerBorderLayer)
 
 		previewModel.onSelectTab = { [weak self] tabID in
 			self?.onSelectTab?(tabID)
@@ -178,7 +306,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		previewModel.onFieldReady = { [weak self] field in
 			guard let self else { return }
 			self.searchField = field
-			if !self.isHidden && !self.isSearchFieldFocused {
+			if self.isEffectivelyVisible && !self.isSearchFieldFocused {
 				self.focusSearchFieldIfPossible()
 			}
 		}
@@ -188,8 +316,11 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		previewModel.onSearchFocusChanged = { [weak self] focused in
 			self?.handleSearchFocusChanged(focused)
 		}
+		previewModel.onSearchUserInteracted = { [weak self] in
+			self?.setSearchPinned(true)
+		}
 		previewModel.onContentSizeChanged = { [weak self] in
-			guard let self, !self.isHidden else { return }
+			guard let self, self.isEffectivelyVisible else { return }
 			self.needsLayout = true
 			self.layoutSubtreeIfNeeded()
 		}
@@ -228,9 +359,16 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		super.viewDidMoveToWindow()
 		if let window {
 			installLifecycleObservers(for: window)
+			updateAppearance()
+			updateBorderLayers()
 		} else {
 			removeLifecycleObservers()
 		}
+	}
+
+	override func viewDidChangeBackingProperties() {
+		super.viewDidChangeBackingProperties()
+		updateBorderLayers()
 	}
 
 	private func installLifecycleObservers(for window: NSWindow) {
@@ -240,11 +378,11 @@ final class SidebarFolderPreviewOverlayView: NSView {
 			object: window,
 			queue: .main
 		) { [weak self] _ in
-			guard let self, !self.isHidden else { return }
+			guard let self, self.isEffectivelyVisible else { return }
 			if let onRequestDismiss = self.onRequestDismiss {
 				onRequestDismiss(false)
 			} else {
-				self.hide(restoreFocus: false)
+				self.hide(restoreFocus: false, animated: false)
 			}
 		}
 		appResignActiveObserver = NotificationCenter.default.addObserver(
@@ -252,11 +390,11 @@ final class SidebarFolderPreviewOverlayView: NSView {
 			object: nil,
 			queue: .main
 		) { [weak self] _ in
-			guard let self, !self.isHidden else { return }
+			guard let self, self.isEffectivelyVisible else { return }
 			if let onRequestDismiss = self.onRequestDismiss {
 				onRequestDismiss(false)
 			} else {
-				self.hide(restoreFocus: false)
+				self.hide(restoreFocus: false, animated: false)
 			}
 		}
 	}
@@ -277,52 +415,193 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		updateAppearance()
 	}
 
-	private func updateAppearance() {
-		let usesDarkSurface = BrowserAppearance.chromeUsesDarkAppearance(
-			for: activeTheme,
-			effectiveAppearance: effectiveAppearance
-		)
-		let colors = BrowserColors(isDark: usesDarkSurface)
-		previewModel.colors = colors
-		panelContent.appearance = NSAppearance(named: usesDarkSurface ? .darkAqua : .aqua)
-		panelContent.layer?.backgroundColor = colors.popoverBackground.cgColor
-		panelContent.layer?.borderColor = colors.popoverBorder.cgColor
-		panel.layer?.shadowColor = NSColor.black.cgColor
-		panel.layer?.shadowOpacity = colors.isDark ? 0.45 : 0.16
-		panel.layer?.shadowRadius = 18
-		panel.layer?.shadowOffset = CGSize(width: 0, height: -6)
+	private func resolvedSystemIsDark() -> Bool {
+		let resolved: NSAppearance
+		if appearance != nil || window != nil {
+			resolved = effectiveAppearance
+		} else {
+			resolved = NSApp?.effectiveAppearance ?? effectiveAppearance
+		}
+		return resolved.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 	}
 
+	private func resolvedBackingScaleFactor() -> CGFloat {
+		let raw = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+		return max(1.0, raw)
+	}
+
+	private func updateAppearance() {
+		let palette = FolderPreviewPalette(isDark: resolvedSystemIsDark())
+		previewModel.palette = palette
+		panelContent.appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		panelContent.layer?.backgroundColor = palette.background.cgColor
+		panel.layer?.shadowColor = NSColor.black.cgColor
+		panel.layer?.shadowOpacity = Self.shadowOpacity
+		panel.layer?.shadowRadius = Self.shadowRadius
+		panel.layer?.shadowOffset = Self.shadowOffset
+		outerBorderLayer.borderColor = palette.outerBorder.cgColor
+		innerBorderLayer.borderColor = palette.innerBorder.cgColor
+		innerBorderLayer.isHidden = !palette.isDark
+		CATransaction.commit()
+		updateBorderLayers()
+	}
+
+	private func updateBorderLayers() {
+		let scale = resolvedBackingScaleFactor()
+		let outerWidth = 1.0 / scale
+		let panelBounds = CGRect(origin: .zero, size: panelFrame.size)
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		outerBorderLayer.contentsScale = scale
+		outerBorderLayer.borderWidth = outerWidth
+		outerBorderLayer.cornerRadius = Self.cardRadius
+		outerBorderLayer.frame = panelBounds
+
+		innerBorderLayer.contentsScale = scale
+		innerBorderLayer.borderWidth = 1.0
+		innerBorderLayer.cornerRadius = Self.innerBorderRadius
+		innerBorderLayer.frame = panelBounds.insetBy(dx: outerWidth, dy: outerWidth)
+		CATransaction.commit()
+	}
+
+	/// Original Arc's folder hover preview card is 100% independent of Space theme color
+	/// and polarity. Keep this entrypoint so callers refresh system appearance cleanly.
 	func applyTheme(_ theme: SpaceTheme) {
-		activeTheme = theme
+		_ = theme
 		updateAppearance()
 	}
 
-	func present(folder: SidebarTreeNode, theme: SpaceTheme = .default, sidebarRightX: CGFloat, rowMidYFromTop: CGFloat) {
+	private func shouldRunTransitionAnimations(animated: Bool) -> Bool {
+		guard animated, !ArcMotion.shouldReduceMotion else { return false }
+		return allowsOffscreenAnimationForTesting || window?.isVisible == true
+	}
+
+	func present(
+		folder: SidebarTreeNode,
+		theme: SpaceTheme = .default,
+		sidebarRightX: CGFloat,
+		rowMidYFromTop: CGFloat,
+		animated: Bool = true
+	) {
+		_ = theme
 		ensureContentHosted()
+
 		let wasHidden = isHidden
-		let switchedFolder = wasHidden || previewModel.folderID != folder.id
-		if wasHidden {
-			capturePreviousFirstResponder(window?.firstResponder)
+		let wasDismissing = isDismissing
+		var capturedTransform = CATransform3DMakeScale(Self.popInScale, Self.popInScale, 1.0)
+		var capturedOpacity: Float = 0.0
+
+		animationGeneration &+= 1
+		if wasDismissing {
+			if let presentation = panel.layer?.presentation() {
+				capturedTransform = presentation.transform
+				capturedOpacity = presentation.opacity
+			}
+			isDismissing = false
+			removePanelAnimations()
 		}
-		activeTheme = theme
-		anchorX = sidebarRightX + 6
+
+		let switchedFolder = wasHidden || wasDismissing || previewModel.folderID != folder.id
+		if wasHidden || wasDismissing {
+			capturePreviousFirstResponder(window?.firstResponder)
+			setSearchPinned(false)
+		}
+
+		anchorX = sidebarRightX - Self.sidebarHorizontalOverlap
 		anchorMidYFromTop = rowMidYFromTop
 		previewModel.update(folder: folder, resetQuery: switchedFolder)
 		updateAppearance()
 		isHidden = false
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+
+		if wasHidden || wasDismissing {
+			if shouldRunTransitionAnimations(animated: animated), let layer = panel.layer {
+				let fromTransform = wasDismissing ? capturedTransform : CATransform3DMakeScale(Self.popInScale, Self.popInScale, 1.0)
+				let fromOpacity: Float = wasDismissing ? capturedOpacity : 0.0
+				let timing = CAMediaTimingFunction(controlPoints: 0.22, 0.85, 0.36, 1.0)
+
+				removePanelAnimations()
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				layer.transform = CATransform3DIdentity
+				layer.opacity = 1.0
+				CATransaction.commit()
+
+				let scaleAnim = CABasicAnimation(keyPath: "transform")
+				scaleAnim.fromValue = NSValue(caTransform3D: fromTransform)
+				scaleAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+				scaleAnim.duration = Self.popInDuration
+				scaleAnim.timingFunction = timing
+				scaleAnim.isRemovedOnCompletion = true
+
+				let opacityAnim = CABasicAnimation(keyPath: "opacity")
+				opacityAnim.fromValue = fromOpacity
+				opacityAnim.toValue = Float(1.0)
+				opacityAnim.duration = Self.popInDuration
+				opacityAnim.timingFunction = timing
+				opacityAnim.isRemovedOnCompletion = true
+
+				layer.add(scaleAnim, forKey: Self.popInScaleAnimationKey)
+				layer.add(opacityAnim, forKey: Self.popInOpacityAnimationKey)
+			} else if let layer = panel.layer {
+				removePanelAnimations()
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				layer.transform = CATransform3DIdentity
+				layer.opacity = 1.0
+				CATransaction.commit()
+			}
+		}
+
 		installOutsideClickMonitor()
 		scheduleAutoFocusSearchField()
+		scheduleConfigureNativeScroller()
+	}
+
+	private func scheduleConfigureNativeScroller() {
+		let expectedToken = previewModel.presentationToken
+		DispatchQueue.main.async { [weak self] in
+			guard let self,
+			      self.isEffectivelyVisible,
+			      self.previewModel.presentationToken == expectedToken,
+			      let hosting = self.content else { return }
+			if let scrollView = Self.findScrollView(in: hosting) {
+				scrollView.hasVerticalScroller = true
+				scrollView.autohidesScrollers = true
+				scrollView.verticalScroller?.wantsLayer = true
+				scrollView.verticalScroller?.needsDisplay = true
+				if self.previewModel.filteredTabs.count > 6 {
+					scrollView.flashScrollers()
+				}
+			}
+		}
+	}
+
+	private static func findScrollView(in view: NSView) -> NSScrollView? {
+		if let scrollView = view as? NSScrollView {
+			return scrollView
+		}
+		for subview in view.subviews {
+			if let found = findScrollView(in: subview) {
+				return found
+			}
+		}
+		return nil
 	}
 
 	@discardableResult
 	func focusSearchFieldIfPossible() -> Bool {
-		guard !isHidden, let window, let field = searchField, !field.isHiddenOrHasHiddenAncestor else {
+		guard isEffectivelyVisible, let window, let field = searchField, !field.isHiddenOrHasHiddenAncestor else {
 			return false
 		}
 		let alreadyFocused = (window.firstResponder === field) || (window.firstResponder === field.currentEditor())
+		isAutoFocusingSearchField = true
+		defer { isAutoFocusingSearchField = false }
 		if !alreadyFocused {
 			capturePreviousFirstResponder(window.firstResponder)
 			_ = window.makeFirstResponder(field)
@@ -345,14 +624,21 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		}
 		DispatchQueue.main.async { [weak self] in
 			guard let self,
-			      !self.isHidden,
+			      self.isEffectivelyVisible,
 			      self.previewModel.presentationToken == expectedToken else { return }
 			_ = self.focusSearchFieldIfPossible()
 		}
 	}
 
-	func hide(restoreFocus: Bool = false) {
+	func hide(restoreFocus: Bool = false, animated: Bool = true) {
 		guard !isHidden else { return }
+		if isDismissing {
+			if !animated {
+				completeImmediateHide()
+			}
+			return
+		}
+
 		let hadFocus: Bool = {
 			if isSearchFieldFocused { return true }
 			guard let window, let firstResponder = window.firstResponder as? NSView else {
@@ -365,6 +651,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		}()
 		isSearchFieldFocused = false
 		onSearchFocusChanged?(false)
+		setSearchPinned(false)
 		let responderToRestore = previousFirstResponder
 		previousFirstResponder = nil
 		if hadFocus {
@@ -387,19 +674,97 @@ final class SidebarFolderPreviewOverlayView: NSView {
 				window?.makeFirstResponder(nil)
 			}
 		}
-		isHidden = true
+
 		bridgeApexInWindow = nil
+		removeOutsideClickMonitor()
+		animationGeneration &+= 1
+		let generation = animationGeneration
+
+		if shouldRunTransitionAnimations(animated: animated), let layer = panel.layer {
+			isDismissing = true
+			let currentTransform = layer.presentation()?.transform ?? layer.transform
+			let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
+			let targetTransform = CATransform3DMakeScale(Self.popInScale, Self.popInScale, 1.0)
+			let timing = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
+
+			removePanelAnimations()
+			CATransaction.begin()
+			CATransaction.setCompletionBlock { [weak self] in
+				guard let self,
+				      self.animationGeneration == generation,
+				      self.isDismissing else { return }
+				self.completeImmediateHide()
+			}
+
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			layer.transform = targetTransform
+			layer.opacity = 0.0
+			CATransaction.commit()
+
+			let scaleAnim = CABasicAnimation(keyPath: "transform")
+			scaleAnim.fromValue = NSValue(caTransform3D: currentTransform)
+			scaleAnim.toValue = NSValue(caTransform3D: targetTransform)
+			scaleAnim.duration = Self.dismissDuration
+			scaleAnim.timingFunction = timing
+			scaleAnim.isRemovedOnCompletion = true
+
+			let opacityAnim = CABasicAnimation(keyPath: "opacity")
+			opacityAnim.fromValue = currentOpacity
+			opacityAnim.toValue = Float(0.0)
+			opacityAnim.duration = Self.dismissDuration
+			opacityAnim.timingFunction = timing
+			opacityAnim.isRemovedOnCompletion = true
+
+			layer.add(scaleAnim, forKey: Self.dismissScaleAnimationKey)
+			layer.add(opacityAnim, forKey: Self.dismissOpacityAnimationKey)
+			CATransaction.commit()
+		} else {
+			completeImmediateHide()
+		}
+	}
+
+	private func completeImmediateHide() {
+		isDismissing = false
+		isHidden = true
+		removePanelAnimations()
+		if let layer = panel.layer {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			layer.transform = CATransform3DIdentity
+			layer.opacity = 1.0
+			CATransaction.commit()
+		}
 		previewModel.folderID = nil
 		previewModel.query = ""
-		removeOutsideClickMonitor()
+		previewModel.hoveredRowID = nil
+	}
+
+	private func removePanelAnimations() {
+		panel.layer?.removeAnimation(forKey: Self.popInScaleAnimationKey)
+		panel.layer?.removeAnimation(forKey: Self.popInOpacityAnimationKey)
+		panel.layer?.removeAnimation(forKey: Self.dismissScaleAnimationKey)
+		panel.layer?.removeAnimation(forKey: Self.dismissOpacityAnimationKey)
 	}
 
 	func updateBridgeApex(_ pointInWindow: NSPoint?) {
 		bridgeApexInWindow = pointInWindow
 	}
 
+	func isPointInExtendedTrackingRect(_ windowPoint: NSPoint) -> Bool {
+		guard isEffectivelyVisible else { return false }
+		let local = convert(windowPoint, from: nil)
+		let extended = NSRect(
+			x: panelFrame.minX - Self.trackingBridgeLeftInset,
+			y: panelFrame.minY,
+			width: panelFrame.width + Self.trackingBridgeLeftInset,
+			height: panelFrame.height
+		)
+		return extended.contains(local)
+	}
+
 	func isPointInHoverBridge(windowPoint: NSPoint, apexInWindow: NSPoint? = nil) -> Bool {
-		guard !isHidden else { return false }
+		guard isEffectivelyVisible else { return false }
 		let local = convert(windowPoint, from: nil)
 		if panelFrame.insetBy(dx: -8, dy: -8).contains(local) {
 			return true
@@ -426,15 +791,13 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	}
 
 	func containsWindowPoint(_ pointInWindow: NSPoint) -> Bool {
-		guard !isHidden else { return false }
+		guard isEffectivelyVisible else { return false }
 		let local = convert(pointInWindow, from: nil)
-		if panelFrame.insetBy(dx: -8, dy: -8).contains(local) {
+		if panelFrame.insetBy(dx: -6, dy: -6).contains(local) {
 			return true
 		}
-		// Only treat points in the sidebar-to-card gap as auxiliary overlay hits so clicks/drags
-		// on sidebar rows inside the diagonal bridge remain interactive.
-		guard local.x >= max(0, anchorX - 24) else { return false }
-		return isPointInHoverBridge(windowPoint: pointInWindow)
+		guard local.x >= max(0, panelFrame.minX - Self.trackingBridgeLeftInset) else { return false }
+		return isPointInExtendedTrackingRect(pointInWindow)
 	}
 
 	private func capturePreviousFirstResponder(_ candidate: NSResponder?) {
@@ -456,6 +819,11 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	private func handleSearchFocusChanged(_ focused: Bool) {
 		if focused {
 			capturePreviousFirstResponder(window?.firstResponder)
+			if !isAutoFocusingSearchField {
+				setSearchPinned(true)
+			}
+		} else {
+			setSearchPinned(false)
 		}
 		if isSearchFieldFocused != focused {
 			isSearchFieldFocused = focused
@@ -463,31 +831,76 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		}
 	}
 
+	private func setSearchPinned(_ pinned: Bool) {
+		guard isSearchPinned != pinned else { return }
+		isSearchPinned = pinned
+		onSearchPinChanged?(pinned)
+	}
+
 	override func layout() {
 		super.layout()
 		guard !isHidden else { return }
 		let itemCount = previewModel.filteredTabs.count
-		let listHeight: CGFloat = itemCount == 0
-			? 64
-			: min(Self.maxCardHeight - Self.searchBarHeight - 12, CGFloat(itemCount) * Self.rowHeight + 12)
-		let cardHeight = min(max(110, Self.searchBarHeight + 1 + listHeight), max(110, bounds.height - 24))
-		let cardWidth = min(Self.cardWidth, max(200, bounds.width - anchorX - 12))
+		let listHeight: CGFloat
+		if itemCount == 0 {
+			listHeight = 64
+		} else {
+			let rowsHeight = CGFloat(itemCount) * Self.rowHeight + CGFloat(max(0, itemCount - 1)) * Self.rowSpacing
+			let naturalListHeight = rowsHeight + Self.listOuterPadding * 2
+			listHeight = min(Self.maxListHeight, naturalListHeight)
+		}
+		let margin = Self.windowVerticalClampMargin
+		let maxAllowedHeight = max(112, bounds.height - margin * 2)
+		let cardHeight = min(min(Self.maxCardHeight, Self.searchBarHeight + listHeight), maxAllowedHeight)
+		let cardWidth = min(Self.cardWidth, max(200, bounds.width - 12))
 
 		let x = min(max(8, anchorX), max(8, bounds.width - cardWidth - 12))
-		let preferredTopFromTop = max(12, anchorMidYFromTop - 52)
-		let clampedTopFromTop = min(preferredTopFromTop, max(12, bounds.height - cardHeight - 12))
-		let y = max(12, bounds.height - clampedTopFromTop - cardHeight)
+		let preferredTopFromTop = anchorMidYFromTop - cardHeight * 0.5
+		let maxTopFromTop = max(margin, bounds.height - cardHeight - margin)
+		let clampedTopFromTop = min(max(margin, preferredTopFromTop), maxTopFromTop)
+		let y = max(margin, bounds.height - clampedTopFromTop - cardHeight)
 
-		panelFrame = NSRect(x: x.rounded(), y: y.rounded(), width: cardWidth.rounded(), height: cardHeight.rounded())
-		panel.frame = panelFrame
-		panelContent.frame = panel.bounds
-		content?.frame = panelContent.bounds
-		panel.layer?.shadowPath = CGPath(
-			roundedRect: panel.bounds,
-			cornerWidth: Self.cardRadius,
-			cornerHeight: Self.cardRadius,
-			transform: nil
-		)
+		let nextPanelFrame = NSRect(x: x.rounded(), y: y.rounded(), width: cardWidth.rounded(), height: cardHeight.rounded())
+		panelFrame = nextPanelFrame
+
+		let folderCenterYInOverlay = bounds.height - anchorMidYFromTop
+		let rawAnchorY = (folderCenterYInOverlay - nextPanelFrame.minY) / max(1, nextPanelFrame.height)
+		let clampedAnchorY = min(max(rawAnchorY, 0.08), 0.92)
+		panelAnchorNormalizedY = clampedAnchorY
+
+		if panel.frame != nextPanelFrame {
+			panel.frame = nextPanelFrame
+		}
+		let panelBounds = CGRect(origin: .zero, size: nextPanelFrame.size)
+		if panelContent.frame != panelBounds {
+			panelContent.frame = panelBounds
+		}
+		if let content, content.frame != panelContent.bounds {
+			content.frame = panelContent.bounds
+		}
+
+		if let layer = panel.layer {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			let targetAnchor = CGPoint(x: 0.0, y: clampedAnchorY)
+			if layer.anchorPoint != targetAnchor {
+				layer.anchorPoint = targetAnchor
+			}
+			layer.bounds = panelBounds
+			layer.position = CGPoint(
+				x: nextPanelFrame.minX + targetAnchor.x * nextPanelFrame.width,
+				y: nextPanelFrame.minY + targetAnchor.y * nextPanelFrame.height
+			)
+			layer.shadowPath = CGPath(
+				roundedRect: panelBounds,
+				cornerWidth: Self.cardRadius,
+				cornerHeight: Self.cardRadius,
+				transform: nil
+			)
+			CATransaction.commit()
+		}
+
+		updateBorderLayers()
 		updatePanelTracking()
 	}
 
@@ -499,17 +912,30 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	private func updatePanelTracking() {
 		if let panelTracking {
 			panel.removeTrackingArea(panelTracking)
+			self.panelTracking = nil
 		}
+		let panelBounds = CGRect(origin: .zero, size: panelFrame.size)
+		guard panelBounds.width > 0, panelBounds.height > 0 else { return }
+		// Original Arc's PreviewView expands its NSTrackingArea 40 pt to the left (without
+		// .inVisibleRect so AppKit honors the expanded rect) to bridge the sidebar-to-card seam.
+		let trackingRect = NSRect(
+			x: panelBounds.minX - Self.trackingBridgeLeftInset,
+			y: panelBounds.minY,
+			width: panelBounds.width + Self.trackingBridgeLeftInset,
+			height: panelBounds.height
+		)
 		let area = NSTrackingArea(
-			rect: panel.bounds,
-			options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
-			owner: self
+			rect: trackingRect,
+			options: [.mouseEnteredAndExited, .activeInKeyWindow],
+			owner: self,
+			userInfo: nil
 		)
 		panel.addTrackingArea(area)
 		panelTracking = area
 	}
 
 	override func mouseEntered(with event: NSEvent) {
+		guard isEffectivelyVisible else { return }
 		onHoverChanged?(true)
 	}
 
@@ -518,7 +944,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
-		guard !isHidden else { return nil }
+		guard isEffectivelyVisible else { return nil }
 		let local = convert(point, from: superview)
 		guard panelFrame.contains(local) else { return nil }
 		return super.hitTest(point)
@@ -527,7 +953,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	private func installOutsideClickMonitor() {
 		guard outsideClickMonitor == nil else { return }
 		outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-			guard let self, !self.isHidden, event.window === self.window else { return event }
+			guard let self, self.isEffectivelyVisible, event.window === self.window else { return event }
 			let local = self.convert(event.locationInWindow, from: nil)
 			if !self.panelFrame.contains(local) {
 				self.onRequestDismiss?(false)
@@ -547,70 +973,85 @@ final class SidebarFolderPreviewOverlayView: NSView {
 private struct SidebarFolderPreviewCardView: View {
 	@ObservedObject var model: SidebarFolderPreviewModel
 
-	private var colors: BrowserColors { model.colors }
+	private var palette: FolderPreviewPalette { model.palette }
 
 	var body: some View {
 		VStack(spacing: 0) {
-			HStack(spacing: 8) {
-				Image(systemName: "magnifyingglass")
-					.font(.system(size: 13, weight: .medium))
-					.foregroundColor(Color(nsColor: colors.secondaryText))
+			VStack(spacing: 0) {
+				HStack(alignment: .center, spacing: 9) {
+					Image(systemName: "magnifyingglass")
+						.font(.system(size: 12, weight: .heavy))
+						.foregroundColor(Color(nsColor: palette.searchIcon))
+						.padding(.leading, 5)
 
-				FolderPreviewSearchField(
-					text: $model.query,
-					placeholder: "Search \(model.folderTitle)...",
-					textColor: colors.text,
-					onMoveSelection: { delta in model.moveSelection(by: delta) },
-					onSubmit: { model.submitSelection() },
-					onCancel: { model.onDismiss?(true) },
-					onWillFocus: { responder in model.onWillFocusSearch?(responder) },
-					onFocusChanged: { focused in model.onSearchFocusChanged?(focused) },
-					onFieldReady: { field in model.onFieldReady?(field) }
-				)
-				.frame(height: 20)
+					FolderPreviewSearchField(
+						text: $model.query,
+						placeholder: "Search \(model.folderTitle)...",
+						textColor: palette.primaryText,
+						placeholderColor: palette.searchPlaceholder,
+						onMoveSelection: { delta in
+							model.onSearchUserInteracted?()
+							model.moveSelection(by: delta)
+						},
+						onSubmit: { model.submitSelection() },
+						onCancel: { model.onDismiss?(true) },
+						onWillFocus: { responder in model.onWillFocusSearch?(responder) },
+						onFocusChanged: { focused in model.onSearchFocusChanged?(focused) },
+						onUserInteracted: { model.onSearchUserInteracted?() },
+						onFieldReady: { field in model.onFieldReady?(field) }
+					)
+					.frame(height: 18)
 
-				if !model.query.isEmpty {
-					Button {
-						model.query = ""
-						model.selectedIndex = 0
-					} label: {
-						Image(systemName: "xmark.circle.fill")
-							.font(.system(size: 12))
-							.foregroundColor(Color(nsColor: colors.mutedText))
+					if !model.query.isEmpty {
+						Button {
+							model.query = ""
+							model.selectedIndex = 0
+						} label: {
+							Image(systemName: "xmark.circle.fill")
+								.font(.system(size: 12))
+								.foregroundColor(Color(nsColor: palette.timestampText))
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.accessibilityLabel(Text("Clear Search"))
 					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.accessibilityLabel(Text("Clear Search"))
 				}
-			}
-			.padding(.horizontal, 12)
-			.frame(height: SidebarFolderPreviewOverlayView.searchBarHeight)
+				.padding(.horizontal, 8)
+				.frame(maxWidth: .infinity, maxHeight: .infinity)
 
-			Rectangle()
-				.fill(Color(nsColor: colors.border).opacity(0.7))
-				.frame(height: 1)
+				Rectangle()
+					.fill(Color(nsColor: palette.divider))
+					.frame(height: 1)
+			}
+			.frame(height: SidebarFolderPreviewOverlayView.searchBarHeight)
 
 			let rows = model.filteredTabs
 			if rows.isEmpty {
 				VStack(spacing: 4) {
-					Text(model.tabs.isEmpty ? "Empty Folder" : "No Matching Tabs")
+					Text(model.tabs.isEmpty ? "Empty Folder" : "No tabs matching that search")
 						.font(.system(size: 12.5))
-						.foregroundColor(Color(nsColor: colors.mutedText))
+						.foregroundColor(Color(nsColor: palette.timestampText))
+						.multilineTextAlignment(.center)
 				}
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 				.padding(.vertical, 16)
 			} else {
 				ScrollViewReader { proxy in
-					ScrollView(.vertical) {
-						LazyVStack(spacing: 2) {
+					ScrollView(.vertical, showsIndicators: true) {
+						LazyVStack(alignment: .leading, spacing: SidebarFolderPreviewOverlayView.rowSpacing) {
 							ForEach(Array(rows.enumerated()), id: \.element.id) { index, tab in
 								FolderPreviewTabRowView(
 									tab: tab,
+									isFirst: index == 0,
+									isLast: index == rows.count - 1,
 									isSelected: index == model.selectedIndex,
-									colors: colors,
+									isHovered: model.hoveredRowID == tab.id,
+									palette: palette,
 									onHover: { inside in
 										if inside {
-											model.selectedIndex = index
+											model.hoveredRowID = tab.id
+										} else if model.hoveredRowID == tab.id {
+											model.hoveredRowID = nil
 										}
 									},
 									onSelect: {
@@ -621,8 +1062,7 @@ private struct SidebarFolderPreviewCardView: View {
 							}
 						}
 						.frame(maxWidth: .infinity, alignment: .leading)
-						.padding(6)
-						.arcOverlayScrollbars(isDark: colors.isDark)
+						.padding(SidebarFolderPreviewOverlayView.listOuterPadding)
 					}
 					.frame(maxWidth: .infinity, maxHeight: .infinity)
 					.onValueChange(of: model.keyboardSelectionToken) { _ in
@@ -643,8 +1083,11 @@ private struct SidebarFolderPreviewCardView: View {
 
 private struct FolderPreviewTabRowView: View {
 	let tab: SidebarTreeNode
+	let isFirst: Bool
+	let isLast: Bool
 	let isSelected: Bool
-	let colors: BrowserColors
+	let isHovered: Bool
+	let palette: FolderPreviewPalette
 	let onHover: (Bool) -> Void
 	let onSelect: () -> Void
 
@@ -652,44 +1095,82 @@ private struct FolderPreviewTabRowView: View {
 		SidebarFolderPreviewLogic.relativeAgeText(for: tab.lastActiveAt ?? tab.createdAt)
 	}
 
+	private var cornerShape: UnevenRoundedRectangle {
+		let topRadius: CGFloat = isFirst ? 8.0 : 4.0
+		let bottomRadius: CGFloat = isLast ? 8.0 : 4.0
+		return UnevenRoundedRectangle(
+			cornerRadii: RectangleCornerRadii(
+				topLeading: topRadius,
+				bottomLeading: bottomRadius,
+				bottomTrailing: bottomRadius,
+				topTrailing: topRadius
+			),
+			style: .continuous
+		)
+	}
+
+	private var fillColor: Color {
+		if isSelected && isHovered {
+			return Color(nsColor: palette.rowHoverAndSelectedFill)
+		}
+		if isSelected || isHovered {
+			return Color(nsColor: palette.rowHoverOrSelectedFill)
+		}
+		return .clear
+	}
+
 	var body: some View {
 		Button(action: onSelect) {
-			HStack(spacing: 10) {
+			HStack(alignment: .center, spacing: 8) {
 				if let customIcon = tab.iconName, !customIcon.isEmpty {
 					SidebarSpaceIconView(
 						iconName: customIcon,
-						size: 14,
+						size: 13,
 						weight: .medium,
-						color: Color(nsColor: colors.secondaryText)
+						color: Color(nsColor: palette.faviconTint)
 					)
-					.frame(width: 18, height: 18)
+					.frame(width: 16, height: 16)
+				} else if let image = tab.favicon {
+					Image(nsImage: image)
+						.renderingMode(.original)
+						.resizable()
+						.interpolation(.high)
+						.scaledToFill()
+						.frame(width: 16, height: 16, alignment: .leading)
+						.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
 				} else {
-					SidebarFavicon(image: tab.favicon, fallback: "globe", tint: colors.tabIcon)
-						.frame(width: 18, height: 18)
+					Image(systemName: "globe")
+						.font(.system(size: 13, weight: .regular))
+						.foregroundColor(Color(nsColor: palette.faviconTint))
+						.frame(width: 16, height: 16)
 				}
 
-				VStack(alignment: .leading, spacing: 2) {
+				VStack(alignment: .leading, spacing: 0) {
 					Text(tab.title.isEmpty ? (tab.urlString ?? "Tab") : tab.title)
 						.font(.system(size: 13, weight: .regular))
-						.foregroundColor(Color(nsColor: colors.text))
+						.foregroundColor(Color(nsColor: palette.primaryText))
 						.lineLimit(1)
 						.truncationMode(.tail)
 
 					Text(ageText)
-						.font(.system(size: 11.5, weight: .regular))
-						.foregroundColor(Color(nsColor: colors.mutedText))
+						.font(.system(size: 11, weight: .regular))
+						.foregroundColor(Color(nsColor: palette.timestampText))
 						.lineLimit(1)
+						.padding(.top, 3)
 				}
-
-				Spacer(minLength: 0)
+				.frame(maxWidth: .infinity, alignment: .leading)
 			}
+			.padding(.top, 5)
+			.padding(.bottom, 7)
 			.padding(.horizontal, 8)
-			.frame(maxWidth: .infinity, minHeight: SidebarFolderPreviewOverlayView.rowHeight, maxHeight: SidebarFolderPreviewOverlayView.rowHeight, alignment: .leading)
-			.background(
-				RoundedRectangle(cornerRadius: 8, style: .continuous)
-					.fill(isSelected ? Color(nsColor: colors.hover) : Color.clear)
+			.frame(
+				maxWidth: .infinity,
+				minHeight: SidebarFolderPreviewOverlayView.rowHeight,
+				maxHeight: SidebarFolderPreviewOverlayView.rowHeight,
+				alignment: .leading
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+			.background(cornerShape.fill(fillColor))
+			.contentShape(cornerShape)
 		}
 		.frame(maxWidth: .infinity, alignment: .leading)
 		.buttonStyle(.plain)
@@ -698,15 +1179,26 @@ private struct FolderPreviewTabRowView: View {
 	}
 }
 
+private final class FolderPreviewSearchTextField: OmnibarNSTextField {
+	var onUserMouseDown: (() -> Void)?
+
+	override func mouseDown(with event: NSEvent) {
+		onUserMouseDown?()
+		super.mouseDown(with: event)
+	}
+}
+
 private struct FolderPreviewSearchField: NSViewRepresentable {
 	@Binding var text: String
 	let placeholder: String
 	let textColor: NSColor
+	let placeholderColor: NSColor
 	let onMoveSelection: (Int) -> Void
 	let onSubmit: () -> Void
 	let onCancel: () -> Void
 	let onWillFocus: (NSResponder?) -> Void
 	let onFocusChanged: (Bool) -> Void
+	let onUserInteracted: () -> Void
 	let onFieldReady: (NSTextField) -> Void
 
 	func makeCoordinator() -> Coordinator {
@@ -714,11 +1206,12 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSTextField {
-		let field = OmnibarNSTextField()
+		let field = FolderPreviewSearchTextField()
+		let font = NSFont.systemFont(ofSize: DesignTokens.Typography.folderPreviewSearchSize, weight: .regular)
 		OmnibarFieldEditor.configureTextField(
 			field,
 			bordered: false,
-			font: .systemFont(ofSize: DesignTokens.Typography.folderPreviewSearchSize, weight: .regular),
+			font: font,
 			textColor: textColor,
 			placeholder: placeholder
 		)
@@ -729,30 +1222,46 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 		field.onDidBecomeFirstResponder = { _ in
 			context.coordinator.parent.onFocusChanged(true)
 		}
+		field.onUserMouseDown = {
+			context.coordinator.parent.onUserInteracted()
+		}
+		updateField(field)
 		onFieldReady(field)
 		return field
 	}
 
 	func updateNSView(_ nsView: NSTextField, context: Context) {
 		context.coordinator.parent = self
-		if let custom = nsView as? OmnibarNSTextField {
+		if let custom = nsView as? FolderPreviewSearchTextField {
 			custom.onWillFocus = { responder in
 				context.coordinator.parent.onWillFocus(responder)
 			}
 			custom.onDidBecomeFirstResponder = { _ in
 				context.coordinator.parent.onFocusChanged(true)
 			}
+			custom.onUserMouseDown = {
+				context.coordinator.parent.onUserInteracted()
+			}
 		}
 		OmnibarFieldEditor.syncPlainText(text, into: nsView)
 		if let editor = nsView.currentEditor() as? NSTextView {
 			OmnibarFieldEditor.configureFieldEditor(editor, for: nsView)
+			editor.insertionPointColor = .controlAccentColor
 		}
 		updateField(nsView)
 	}
 
 	private func updateField(_ field: NSTextField) {
-		if field.placeholderString != placeholder {
-			field.placeholderString = placeholder
+		let font = NSFont.systemFont(ofSize: DesignTokens.Typography.folderPreviewSearchSize, weight: .regular)
+		let attributed = NSAttributedString(
+			string: placeholder,
+			attributes: [
+				.font: font,
+				.foregroundColor: placeholderColor,
+			]
+		)
+		if field.placeholderAttributedString != attributed {
+			field.placeholderAttributedString = attributed
 		}
 		if field.textColor != textColor {
 			field.textColor = textColor
@@ -770,6 +1279,7 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 			if let field = obj.object as? NSTextField,
 			   let editor = field.currentEditor() as? NSTextView {
 				OmnibarFieldEditor.configureFieldEditor(editor, for: field)
+				editor.insertionPointColor = .controlAccentColor
 			}
 			parent.onFocusChanged(true)
 		}
@@ -783,6 +1293,7 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 			if IMECompositionGuard.hasActiveMarkedText(in: field) {
 				return
 			}
+			parent.onUserInteracted()
 			parent.text = field.stringValue
 		}
 

@@ -16,21 +16,36 @@ extension SidebarOutlineView {
 	}
 
 	override func mouseExited(with event: NSEvent) {
+		let exitWindowPoint = event.locationInWindow
+		let prevPoint = lastMouseWindowPoint
+		lastMouseWindowPoint = nil
 		if let overlay = folderPreviewOverlay,
-		   !overlay.isHidden,
-		   overlay.containsWindowPoint(event.locationInWindow) {
-			clearHoverOnRow(hoveredRowIndex)
-			hoveredRowIndex = -1
-			model?.folderPreviewBridgeHoverChanged(true)
-			scheduleBridgeHoldRecheck()
-			return
+		   overlay.isEffectivelyVisible {
+			let sidebarRightEdgeX = (enclosingScrollView?.convert(enclosingScrollView!.bounds, to: nil).maxX)
+				?? convert(bounds, to: nil).maxX
+			let movingTowardCard = prevPoint.map {
+				FolderHoverBridgeGeometry.isMovingTowardPreviewCard(
+					from: $0,
+					to: exitWindowPoint,
+					sidebarRightEdgeX: sidebarRightEdgeX
+				)
+			} ?? false
+			if overlay.isPointInExtendedTrackingRect(exitWindowPoint)
+				|| overlay.containsWindowPoint(exitWindowPoint)
+				|| movingTowardCard {
+				clearHoverOnRow(hoveredRowIndex)
+				hoveredRowIndex = -1
+				model?.folderPreviewBridgeHoverChanged(true)
+				scheduleBridgeHoldRecheck()
+				return
+			}
 		}
 		clearRowHover()
 	}
 
 	private func scheduleBridgeHoldRecheck() {
 		bridgeHoldTimer?.invalidate()
-		let timer = Timer(timeInterval: 0.24, repeats: false) { [weak self] _ in
+		let timer = Timer(timeInterval: 0.18, repeats: false) { [weak self] _ in
 			guard let self else { return }
 			self.bridgeHoldTimer = nil
 			self.model?.folderPreviewBridgeHoverChanged(false)
@@ -41,6 +56,10 @@ extension SidebarOutlineView {
 	}
 
 	private func updateHover(at point: NSPoint, bypassBridge: Bool = false) {
+		let windowPoint = convert(point, to: nil)
+		let prevWindowPoint = lastMouseWindowPoint
+		lastMouseWindowPoint = windowPoint
+
 		let r = row(at: point)
 		if r != hoveredRowIndex {
 			clearHoverOnRow(hoveredRowIndex)
@@ -69,7 +88,6 @@ extension SidebarOutlineView {
 			}
 		}
 
-		let windowPoint = convert(point, to: nil)
 		if let preview = model?.hoveredFolderPreview {
 			if nextFolderID == preview.folderID {
 				bridgeApexInWindow = windowPoint
@@ -79,11 +97,26 @@ extension SidebarOutlineView {
 				model?.folderPreviewBridgeHoverChanged(false)
 			} else if !bypassBridge,
 			          let overlay = folderPreviewOverlay,
-			          !overlay.isHidden,
-			          overlay.isPointInHoverBridge(windowPoint: windowPoint, apexInWindow: bridgeApexInWindow) {
-				model?.folderPreviewBridgeHoverChanged(true)
-				scheduleBridgeHoldRecheck()
-				return
+			          overlay.isEffectivelyVisible {
+				let sidebarRightEdgeX = (enclosingScrollView?.convert(enclosingScrollView!.bounds, to: nil).maxX)
+					?? convert(bounds, to: nil).maxX
+				let movingInSafeCorridor = prevWindowPoint.map {
+					FolderHoverBridgeGeometry.isMovingTowardPreviewCard(
+						from: $0,
+						to: windowPoint,
+						sidebarRightEdgeX: sidebarRightEdgeX
+					)
+				} ?? false
+				let inTriangleBridge = overlay.isPointInHoverBridge(windowPoint: windowPoint, apexInWindow: bridgeApexInWindow)
+					&& (prevWindowPoint == nil || windowPoint.x >= (prevWindowPoint?.x ?? windowPoint.x) - 1.0)
+				if movingInSafeCorridor || inTriangleBridge {
+					model?.folderPreviewBridgeHoverChanged(true)
+					scheduleBridgeHoldRecheck()
+					return
+				}
+				bridgeHoldTimer?.invalidate()
+				bridgeHoldTimer = nil
+				model?.folderPreviewBridgeHoverChanged(false)
 			} else {
 				bridgeHoldTimer?.invalidate()
 				bridgeHoldTimer = nil
@@ -125,6 +158,7 @@ extension SidebarOutlineView {
 	func clearRowHover() {
 		bridgeHoldTimer?.invalidate()
 		bridgeHoldTimer = nil
+		lastMouseWindowPoint = nil
 		model?.folderPreviewBridgeHoverChanged(false)
 		clearHoverOnRow(hoveredRowIndex)
 		hoveredRowIndex = -1
@@ -137,6 +171,7 @@ extension SidebarOutlineView {
 	func clearRowHoverForStructuralChange() {
 		bridgeHoldTimer?.invalidate()
 		bridgeHoldTimer = nil
+		lastMouseWindowPoint = nil
 		model?.folderPreviewBridgeHoverChanged(false)
 		if hoveredRowIndex >= 0 && hoveredRowIndex < numberOfRows {
 			clearHoverOnRow(hoveredRowIndex)
