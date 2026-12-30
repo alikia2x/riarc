@@ -2,7 +2,7 @@
 
 - DocType: reference
 - Reviewed: false
-- Updated: 2026-11-26
+- Updated: 2026-12-31
 
 RiArc keeps all architecture explanations, contracts, decisions, plans, guides, and external analyses as plain Markdown files under `docs/` without a separate documentation site.
 
@@ -43,6 +43,7 @@ The table below lists each documentation folder, what it holds, and how its page
 ### Plans and Roadmap
 
 - [Plans](plans/README.md) lists active roadmaps and subsystem plans.
+- [Arc Parity and Engineering Goals](plans/arc-parity-goals.md) defines the persistent 1:1 original macOS Arc fidelity standard, zero-interference exploratory testing requirements, remaining architecture cleanup targets, and live backlog.
 - [RiArc Roadmap](plans/roadmap.md) tracks the current codebase state and seven delivery milestones covering Arc's full feature set and Yab's measured refinements.
 
 ### RFCs
