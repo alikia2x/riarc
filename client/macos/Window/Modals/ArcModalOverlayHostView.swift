@@ -406,6 +406,14 @@ final class ArcModalOverlayHostView: NSView {
 		}
 	}
 
+	var hasPendingTimersForTesting: Bool {
+		presentTimer != nil || dismissTimer != nil
+	}
+
+	func flushPendingPresentationForTesting() {
+		presentTimer?.fire()
+	}
+
 	func detachHandlers() {
 		onEscape = nil
 		onDisplacedCancel = nil

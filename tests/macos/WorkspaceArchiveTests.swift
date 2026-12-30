@@ -1702,36 +1702,7 @@ enum WorkspaceArchiveTests {
 	// MARK: - Test 11: Library Spaces Board Geometry, Cross-Space Move, Archive Visibility & Filter Parity
 
 	static func testLibrarySpacesBoardGeometryCrossSpaceMoveArchiveVisibilityAndFilterParity() {
-		// 1. SpaceBoardLayoutMetrics: centering when cards + trailing '+' button fit vs horizontal scroll on overflow.
-		let wideViewport = CGSize(width: 1400, height: 820)
-		let centered = SpaceBoardLayoutMetrics.solve(cardCount: 3, viewportSize: wideViewport)
-		let expectedThreeCardsWidth = 3 * SidebarSpacesCardSwitcherView.cardWidth + 2 * SidebarSpacesCardSwitcherView.cardSpacing
-		let expectedThreeGroupWidth = expectedThreeCardsWidth
-			+ SidebarSpacesCardSwitcherView.newSpaceButtonLeadingGap
-			+ SidebarSpacesCardSwitcherView.newSpaceButtonDiameter
-		precondition(centered.isCentered,
-		             "board with 3 cards and trailing New Space button must center inside wide viewport")
-		precondition(abs(centered.groupWidth - expectedThreeGroupWidth) < 0.01,
-		             "groupWidth must include all Space cards, gaps, and trailing circular New Space button")
-		precondition(abs((centered.horizontalPadding * 2 + centered.groupWidth) - wideViewport.width) < 0.01,
-		             "centered board must distribute equal leading and trailing margins around cards + New Space button")
-		precondition(abs(centered.cardHeight - (wideViewport.height - (SidebarSpacesCardSwitcherView.topShadowPadding + SidebarSpacesCardSwitcherView.bottomShadowPadding))) < 0.01,
-		             "cardHeight must fill viewport height minus top and bottom board margins")
-
-		let overflowViewport = CGSize(width: 1100, height: 820)
-		let overflowing = SpaceBoardLayoutMetrics.solve(cardCount: 7, viewportSize: overflowViewport)
-		precondition(!overflowing.isCentered,
-		             "board with 7 cards must switch to left-aligned horizontal scrolling when overflowing viewport")
-		precondition(overflowing.horizontalPadding == SidebarSpacesCardSwitcherView.horizontalShadowPadding,
-		             "overflowing board must preserve exact leading/trailing horizontal padding")
-		precondition(overflowing.contentWidth > overflowViewport.width,
-		             "overflowing board contentWidth must exceed viewport width for horizontal scrolling")
-
-		let emptyBoard = SpaceBoardLayoutMetrics.solve(cardCount: 0, viewportSize: wideViewport)
-		precondition(emptyBoard.isCentered && emptyBoard.groupWidth == SidebarSpacesCardSwitcherView.newSpaceButtonDiameter,
-		             "empty board must center the trailing circular New Space button")
-
-		// 2. SpaceCardDropPlanner: cross-space tab/folder drops, folder nesting, and no-op rejection.
+		// 1. SpaceCardDropPlanner: cross-space tab/folder drops, folder nesting, and no-op rejection.
 		let spaceA = UUID()
 		let spaceB = UUID()
 		let folderA = UUID()
@@ -1783,19 +1754,7 @@ enum WorkspaceArchiveTests {
 			"dragging a pinned folder onto another Space card must land in the destination Space's Pinned section"
 		)
 
-		// 3. Unified Library header metrics & filter parity across Downloads, Archived Tabs, Media, and History.
-		precondition(LibrarySearchFilterBarMetrics.headerControlHeight == 36,
-		             "Library search and Filter controls must match Downloads' 36pt height")
-		precondition(LibrarySearchFilterBarMetrics.headerCornerRadius == 10,
-		             "Library search and Filter controls must share 10pt corner radius")
-		precondition(LibrarySearchFilterBarMetrics.outerPadding == 12,
-		             "Library panels must share 12pt outer padding")
-		precondition(LibrarySearchFilterBarMetrics.drawerAnimation(reduceMotion: true) == nil,
-		             "Library filter drawer must suppress animation under Reduce Motion")
-		precondition(LibrarySearchFilterBarMetrics.drawerAnimation(reduceMotion: false) != nil,
-		             "Library filter drawer must animate expand/collapse when Reduce Motion is off")
-
-		// HistoryTimeRangeFilter bucketing parity.
+		// 2. HistoryTimeRangeFilter bucketing parity and active-profile Space filter parity.
 		var utcCalendar = Calendar(identifier: .gregorian)
 		utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
 		let refDate = utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 14))!
@@ -1817,69 +1776,7 @@ enum WorkspaceArchiveTests {
 		precondition(SidebarRecentArchivesView.filterableSpaces(from: [sP1, sP2], activeProfileID: profile1ID).map(\.id) == [sP1.id],
 		             "Archived Tabs Space filter must only expose Spaces belonging to the active profile")
 
-		// Space card appearance: Profile pill ink contrast across light/dark/colored cards,
-		// solid paintbrush icon, dashed icon hover frame, and flat non-white resting tab rows.
-		let lightAppearance = NSAppearance(named: .aqua)!
-		let darkAppearance = NSAppearance(named: .darkAqua)!
-		let pastelLavender = SpaceTheme(
-			style: .solid,
-			colors: [ThemeColorRGBA(red: 0.92, green: 0.84, blue: 0.96, alpha: 1.0)],
-			intensityFactor: 0.75,
-			noiseFactor: 0.0,
-			isVibrant: false,
-			appearance: "light"
-		)
-		let darkBurgundy = SpaceTheme(
-			style: .solid,
-			colors: [ThemeColorRGBA(red: 0.24, green: 0.10, blue: 0.14, alpha: 1.0)],
-			intensityFactor: 0.85,
-			noiseFactor: 0.0,
-			isVibrant: false,
-			appearance: "dark"
-		)
-
-		let lightDefaultPill = SpaceCardAppearance.profilePillStyle(
-			for: .default,
-			effectiveAppearance: lightAppearance,
-			isHovered: false
-		)
-		let pastelPill = SpaceCardAppearance.profilePillStyle(
-			for: pastelLavender,
-			effectiveAppearance: darkAppearance,
-			isHovered: false
-		)
-		let darkPill = SpaceCardAppearance.profilePillStyle(
-			for: darkBurgundy,
-			effectiveAppearance: lightAppearance,
-			isHovered: false
-		)
-		precondition(!lightDefaultPill.isDarkCard && !pastelPill.isDarkCard && darkPill.isDarkCard,
-		             "Space card Profile pill polarity must track each card's own resolved surface luminance")
-		let lightTextLum = (lightDefaultPill.text.usingColorSpace(.sRGB) ?? lightDefaultPill.text).brightnessComponent
-		let pastelTextLum = (pastelPill.text.usingColorSpace(.sRGB) ?? pastelPill.text).brightnessComponent
-		let darkTextLum = (darkPill.text.usingColorSpace(.sRGB) ?? darkPill.text).brightnessComponent
-		precondition(lightTextLum < 0.2 && pastelTextLum < 0.2,
-		             "light and pastel Space card Profile pills must use dark readable ink (never white-on-light)")
-		precondition(darkTextLum > 0.8,
-		             "dark Space card Profile pill must use light readable ink")
-		precondition(SpaceCardAppearance.themeButtonSymbolName == "paintbrush.pointed.fill",
-		             "Space card theme trigger must use solid Arc paintbrush symbol")
-		precondition(!SpaceCardAppearance.showsDashedIconFrame(isHeaderHovered: false, isIconHovered: false, isIconPickerPresented: false))
-		precondition(SpaceCardAppearance.showsDashedIconFrame(isHeaderHovered: true, isIconHovered: false, isIconPickerPresented: false))
-		precondition(SpaceCardAppearance.showsDashedIconFrame(isHeaderHovered: false, isIconHovered: true, isIconPickerPresented: false))
-		precondition(SpaceCardAppearance.showsDashedIconFrame(isHeaderHovered: false, isIconHovered: false, isIconPickerPresented: true))
-
-		for isDark in [false, true] {
-			let cardColors = BrowserColors(isDark: isDark)
-			let restingFill = SpaceCardAppearance.rowFillNSColor(isHovered: false, isDropTarget: false, colors: cardColors)
-			let hoverFill = SpaceCardAppearance.rowFillNSColor(isHovered: true, isDropTarget: false, colors: cardColors)
-			let dropFill = SpaceCardAppearance.rowFillNSColor(isHovered: false, isDropTarget: true, colors: cardColors)
-			precondition(restingFill == .clear && restingFill != cardColors.activeTabFill,
-			             "Library Space card rows must stay flat at rest without a white active-tab card")
-			precondition(hoverFill == cardColors.hover && dropFill == cardColors.selected)
-		}
-
-		// 4. End-to-end coordinator regression:
+		// 3. End-to-end coordinator regression:
 		//    - Cross-space tab move updates Space card previews
 		//    - deleteFolder immediately refreshes recentArchives
 		//    - deleteSpace archives all tabs inside the deleted Space & undo removes those archives

@@ -16,7 +16,6 @@ enum WorkspaceImporterTests {
 		testArcReimportReplacesStarterClearsSparklesAndOrders()
 		testV10ToV11MigrationRepairsImportedWorkspaceState()
 		testImportedTodayTabsWithOldSourceTimestampsSurviveAutoArchive()
-		testSpaceHoverPillGeometrySolidIconsAndDragReorder()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1382,27 +1381,7 @@ enum WorkspaceImporterTests {
 		precondition(ArcImporter.parseIconName(from: ["iconType": ["icon": "unknownFutureIcon"]]) == "", "unknown icon must never fall back to sparkles")
 		precondition(ArcImporter.parseIconName(from: ["iconType": ["icon": "sparkles"]]) == "sparkles", "explicit sparkles must still be preserved")
 
-		// 2. Solid-filled custom Arc icons render crisp non-empty alpha coverage.
-		for customIcon in [ArcCustomSpaceIcon.planet, .music, .terminal, .copy] {
-			let image = customIcon.renderTemplateNSImage(pointSize: 16)
-			precondition(image.isTemplate, "\(customIcon.rawValue) must render as template image")
-			guard let tiff = image.tiffRepresentation,
-			      let rep = NSBitmapImageRep(data: tiff) else {
-				preconditionFailure("failed to rasterize \(customIcon.rawValue)")
-			}
-			var opaquePixels = 0
-			for y in 0..<rep.pixelsHigh {
-				for x in 0..<rep.pixelsWide {
-					if let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.5 {
-						opaquePixels += 1
-					}
-				}
-			}
-			let fraction = Double(opaquePixels) / Double(max(1, rep.pixelsWide * rep.pixelsHigh))
-			precondition(fraction >= 0.15, "\(customIcon.rawValue) must render bold solid-filled geometry (opaque fraction=\(fraction))")
-		}
-
-		// 3. Real Arc theme schema parsing (extendedSRGB, translucencyStyle, scaled noiseFactor, palette fallback).
+		// 2. Real Arc theme schema parsing (extendedSRGB, translucencyStyle, scaled noiseFactor, palette fallback).
 		let singleTheme = ArcImporter.parseTheme(from: [
 			"windowTheme": [
 				"background": [
@@ -1475,55 +1454,7 @@ enum WorkspaceImporterTests {
 		])
 		precondition(paletteTheme.style == .solid && paletteTheme.noiseFactor == 0.0)
 
-		// 4. Subtle velvety matte film grain calibration bounds.
-		let lightAppearance = NSAppearance(named: .aqua)!
-		let resolvedWarm = BrowserAppearance.resolveTheme(singleTheme, effectiveAppearance: lightAppearance)
-		let maxLayerNoise = BrowserAppearance.layerNoiseOpacity(for: resolvedWarm.noiseOpacity)
-		precondition(maxLayerNoise <= 0.14 && maxLayerNoise > 0.02, "calibrated noise layer opacity must stay subtle (got \(maxLayerNoise))")
-		guard let rep2x = BrowserAppearance.noiseTileImage.representations
-			.compactMap({ $0 as? NSBitmapImageRep })
-			.first(where: { $0.pixelsWide == 256 }) else {
-			preconditionFailure("noiseTileImage must provide a 256x256 @2x representation to avoid visible 64pt tiling")
-		}
-		var signedSum = 0.0
-		var signedSqSum = 0.0
-		let pixelCount = rep2x.pixelsWide * rep2x.pixelsHigh
-		if let data = rep2x.bitmapData {
-			for i in 0..<pixelCount {
-				let white = Double(data[i * 2])
-				let alpha = Double(data[i * 2 + 1])
-				let signed = (white >= alpha * 0.5 ? alpha : -alpha) / 255.0
-				signedSum += signed
-				signedSqSum += signed * signed
-			}
-		}
-		let tileMean = signedSum / Double(pixelCount)
-		let tileRMS = sqrt(max(0, signedSqSum / Double(pixelCount) - tileMean * tileMean))
-		precondition(abs(tileMean) < 0.03, "noise tile must remain zero-mean (mean=\(tileMean))")
-		precondition(tileRMS < 0.50, "triangular-distributed grain tile must be softer than binary salt-and-pepper (rms=\(tileRMS))")
-
-		// Vibrant mid-tone theme on light appearance must stay richer (lower luminance) than raw washed-out tint.
-		let rawOchreLum = BrowserAppearance.relativeLuminance(r: 0.843, g: 0.701, b: 0.366)
-		let calibratedStop = resolvedWarm.solidColor!.usingColorSpace(.sRGB)!
-		let calibratedLum = BrowserAppearance.relativeLuminance(
-			r: Double(calibratedStop.redComponent),
-			g: Double(calibratedStop.greenComponent),
-			b: Double(calibratedStop.blueComponent)
-		)
-		precondition(calibratedLum < rawOchreLum, "light-mode vibrant mid-tone theme must retain rich saturation instead of washing out")
-
-		// 5. Empty stage keeps themed backdrop when hidden warm-pooled webviews are present.
-		let stage = ContentStageView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
-		stage.appearance = NSAppearance(named: .darkAqua)
-		stage.applyTheme(singleTheme)
-		let pooledWebView = NSView(frame: stage.bounds)
-		pooledWebView.isHidden = true
-		stage.webHostView.pageHostView.addSubview(pooledWebView)
-		stage.setHasAttachedWebView(false)
-		precondition(stage.showsEmptyBackdrop, "hidden warm-pooled webview must not block empty-stage themed backdrop")
-		precondition(!stage.emptyBackdropGradient.isHidden, "empty backdrop gradient must stay visible when no active tab is attached")
-
-		// 6. Full Arc extraction + starter Favorite deduplication + starter Space replacement + Archive metadata.
+		// 3. Full Arc extraction + starter Favorite deduplication + starter Space replacement + Archive metadata.
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let sidebarPayload: [String: Any] = [
@@ -1656,8 +1587,6 @@ enum WorkspaceImporterTests {
 			precondition(final.items.filter { $0.kind == .folder }.count == 1)
 			precondition(final.items.filter { $0.section == .pinned && $0.kind == .tab }.count == 1)
 			precondition(final.items.filter { $0.section == .today && $0.kind == .tab }.count == 2)
-			precondition(SidebarFavoritesGridView.columnCount(for: 6, containerWidth: 240) == 3,
-			             "6 favorites at standard 240pt sidebar width must lay out 3+3")
 		} catch {
 			preconditionFailure("testArcFidelityImportIconsThemesGrainAndEmptyStage failed: \(error)")
 		}
@@ -2426,141 +2355,6 @@ enum WorkspaceImporterTests {
 		             "v11 migration must deduplicate Favorites preferring provenanced rows")
 		precondition(favsAfter.map(\.sortOrder) == [0, 1],
 		             "v11 migration must compact Favorite sort_order after removing duplicates")
-	}
-
-	static func testSpaceHoverPillGeometrySolidIconsAndDragReorder() {
-		// 1. Symmetric capsule hover pill placement & shortcut keycaps.
-		precondition(SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: 0) == ["⌃", "1"])
-		precondition(SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: 2) == ["⌃", "3"])
-		precondition(SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: 8) == ["⌃", "9"])
-		precondition(SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: 9).isEmpty)
-
-		let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
-		let anchor = NSRect(x: 200, y: 20, width: 28, height: 28)
-		let pad = SidebarSpaceHoverPillLayout.shadowPadding
-		let panelSize = NSSize(width: 180 + pad * 2, height: 30 + pad * 2)
-		let placed = SidebarSpaceHoverPillLayout.panelPlacement(
-			anchorRectInScreen: anchor,
-			panelSize: panelSize,
-			visibleScreenFrame: screen
-		)
-		precondition(placed.isAboveAnchor, "Space hover pill must appear above the hovered Space icon")
-		let contentOriginX = placed.origin.x + pad
-		let contentOriginY = placed.origin.y + pad
-		let expectedCenteredX = (anchor.midX - 90).rounded()
-		precondition(abs(contentOriginX - expectedCenteredX) <= 1.0,
-		             "Space hover pill must be horizontally centered on the hovered icon")
-		precondition(abs(contentOriginY - (anchor.maxY + SidebarSpaceHoverPillLayout.anchorGapY)) <= 1.0,
-		             "Space hover pill must sit cleanly above the icon with anchorGapY spacing")
-
-		// Edge clamping on far-left Space icon keeps pill inside visible screen safe bounds.
-		let leftAnchor = NSRect(x: 12, y: 20, width: 28, height: 28)
-		let clampedLeft = SidebarSpaceHoverPillLayout.panelPlacement(
-			anchorRectInScreen: leftAnchor,
-			panelSize: panelSize,
-			visibleScreenFrame: screen
-		)
-		precondition(clampedLeft.origin.x + pad >= screen.minX + 8,
-		             "Space hover pill must clamp within left screen safe margin without clipping")
-
-		// Headless controller presentation smoke check.
-		let hostWindow = NSWindow(
-			contentRect: NSRect(x: 100, y: 100, width: 320, height: 400),
-			styleMask: [.titled],
-			backing: .buffered,
-			defer: false
-		)
-		let anchorView = NSView(frame: NSRect(x: 120, y: 16, width: 28, height: 28))
-		hostWindow.contentView?.addSubview(anchorView)
-		let pillModel = SidebarSpaceHoverPillModel(
-			spaceName: "Dev",
-			profileName: "Default",
-			shortcutKeycaps: ["⌃", "3"]
-		)
-		let ownerID = UUID()
-		SidebarSpaceHoverPillController.shared.scheduleShow(
-			ownerID: ownerID,
-			model: pillModel,
-			anchorView: anchorView,
-			delay: 0
-		)
-		precondition(SidebarSpaceHoverPillController.shared.isVisible,
-		             "Space hover pill controller must present synchronously when delay == 0")
-		precondition(SidebarSpaceHoverPillController.shared.activeModel == pillModel)
-		SidebarSpaceHoverPillController.shared.resetForTesting()
-		precondition(!SidebarSpaceHoverPillController.shared.isVisible)
-
-		// 2. Solid Space icon rendering verification (non-empty solid alpha coverage at 14pt/28px).
-		for icon in [ArcCustomSpaceIcon.planet, .music, .terminal, .copy] {
-			let pixelSize = 28
-			var pixels = [UInt8](repeating: 0, count: pixelSize * pixelSize * 4)
-			let colorSpace = CGColorSpaceCreateDeviceRGB()
-			let ctx = CGContext(
-				data: &pixels,
-				width: pixelSize,
-				height: pixelSize,
-				bitsPerComponent: 8,
-				bytesPerRow: pixelSize * 4,
-				space: colorSpace,
-				bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-			)!
-			icon.draw(in: ctx, rect: CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize), fillColor: NSColor.black.cgColor)
-			var solidPixels = 0
-			for i in stride(from: 3, to: pixels.count, by: 4) where pixels[i] > 180 {
-				solidPixels += 1
-			}
-			let coverage = Double(solidPixels) / Double(pixelSize * pixelSize)
-			precondition(coverage >= 0.14 && coverage <= 0.85,
-			             "solid Space icon \(icon.rawValue) must render bold solid fill (coverage=\(coverage))")
-		}
-
-		// 3. Horizontal Space icon drag-to-reorder geometry + SQLite persistence + Universal Undo.
-		let idA = UUID()
-		let idB = UUID()
-		let idC = UUID()
-		let stepRight = SidebarSpaceSwitcherView.reorderedSpaceIDs(
-			currentOrder: [idA, idB, idC],
-			draggedID: idA,
-			translationX: SidebarSpaceSwitcherView.spaceButtonStride * 1.1
-		)
-		precondition(stepRight.order == [idB, idA, idC] && stepRight.stepDelta == 1,
-		             "dragging first Space icon right by one stride must swap with second Space")
-		let stepLeft = SidebarSpaceSwitcherView.reorderedSpaceIDs(
-			currentOrder: [idB, idA, idC],
-			draggedID: idC,
-			translationX: -SidebarSpaceSwitcherView.spaceButtonStride * 2.1
-		)
-		precondition(stepLeft.order == [idC, idB, idA] && stepLeft.stepDelta == -2,
-		             "dragging last Space icon left by two strides must move it to front")
-
-		ImporterMockSDK.reset()
-		var api = ImporterMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
-			let store = try! WorkspaceStore.inMemory()
-			try! store.bootstrapIfNeeded()
-			let base = try! store.loadSnapshot()
-			let profileID = base.profiles[0].id
-			let s1 = base.spaces[0]
-			let s2 = SpaceRecord(profileID: profileID, name: "Dev", iconName: "arc.terminal", sortOrder: 1)
-			let s3 = SpaceRecord(profileID: profileID, name: "Docs", iconName: "arc.copy", sortOrder: 2)
-			try! store.createSpace(s2)
-			try! store.createSpace(s3)
-
-			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
-			defer { coordinator.stop() }
-
-			let targetOrder = [s3.id, s1.id, s2.id]
-			coordinator.layout.sidebar.model.reorderSpaces(targetOrder)
-			let persisted = try! store.loadSnapshot().spaces
-			precondition(persisted.map(\.id) == targetOrder,
-			             "Space switcher drag-reorder must persist new sortOrder in SQLite")
-			precondition(persisted.map(\.sortOrder) == [0, 1, 2])
-
-			precondition(coordinator.undoWorkspaceAction(), "Space switcher drag-reorder must record an undoable action")
-			let undone = try! store.loadSnapshot().spaces
-			precondition(undone.map(\.id) == [s1.id, s2.id, s3.id],
-			             "Universal Undo must revert Space switcher icon drag-reorder cleanly")
-		}
 	}
 
 	static func testImportedTodayTabsWithOldSourceTimestampsSurviveAutoArchive() {

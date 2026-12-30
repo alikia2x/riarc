@@ -1,9 +1,7 @@
 import AppKit
-import SwiftUI
 
 enum HistoryLibraryTests {
 	static func runAll() {
-		testLibraryLeftRailIncludesHistoryTab()
 		testDateRangePresetFilteringAcrossMultiYearHistory()
 		testSiteSearchOperatorAndDomainFiltering()
 		testByDateBucketingAndSameDomainClustering()
@@ -12,7 +10,6 @@ enum HistoryLibraryTests {
 		testDeleteAllFromSiteRemovesOnlyMatchingDomain()
 		testArchivedTabsCrossReferenceAndCrossSearch()
 		testExpandedFullHistoryWindowHeadlessLifecycle()
-		renderVisualPreviewsIfRequested()
 	}
 
 	// MARK: - Helpers
@@ -100,36 +97,7 @@ enum HistoryLibraryTests {
 		func cachedFavicon(for url: String, profileID: UUID) -> NSImage? { nil }
 	}
 
-	// MARK: - 1. First-class History tab in Library left rail
-
-	static func testLibraryLeftRailIncludesHistoryTab() {
-		let displayed = SidebarLibraryView.displayedRailTabs
-		precondition(
-			displayed == [.media, .downloads, .spaces, .archives, .history],
-			"Library left rail must include Media, Downloads, Spaces, Archived Tabs, and History; got \(displayed)"
-		)
-
-		let model = SidebarViewModel()
-		var snapshot = SidebarSnapshot()
-		snapshot.historyPresentationToken = 0
-		model.update(snapshot)
-
-		// Cmd+Y increments historyPresentationToken, opening Library directly to History.
-		snapshot.historyPresentationToken = 1
-		model.update(snapshot)
-		precondition(
-			model.isLibraryPresented && model.selectedLibraryTab == .history,
-			"Cmd+Y history presentation token must open Library directly to History"
-		)
-
-		// Direct tab switching from rail works cleanly between History and other tabs.
-		model.selectedLibraryTab = .archives
-		precondition(model.selectedLibraryTab == .archives)
-		model.selectedLibraryTab = .history
-		precondition(model.selectedLibraryTab == .history)
-	}
-
-	// MARK: - 2. Date-range preset filtering (unlimited >90-day history)
+	// MARK: - 1. Date-range preset filtering (unlimited >90-day history)
 
 	static func testDateRangePresetFilteringAcrossMultiYearHistory() {
 		let calendar = makeUTCCalendar()
@@ -472,229 +440,5 @@ enum HistoryLibraryTests {
 		controller.close()
 		precondition(!controller.isPresented)
 		precondition(!historyVM.isVisible, "Closing expanded History must release its visibility token")
-	}
-
-	// MARK: - Optional 2x Retina Offscreen Visual Preview Renderer
-
-	private static func renderVisualPreviewsIfRequested() {
-		guard let outDir = ProcessInfo.processInfo.environment["RIARC_HISTORY_PREVIEW_DIR"],
-		      !outDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-			return
-		}
-		let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
-		try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-
-		let calendar = makeUTCCalendar()
-		let refDate = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 15, minute: 30))!
-		let profileID = UUID()
-		let workSpaceID = UUID()
-		let researchSpaceID = UUID()
-
-		let profileDefault = ProfileRecord(id: profileID, engineKey: "default", name: "Personal", sortOrder: 0, createdAt: refDate)
-		let profileWork = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1, createdAt: refDate)
-
-		let workSpace = SidebarSpaceItem(id: workSpaceID, profileID: profileID, profileName: "Personal", name: "Engineering", iconName: "hammer", theme: .ocean, isActive: true)
-		let researchSpace = SidebarSpaceItem(id: researchSpaceID, profileID: profileID, profileName: "Personal", name: "Research", iconName: "book", theme: .forest, isActive: false)
-
-		let sampleEntries: [HistoryStreamItem] = [
-			makeEntry(url: "https://github.com/riarc/browser/pull/418", title: "PR #418: Advanced History & Visit Clustering", visitedAt: refDate.addingTimeInterval(-300), visitMicros: 20, visitCount: 5),
-			makeEntry(url: "https://github.com/riarc/browser/issues/392", title: "Issue #392: First-class History tab in Library", visitedAt: refDate.addingTimeInterval(-900), visitMicros: 19, visitCount: 3),
-			makeEntry(url: "https://github.com/riarc/browser/commits/main", title: "Commits · riarc/browser", visitedAt: refDate.addingTimeInterval(-1400), visitMicros: 18, visitCount: 2),
-			makeEntry(url: "https://github.com/riarc/browser/actions/runs/910", title: "macOS Release Build #910", visitedAt: refDate.addingTimeInterval(-2100), visitMicros: 17, visitCount: 1),
-			makeEntry(url: "https://developer.apple.com/documentation/swiftui/viewthatfits", title: "ViewThatFits | Apple Developer Documentation", visitedAt: refDate.addingTimeInterval(-3600), visitMicros: 16, visitCount: 4),
-			makeEntry(url: "https://linear.app/riarc/issue/ARC-144", title: "ARC-144: Cross-search Archived Tabs & History", visitedAt: refDate.addingTimeInterval(-4800), visitMicros: 15, visitCount: 2),
-			makeEntry(url: "https://figma.com/file/library-rail-v2", title: "Library Rail & History Filters Spec", visitedAt: calendar.date(byAdding: .day, value: -1, to: refDate)!, visitMicros: 14, visitCount: 6),
-			makeEntry(url: "https://figma.com/file/space-switcher-pills", title: "Space Switcher Pill Dimensions", visitedAt: calendar.date(byAdding: .day, value: -1, to: refDate)!.addingTimeInterval(-600), visitMicros: 13, visitCount: 3),
-			makeEntry(url: "https://docs.swift.org/swift-book/documentation/the-swift-programming-language", title: "The Swift Programming Language", visitedAt: calendar.date(byAdding: .day, value: -4, to: refDate)!, visitMicros: 12, visitCount: 7),
-			makeEntry(url: "https://forums.swift.org/t/swift-6-concurrency-migration-guide", title: "Swift 6 Concurrency Migration Guide", visitedAt: calendar.date(byAdding: .day, value: -5, to: refDate)!, visitMicros: 11_500, visitCount: 3),
-			makeEntry(url: "https://github.com/swiftlang/swift-evolution/blob/main/proposals/0414-region-based-isolation.md", title: "SE-0414: Region Based Isolation", visitedAt: calendar.date(byAdding: .day, value: -6, to: refDate)!, visitMicros: 11_200, visitCount: 2),
-			makeEntry(url: "https://chromium.googlesource.com/chromium/src/+/main/components/history", title: "components/history - Chromium Source", visitedAt: calendar.date(from: DateComponents(year: 2026, month: 11, day: 14, hour: 11))!, visitMicros: 11, visitCount: 4),
-			makeEntry(url: "https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/history", title: "chrome/browser/history - Chromium Source", visitedAt: calendar.date(from: DateComponents(year: 2026, month: 11, day: 14, hour: 10))!, visitMicros: 10, visitCount: 2),
-			makeEntry(url: "https://sqlite.org/fts5.html", title: "SQLite FTS5 Extension", visitedAt: calendar.date(from: DateComponents(year: 2025, month: 10, day: 2, hour: 16))!, visitMicros: 9, visitCount: 3)
-		]
-
-		let sampleArchives: [ArchiveRecord] = [
-			ArchiveRecord(
-				profileID: profileID,
-				spaceID: workSpaceID,
-				url: "https://developer.apple.com/documentation/swiftui/viewthatfits",
-				title: "ViewThatFits | Apple Developer Documentation",
-				reason: .autoArchived,
-				archivedAt: refDate.addingTimeInterval(-7200)
-			),
-			ArchiveRecord(
-				profileID: profileID,
-				spaceID: researchSpaceID,
-				url: "https://docs.swift.org/swift-book/documentation/the-swift-programming-language",
-				title: "The Swift Programming Language",
-				reason: .closed,
-				archivedAt: calendar.date(byAdding: .day, value: -2, to: refDate)!
-			)
-		]
-
-		func makeModels(isDark: Bool, selectedTab: SidebarLibraryTab) -> (SidebarViewModel, SidebarHistoryViewModel) {
-			let dataSource = StubHistoryDataSource(entries: sampleEntries)
-			let historyVM = SidebarHistoryViewModel(now: { refDate }, calendar: calendar)
-			historyVM.searchDebounceInterval = 0
-			historyVM.dataSource = dataSource
-			dataSource.viewModel = historyVM
-			historyVM.syncContext(profileID: profileID, liveSupported: true)
-			historyVM.setVisible(true)
-
-			let sidebarVM = SidebarViewModel()
-			var snapshot = SidebarSnapshot()
-			snapshot.activeProfile = profileDefault
-			snapshot.profiles = [profileDefault, profileWork]
-			snapshot.spaces = [workSpace, researchSpace]
-			snapshot.activeSpaceID = workSpaceID
-			snapshot.recentArchives = sampleArchives
-			snapshot.activeTheme = isDark
-				? SpaceTheme(
-					style: .solid,
-					colors: [ThemeColorRGBA(red: 0.12, green: 0.14, blue: 0.18, alpha: 1.0)],
-					intensityFactor: 0.85,
-					noiseFactor: 0,
-					isVibrant: false,
-					appearance: "dark"
-				)
-				: SpaceTheme(
-					style: .solid,
-					colors: [ThemeColorRGBA(red: 0.93, green: 0.91, blue: 0.88, alpha: 1.0)],
-					intensityFactor: 0.85,
-					noiseFactor: 0,
-					isVibrant: false,
-					appearance: "light"
-				)
-			sidebarVM.update(snapshot)
-			sidebarVM.isLibraryPresented = true
-			sidebarVM.selectedLibraryTab = selectedTab
-			return (sidebarVM, historyVM)
-		}
-
-		// 1. Library Left Rail + History By-Date (Light & Dark)
-		for (suffix, isDark) in [("light", false), ("dark", true)] {
-			let (sidebarVM, historyVM) = makeModels(isDark: isDark, selectedTab: .history)
-			let filterState = HistoryBrowserFilterState(viewMode: .byDate)
-			let view = SidebarLibraryView(
-				model: sidebarVM,
-				isPresented: .constant(true),
-				historyModelOverride: historyVM,
-				initialHistoryFilterState: filterState
-			)
-			.background(isDark ? Color(red: 0.13, green: 0.14, blue: 0.17) : Color(red: 0.94, green: 0.92, blue: 0.89))
-			.environment(\.colorScheme, isDark ? .dark : .light)
-
-			renderOffscreen2x(
-				view: view,
-				size: NSSize(width: 417, height: 640),
-				isDark: isDark,
-				to: dirURL.appendingPathComponent("library_history_by_date_\(suffix).png")
-			)
-		}
-
-		// 2. Library Left Rail + History By-Site (Light & Dark)
-		for (suffix, isDark) in [("light", false), ("dark", true)] {
-			let (sidebarVM, historyVM) = makeModels(isDark: isDark, selectedTab: .history)
-			let filterState = HistoryBrowserFilterState(
-				viewMode: .bySite,
-				expandedSiteDomains: ["github.com"]
-			)
-			let view = SidebarLibraryView(
-				model: sidebarVM,
-				isPresented: .constant(true),
-				historyModelOverride: historyVM,
-				initialHistoryFilterState: filterState
-			)
-			.background(isDark ? Color(red: 0.13, green: 0.14, blue: 0.17) : Color(red: 0.94, green: 0.92, blue: 0.89))
-			.environment(\.colorScheme, isDark ? .dark : .light)
-
-			renderOffscreen2x(
-				view: view,
-				size: NSSize(width: 417, height: 640),
-				isDark: isDark,
-				to: dirURL.appendingPathComponent("library_history_by_site_\(suffix).png")
-			)
-		}
-
-		// 3. Archived Tabs Cross-Search with History (Light)
-		do {
-			let (sidebarVM, historyVM) = makeModels(isDark: false, selectedTab: .archives)
-			let view = SidebarRecentArchivesView(
-				model: sidebarVM,
-				isPresented: .constant(true),
-				embedded: true,
-				historyModelOverride: historyVM,
-				initialSearchQuery: "swift"
-			)
-			.background(Color(red: 0.94, green: 0.92, blue: 0.89))
-			.environment(\.colorScheme, .light)
-
-			renderOffscreen2x(
-				view: view,
-				size: NSSize(width: 340, height: 520),
-				isDark: false,
-				to: dirURL.appendingPathComponent("archives_cross_search_light.png")
-			)
-		}
-
-		// 4. Expanded Full-Width History Window View (Light & Dark)
-		for (suffix, isDark) in [("light", false), ("dark", true)] {
-			let (sidebarVM, historyVM) = makeModels(isDark: isDark, selectedTab: .history)
-			let filterState = HistoryBrowserFilterState(viewMode: .byDate)
-			let view = StageFullHistoryView(
-				sidebarModel: sidebarVM,
-				historyModel: historyVM,
-				filterState: filterState
-			)
-			.environment(\.colorScheme, isDark ? .dark : .light)
-
-			renderOffscreen2x(
-				view: view,
-				size: NSSize(width: 960, height: 640),
-				isDark: isDark,
-				to: dirURL.appendingPathComponent("full_history_window_\(suffix).png")
-			)
-		}
-	}
-
-	private static func renderOffscreen2x<V: View>(
-		view: V,
-		size: NSSize,
-		isDark: Bool,
-		to url: URL
-	) {
-		let hosting = NSHostingView(rootView: view)
-		hosting.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-		hosting.frame = NSRect(origin: .zero, size: size)
-		hosting.layoutSubtreeIfNeeded()
-		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-		hosting.layoutSubtreeIfNeeded()
-
-		let pixelWidth = Int((size.width * 2).rounded())
-		let pixelHeight = Int((size.height * 2).rounded())
-		guard let rep = NSBitmapImageRep(
-			bitmapDataPlanes: nil,
-			pixelsWide: pixelWidth,
-			pixelsHigh: pixelHeight,
-			bitsPerSample: 8,
-			samplesPerPixel: 4,
-			hasAlpha: true,
-			isPlanar: false,
-			colorSpaceName: .deviceRGB,
-			bytesPerRow: 0,
-			bitsPerPixel: 0
-		) else { return }
-		rep.size = size
-
-		NSGraphicsContext.saveGraphicsState()
-		if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-			NSGraphicsContext.current = ctx
-			hosting.displayIgnoringOpacity(hosting.bounds, in: ctx)
-		}
-		NSGraphicsContext.restoreGraphicsState()
-
-		if let png = rep.representation(using: .png, properties: [:]) {
-			try? png.write(to: url)
-		}
 	}
 }

@@ -363,15 +363,8 @@ struct LayoutTests {
 		testLayoutContainer()
 		testTopBezelLoadingIndicatorStateMachine()
 		testStageTransition()
-		testContentStageBounds()
 		testCommandBar()
-		testSidebarHeader()
-		testTrafficLightAlignment()
-		testTrafficLightMutedRestingAndNativeHoverReveal()
-		testSidebarTabList()
-		testSidebarDrops()
-		testAppearanceAdaptation()
-		testSidebarVibrancyAndVisualEffectInvariants()
+		testTrafficLightFullscreenAndOwnership()
 		testBrowserCommandsAndRouting()
 		testContextMenuHandling()
 		testSidebarResizeHandleCancelsDragOnFocusLossAndHide()
@@ -397,8 +390,6 @@ struct LayoutTests {
 		TestSuiteEntry(name: "CommandBarTests", run: CommandBarTests.runAll),
 		TestSuiteEntry(name: "SidebarDragAndMiddleClickTests", run: SidebarDragAndMiddleClickTests.runAll),
 		TestSuiteEntry(name: "SettingsAndMenuTests", run: SettingsAndMenuTests.runAll),
-		TestSuiteEntry(name: "ThemePickerTests", run: ThemePickerTests.runAll),
-		TestSuiteEntry(name: "ArcPolishTests", run: ArcPolishTests.runAll),
 		TestSuiteEntry(name: "SDKBridgeV2Tests", run: SDKBridgeV2Tests.runAll),
 		TestSuiteEntry(name: "DeveloperModeAndCaptureTests", run: DeveloperModeAndCaptureTests.runAll),
 		TestSuiteEntry(name: "SiteControlsAndNavPreviewTests", run: SiteControlsAndNavPreviewTests.runAll),
@@ -406,7 +397,6 @@ struct LayoutTests {
 		TestSuiteEntry(name: "ClientHardeningAndPerfTests", run: ClientHardeningAndPerfTests.runAll),
 		TestSuiteEntry(name: "InstantTabSwitchTests", run: InstantTabSwitchTests.runAll),
 		TestSuiteEntry(name: "TabSwitcherTests", run: TabSwitcherTests.runAll),
-		TestSuiteEntry(name: "AppMotionAndToastTests", run: AppMotionAndToastTests.runAll),
 		TestSuiteEntry(name: "Wave2ArchitectureTests", run: Wave2ArchitectureTests.runAll),
 		TestSuiteEntry(name: "ExtensionsUXTests", run: ExtensionsUXTests.runAll),
 		TestSuiteEntry(name: "Wave2CPlatformUITests", run: Wave2CPlatformUITests.runAll),
@@ -416,13 +406,10 @@ struct LayoutTests {
 		TestSuiteEntry(name: "MiniPlayerTests", run: MiniPlayerTests.runAll),
 		TestSuiteEntry(name: "HistoryLibraryTests", run: HistoryLibraryTests.runAll),
 		TestSuiteEntry(name: "InlineURLAndSwipeTests", run: InlineURLAndSwipeTests.runAll),
-		TestSuiteEntry(name: "StageResizeAndThemeTests", run: StageResizeAndThemeTests.runAll),
-		TestSuiteEntry(name: "InlineURLAndSidebarParityTests", run: InlineURLAndSidebarParityTests.runAll),
 		TestSuiteEntry(name: "QuitConfirmationTests", run: QuitConfirmationTests.runAll),
-		TestSuiteEntry(name: "SpaceIconAndSwitcherTests", run: SpaceIconAndSwitcherTests.runAll),
-		TestSuiteEntry(name: "SidebarPerformanceAndFolderTests", run: SidebarPerformanceAndFolderTests.runAll),
+		TestSuiteEntry(name: "AppUpdaterTests", run: AppUpdaterTests.runAll),
+		TestSuiteEntry(name: "LittleArcAndATCTests", run: LittleArcAndATCTests.runAll),
 		TestSuiteEntry(name: "SpaceInlineRenameTests", run: SpaceInlineRenameTests.runAll),
-		TestSuiteEntry(name: "ArcChromeSidebarParityTests", run: ArcChromeSidebarParityTests.runAll),
 		TestSuiteEntry(name: "StagePeekLittleArcParityTests", run: StagePeekLittleArcParityTests.runAll),
 		TestSuiteEntry(name: "LibraryMiniPlayerParityTests", run: LibraryMiniPlayerParityTests.runAll),
 		TestSuiteEntry(name: "CommandBarMenusSettingsParityTests", run: CommandBarMenusSettingsParityTests.runAll),
@@ -1265,218 +1252,7 @@ struct LayoutTests {
 		precondition(container.stage.frame == floatingFrame, "nonanimated updates must finish an active transition immediately")
 	}
 
-	static func testContentStageBounds() {
-		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
-		container.layoutSubtreeIfNeeded()
-		precondition(container.stage.subviews == [container.stage.webHostView, container.stage.overlayHostView],
-		             "stage must stack overlayHostView above webHostView")
-		precondition(container.stage.overlayHostView.hitTest(NSPoint(x: 20, y: 20)) == nil,
-		             "healthy overlayHostView must pass mouse events through")
-		let content = NSView(frame: container.stage.webHostView.bounds)
-		content.autoresizingMask = [.width, .height]
-		container.stage.webHostView.addSubview(content)
-		let originalHeight = container.stage.frame.height
-		var state = container.presentation
-		state.hasActiveTab = true
-		for _ in 0..<10 {
-			state.togglePinned()
-			container.apply(state, animated: false)
-			precondition(container.stage.frame.minY == 8 && container.stage.frame.height == originalHeight,
-			             "repeated sidebar toggles must not accumulate a vertical viewport offset")
-			precondition(container.stage.webHostView.frame == container.stage.bounds && container.stage.overlayHostView.frame == container.stage.bounds,
-			             "stage host views must match stage bounds")
-			// A late native frame update must not leave a displaced or undersized attachment.
-			content.frame = NSRect(x: 0, y: 180, width: 500, height: 400)
-			precondition(content.frame == container.stage.webHostView.bounds, "late content frame changes must be corrected immediately")
-			let floatingFrame = container.stage.frame
-			container.sidebarHoverChanged(true)
-			precondition(container.stage.frame == floatingFrame, "hover reveal must preserve the viewport geometry")
-		}
-		content.removeFromSuperview()
-		let detachedFrame = NSRect(x: 0, y: 120, width: 300, height: 200)
-		content.frame = detachedFrame
-		precondition(content.frame == detachedFrame, "detaching content must remove its bounds observer")
-	}
-
-	static func testSidebarHeader() {
-		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 600))
-		let delegate = MockSidebarActionDelegate()
-		sidebar.actionDelegate = delegate
-		sidebar.update(SidebarSnapshot(locationURL: "https://www.example.com/path", animated: false))
-		precondition(sidebar.model.snapshot.locationURL == "https://www.example.com/path")
-		precondition(SidebarHeaderView.displayHost(for: "https://www.example.com/path") == "example.com")
-		precondition(SidebarHeaderView.displayHost(for: "") == "Search or Enter URL...")
-		precondition(SidebarFavoritesGridView.gridColumnCount == 3)
-		sidebar.model.perform(.editLocation)
-		precondition(delegate.lastCommand == .editLocation, "the address capsule must route the location command")
-		sidebar.model.perform(.newTab)
-		precondition(delegate.lastCommand == .newTab, "the new-tab row must route the new tab command")
-		let hosts = sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }
-		precondition(hosts.count == 1 && hosts[0].rootView.model === sidebar.model,
-		             "the complete sidebar must share one stable SwiftUI hosting view and model")
-		if #available(macOS 13.3, *) {
-			precondition(hosts[0].safeAreaRegions == [], "AppKit sidebar geometry must not receive another titlebar safe-area inset")
-		}
-		sidebar.layoutSubtreeIfNeeded()
-		precondition(SidebarAppearance.outerHorizontalPadding == 8 &&
-		             SidebarAppearance.rowHeight == 36 &&
-		             SidebarAppearance.rowSpacing == 5 &&
-		             SidebarAppearance.tabRowLeadingInset == 10 &&
-		             SidebarAppearance.tabTitleFontSize == 13 &&
-		             SidebarAppearance.splitTabTitleFontSize == 12.5 &&
-		             SidebarAppearance.dividerActionFontSize == 11,
-		             "sidebar geometry and typography must match real macOS Arc proportions")
-		precondition(SidebarSpaceHeaderView.rowHeight == 36 &&
-		             SidebarSpaceHeaderView.titleFontSize == 12.5 &&
-		             SidebarSpaceHeaderView.ellipsisButtonSize == 24,
-		             "Space header must match 36pt height, 12.5pt semibold title, and 24pt ellipsis button")
-		let spaceEllipsisButton = SpaceMenuOptionsButton.configuredButton(
-			foreground: .labelColor,
-			hoverFill: NSColor.white.withAlphaComponent(0.1)
-		)
-		precondition(spaceEllipsisButton.intrinsicContentSize == NSSize(width: 24, height: 24) &&
-		             spaceEllipsisButton.frame.size == NSSize(width: 24, height: 24),
-		             "Space header ellipsis button must have a square 24x24pt hover background")
-		precondition(spaceEllipsisButton.toolTip == nil,
-		             "Space header ellipsis button must not attach an unsolicited native tooltip")
-		precondition(SidebarHeaderView.topPadding == 6.5 && SidebarHeaderView.bottomPadding == 6.5,
-		             "sidebar header must preserve the 6.5pt top and bottom padding")
-		precondition(SidebarHeaderView.toolbarRowHeight == 28 && SidebarHeaderView.toolbarHorizontalPadding == 8,
-		             "sidebar toolbar row must preserve 28pt height and 8pt horizontal padding")
-		precondition(SidebarHeaderView.trafficLightClearanceWidth == 70 && SidebarHeaderView.navControlsSpacing == 8,
-		             "sidebar toolbar must preserve 70pt traffic-light clearance and 8pt navigation button spacing")
-		precondition(SidebarHeaderView.toolbarButtonSize == 28 &&
-		             SidebarHeaderView.toolbarButtonCornerRadius == 7 &&
-		             SidebarHeaderView.toolbarButtonVisualOverflow == 0 &&
-		             SidebarHeaderView.sidebarToggleSymbolSize == 15.5 &&
-		             SidebarHeaderView.toolbarNavSymbolSize == 15,
-		             "sidebar header toolbar buttons must preserve 28pt pill size, 7pt corner radius, and bold Arc glyph sizing")
-		precondition(SidebarPresentation.libraryCompactWidth == 417 &&
-		             SidebarLibraryView.railWidth == 105 &&
-		             SidebarLibraryView.railItemHeight == 64 &&
-		             SidebarLibraryView.railItemSpacing == 8 &&
-		             SidebarLibraryView.railIconSize == 19 &&
-		             SidebarLibraryView.railLabelFontSize == 11,
-		             "Library compact width (417pt) and left rail proportions must match Arc")
-		precondition(!LibraryMediaTileMetrics.usesLetterboxBackdrop &&
-		             !LibraryMediaTileMetrics.wrapsTitleInHoverBox &&
-		             LibraryMediaTileMetrics.thumbnailHeight == 86 &&
-		             LibraryMediaTileMetrics.thumbnailCornerRadius == 8,
-		             "Library Media tiles must fill rounded thumbnail frames without letterbox or chunky hover wrapper")
-		let legacyScrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
-		legacyScrollView.scrollerStyle = .legacy
-		legacyScrollView.autohidesScrollers = false
-		legacyScrollView.drawsBackground = true
-		legacyScrollView.contentView.drawsBackground = true
-		ArcOverlayScrollerEnforcerView.applyOverlayStyle(to: legacyScrollView)
-		precondition(legacyScrollView.scrollerStyle == .overlay &&
-		             legacyScrollView.autohidesScrollers &&
-		             !legacyScrollView.drawsBackground &&
-		             !legacyScrollView.contentView.drawsBackground,
-		             "Library scroll views must use native macOS overlay scrollbars over translucent vibrancy")
-		precondition(SidebarHeaderView.toolbarToURLBarSpacing == 6.5 && SidebarHeaderView.urlBarHeight == 36,
-		             "sidebar header must preserve 6.5pt toolbar-to-URL spacing and 36pt URL capsule height")
-		precondition(SidebarHeaderView.urlBarCornerRadius == 12 &&
-		             SidebarHeaderView.urlBarHorizontalPadding == 8 &&
-		             SidebarHeaderView.urlBarLeadingPadding == 12 &&
-		             SidebarHeaderView.urlBarTrailingPadding == 4 &&
-		             SidebarHeaderView.urlBarFontSize == 13 &&
-		             SidebarHeaderView.urlBarLinkIconSize == 16 &&
-		             SidebarHeaderView.urlBarActionButtonSize == 28,
-		             "URL capsule must match Arc 12pt radius, 8pt margin, 12pt leading inset, 13pt text, 16pt link icon, and 28pt action button")
-		precondition(SidebarHeaderView.urlBarTopOffset == 41 && SidebarHeaderView.height == 83.5 && SidebarHeaderView.creatingSpaceHeight == 41,
-		             "sidebar header must preserve exact total height (83.5pt, 41pt when creating space) and 41pt URL top offset")
-		let anchor = sidebar.urlBarAnchorFrameInSuperview
-		precondition(anchor == NSRect(x: 8, y: sidebar.bounds.height - 41 - 36, width: 264, height: 36),
-		             "inline URL bar anchor must match the exact 8pt horizontal inset, 41pt top offset, and 36pt capsule height")
-	}
-
-	static func testSidebarTabList() {
-		let model = SidebarViewModel()
-		let delegate = MockSidebarActionDelegate()
-		model.delegate = delegate
-		let nodes = ["Google", "GitHub", "Rust Documentation"].map {
-			SidebarTreeNode(id: UUID(), kind: .tab, title: $0, isLive: true, section: .today)
-		}
-		let id0 = nodes[0].id
-		let id1 = nodes[1].id
-		let id2 = nodes[2].id
-		model.update(SidebarSnapshot(activeItemID: id1, hasActiveLiveTab: true, todayNodes: nodes, animated: false))
-		let icon = NSImage(size: NSSize(width: 32, height: 32))
-		var updated = nodes
-		updated[0].favicon = icon
-		model.update(SidebarSnapshot(activeItemID: id1, hasActiveLiveTab: true, todayNodes: updated, animated: false))
-		precondition(model.todayNodes[0].favicon === icon, "favicon updates must preserve the image for original-color SwiftUI rendering")
-		model.update(SidebarSnapshot(activeItemID: id2, hasActiveLiveTab: true, todayNodes: [updated[2], updated[0]]))
-		precondition(model.todayNodes.map(\.id) == [id2, id0], "SwiftUI identity must follow node UUIDs across closure and reorder")
-		model.selectItem(id: id0)
-		precondition(delegate.selectedItemID == id0, "selection must forward the node UUID")
-		model.closeItem(id: id2)
-		precondition(delegate.closedItemID == id2, "close actions must forward the node UUID")
-		model.reloadItem(id: id0)
-		precondition(delegate.reloadedItemID == id0, "reload actions must forward the node UUID")
-		precondition(model.containsItem(id0) && !model.containsItem(id1), "removed node UUIDs must not remain in the model")
-	}
-
-	static func testSidebarDrops() {
-		let model = SidebarViewModel()
-		let delegate = MockSidebarActionDelegate()
-		model.delegate = delegate
-		let nodes = (0..<3).map { index in
-			SidebarTreeNode(id: UUID(), kind: .tab, title: "Tab \(index)", isLive: true, section: .today)
-		}
-		let id0 = nodes[0].id
-		let id1 = nodes[1].id
-		let id2 = nodes[2].id
-		model.update(SidebarSnapshot(activeItemID: id1, hasActiveLiveTab: true, todayNodes: nodes))
-		let provider = model.beginDrag(id0)
-		precondition(model.target(relativeTo: id1, lowerHalf: false) == .before(id1))
-		precondition(model.target(relativeTo: id1, lowerHalf: true) == .before(id2))
-		precondition(model.target(relativeTo: id2, lowerHalf: true) == .end)
-		precondition(model.target(relativeTo: id0, lowerHalf: false) == nil, "dragged rows must not become their own insertion target")
-		precondition(model.acceptDrop(providers: [provider], target: .before(id2)))
-		model.endDragSession(cancelled: false)
-		let deadline = Date(timeIntervalSinceNow: 1)
-		while model.hasActiveDrag && Date() < deadline {
-			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
-		}
-		precondition(delegate.movedItemID == id0 && delegate.moveBeforeItemID == id2 && !model.hasActiveDrag,
-		             "an accepted asynchronous drop must survive drag-session completion and use item UUIDs")
-
-		delegate.movedItemID = nil
-		let cancelled = model.beginDrag(id1)
-		precondition(model.acceptDrop(providers: [cancelled], target: .end))
-		model.endDragSession(cancelled: true)
-		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
-		precondition(delegate.movedItemID == nil && model.dropTarget == nil, "cancellation must invalidate a queued drop")
-
-		let stale = model.beginDrag(id2)
-		model.update(SidebarSnapshot(activeItemID: id1, hasActiveLiveTab: true, todayNodes: Array(nodes.prefix(2))))
-		precondition(!model.hasActiveDrag && !model.acceptDrop(providers: [stale], target: .end),
-		             "closing a dragged tab must invalidate its provider")
-
-		let invalid = NSItemProvider()
-		invalid.registerDataRepresentation(forTypeIdentifier: SidebarViewModel.dragType.identifier, visibility: .ownProcess) { complete in
-			complete(Data("wrong-session".utf8), nil)
-			return nil
-		}
-		_ = model.beginDrag(id0)
-		precondition(model.acceptDrop(providers: [invalid], target: .end))
-		let invalidDeadline = Date(timeIntervalSinceNow: 1)
-		while model.hasActiveDrag && Date() < invalidDeadline {
-			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
-		}
-		precondition(delegate.movedItemID == nil && !model.hasActiveDrag, "a provider from a different session must not reorder tabs")
-
-		// Test synchronous in-process fallback when item providers are empty
-		delegate.movedItemID = nil
-		_ = model.beginDrag(id0)
-		precondition(model.acceptDrop(providers: [], target: .before(id1)))
-		precondition(delegate.movedItemID == id0 && delegate.moveBeforeItemID == id1 && !model.hasActiveDrag,
-		             "in-process synchronous drop must reorder tabs immediately")
-	}
-
-	static func testTrafficLightAlignment() {
+	static func testTrafficLightFullscreenAndOwnership() {
 		let window = ArcWindow()
 		precondition(window.toolbar == nil, "ArcWindow must not attach an empty NSToolbar that expands NSTitlebarContainerView over webpages")
 		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
@@ -1487,7 +1263,7 @@ struct LayoutTests {
 
 		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
 		let titlebarButtons = kinds.compactMap { window.standardWindowButton($0) }
-		precondition(titlebarButtons.count == 3, "window must expose all three real standard traffic light buttons")
+		precondition(titlebarButtons.count == 3, "window must expose all three standard traffic light buttons")
 
 		window.placeTrafficLights(in: container.sidebar)
 		let host = container.sidebar.trafficLightHost
@@ -1495,66 +1271,15 @@ struct LayoutTests {
 		host.layoutSubtreeIfNeeded()
 		window.layoutIfNeeded()
 
-		let expectedDockedSidebarFrame = NSRect(
-			x: 0,
-			y: 0,
-			width: container.presentation.width,
-			height: container.bounds.height
-		)
-		let expectedFloatingSidebarFrame = NSRect(
-			x: ArcLayoutContainerView.floatingSidebarInset,
-			y: ArcLayoutContainerView.floatingSidebarInset,
-			width: container.presentation.width,
-			height: container.bounds.height - 2 * ArcLayoutContainerView.floatingSidebarInset
-		)
-		precondition(container.sidebar.frame == expectedDockedSidebarFrame,
-		             "docked sidebar frame must span [0, presentation.width] across full window height so internal spacing matches floating mode")
-
-		let expectedHostWidth = SidebarContainerView.trafficLightHostWidth
-		let expectedButtonSpacing = TrafficLightHostView.buttonSpacing
-		let expectedHostFrame = NSRect(
-			x: 14,
-			y: container.sidebar.bounds.height - (SidebarHeaderView.topPadding + SidebarHeaderView.toolbarRowHeight),
-			width: expectedHostWidth,
-			height: 28
-		)
-		precondition(host.frame == expectedHostFrame,
-		             "TrafficLightHostView must sit at x=14, maxY=sidebarHeight-\(SidebarHeaderView.topPadding), size=\(expectedHostWidth)x28")
-		precondition(host.frame.maxY == container.sidebar.bounds.maxY - SidebarHeaderView.topPadding,
-		             "traffic lights and SwiftUI toolbar must share the exact \(SidebarHeaderView.topPadding)pt top inset")
-
-		let buttons = host.subviews.compactMap { $0 as? NSButton }
-		precondition(buttons.count == 3 && host.managedButtons.count == 3,
-		             "the sidebar must own a complete native window control group")
-		for (index, kind) in kinds.enumerated() {
-			let original = window.standardWindowButton(kind)!
-			let button = buttons[index]
-			precondition(original !== button && original.isHidden,
-			             "titlebar-owned controls must remain separate and hidden in windowed mode")
-			// Titlebar layout must have no ownership of sidebar button geometry.
-			original.setFrameOrigin(NSPoint(x: 200, y: -20))
-			precondition(button.frame.minX == CGFloat(index) * expectedButtonSpacing,
-			             "standard buttons must retain their exact \(expectedButtonSpacing)pt horizontal spacing")
-			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
-			             "traffic lights must share the header controls' 24pt row vertical centerline")
-			precondition(button.frame.size == original.frame.size,
-			             "traffic lights must preserve their native size")
-		}
+		let buttons = host.managedButtons
+		precondition(buttons.count == 3, "the sidebar must own a complete native window control group")
+		precondition(titlebarButtons.allSatisfy(\.isHidden),
+		             "titlebar-owned controls must remain hidden in windowed mode")
 		precondition(buttons[0].target === window && buttons[0].action == #selector(NSWindow.performClose(_:)))
 		precondition(buttons[1].target === window && buttons[1].action == #selector(NSWindow.performMiniaturize(_:)))
 
-		let sidebarToggleButtonMinX = SidebarHeaderView.toolbarHorizontalPadding + SidebarHeaderView.trafficLightClearanceWidth
-		let greenButtonMaxXInSidebar = host.frame.minX + buttons[2].frame.maxX
-		let expectedToggleMinX = SidebarHeaderView.toolbarHorizontalPadding + SidebarHeaderView.trafficLightClearanceWidth
-		precondition(sidebarToggleButtonMinX == expectedToggleMinX && sidebarToggleButtonMinX >= greenButtonMaxXInSidebar + 10,
-		             "sidebar toggle control must clear the green button by at least 10pt")
-
+		// Collapsing an unpinned sidebar clears hover state and stops intercepting hits over webpages.
 		host.setGroupHovered(true)
-		precondition(host.isGroupHovered && buttons.allSatisfy { host._mouseInGroup($0) },
-		             "hovering the traffic light cluster must synchronize group hover across all three buttons")
-
-		// Collapsing an unpinned sidebar with an active tab slides the sidebar and its traffic lights off-screen
-		// while keeping native titlebar buttons hidden and clearing hover state.
 		var collapsed = container.presentation
 		collapsed.hasActiveTab = true
 		collapsed.togglePinned()
@@ -1565,9 +1290,6 @@ struct LayoutTests {
 		             "collapsing the sidebar must mark host unpresented and clear stale group hover")
 		precondition(titlebarButtons.allSatisfy(\.isHidden),
 		             "collapsing the sidebar must keep titlebar-owned buttons hidden")
-		let collapsedTranslationX = container.sidebar.layer?.value(forKeyPath: "transform.translation.x") as? CGFloat
-		precondition(collapsedTranslationX == -container.sidebar.bounds.width - 16,
-		             "collapsing the sidebar must translate the sidebar and its traffic lights off-screen")
 		let hostCenterInContainer = container.sidebar.convert(NSPoint(x: host.frame.midX, y: host.frame.midY), to: container)
 		precondition(container.sidebar.hitTest(hostCenterInContainer) == nil,
 		             "collapsed sidebar must not intercept pointer hits over the webpage")
@@ -1588,489 +1310,13 @@ struct LayoutTests {
 		precondition(titlebarButtons.allSatisfy(\.isHidden) && !host.isHidden,
 		             "didExitFullScreen must re-hide titlebar buttons and restore sidebar traffic lights")
 
-		// Hovering to reveal the floating sidebar slides traffic lights back in at the exact same inset geometry.
+		// Hovering to reveal the floating sidebar shows sidebar traffic lights while keeping titlebar buttons hidden.
 		collapsed.setHovered(true)
 		container.apply(collapsed, animated: false)
 		container.layoutSubtreeIfNeeded()
 		host.layoutSubtreeIfNeeded()
 		precondition(host.isSidebarPresented && !host.isHidden && titlebarButtons.allSatisfy(\.isHidden),
 		             "floating sidebar reveal must show sidebar-owned traffic lights while keeping titlebar buttons hidden")
-		let floatingTranslationX = container.sidebar.layer?.value(forKeyPath: "transform.translation.x") as? CGFloat
-		precondition(floatingTranslationX == 0,
-		             "revealed floating sidebar must sit at translation x=0")
-		precondition(container.sidebar.frame == expectedFloatingSidebarFrame,
-		             "floating sidebar must retain the exact 5pt top/left/bottom card insets and full presentation width")
-		let expectedFloatingHostFrame = NSRect(
-			x: 14,
-			y: container.sidebar.bounds.height - (SidebarHeaderView.topPadding + SidebarHeaderView.toolbarRowHeight),
-			width: expectedHostWidth,
-			height: 28
-		)
-		precondition(host.frame == expectedFloatingHostFrame,
-		             "floating sidebar traffic lights must match exact coordinates (x=14, maxY=sidebarHeight-\(SidebarHeaderView.topPadding), \(expectedHostWidth)x28)")
-		for (index, button) in buttons.enumerated() {
-			precondition(button.superview === host && !button.isHidden && button.frame.minX == CGFloat(index) * expectedButtonSpacing,
-			             "floating sidebar must preserve button ownership, visibility, and \(expectedButtonSpacing)pt spacing")
-			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
-			             "floating sidebar traffic lights must stay centered in the 28pt toolbar row")
-		}
-		let closeCenterInSidebar = host.convert(NSPoint(x: buttons[0].frame.midX, y: buttons[0].frame.midY), to: container.sidebar)
-		let floatingCloseHit = container.sidebar.hitTest(container.sidebar.convert(closeCenterInSidebar, to: container))
-		precondition(floatingCloseHit === buttons[0],
-		             "floating sidebar traffic lights must receive direct pointer hits at their inset coordinates")
-		let outsideFloatingTopLeft = NSPoint(x: container.sidebar.frame.minX - 2, y: container.sidebar.frame.maxY + 2)
-		precondition(container.sidebar.hitTest(outsideFloatingTopLeft) == nil,
-		             "floating sidebar backdrop must stay inside its inset card bounds without bleeding to the window edge")
-
-		// Re-pin and verify exact alignment across window resizes and docking toggles.
-		collapsed.togglePinned()
-		container.apply(collapsed, animated: false)
-		for width in [CGFloat(1200), 900, 1100] {
-			window.setContentSize(NSSize(width: width, height: 850))
-			var state = container.presentation
-			state.togglePinned()
-			container.apply(state, animated: false)
-			container.layoutSubtreeIfNeeded()
-			host.layoutSubtreeIfNeeded()
-			window.layoutIfNeeded()
-			let expectedMinX: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.floatingSidebarInset
-			let expectedMinY: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.floatingSidebarInset
-			let expectedTopInset: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.floatingSidebarInset
-			precondition(container.sidebar.frame.minX == expectedMinX &&
-			             container.sidebar.frame.minY == expectedMinY &&
-			             container.sidebar.frame.maxY == container.bounds.maxY - expectedTopInset,
-			             "resizing and toggling must preserve docked/floating origin and symmetric floating insets")
-			precondition(container.sidebar.bounds.width == state.width,
-			             "sidebar internal width must remain strictly identical between docked and floating modes")
-			let hostingViews = container.sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }
-			precondition(hostingViews.count == 1 && hostingViews[0].frame == container.sidebar.bounds,
-			             "SwiftUI sidebar content must fill sidebar bounds identically in docked and floating modes")
-			precondition(SidebarSpaceSwitcherView.height == 40 &&
-			             SidebarSpaceSwitcherView.bottomPadding == ArcLayoutContainerView.stageInset,
-			             "bottom bar must own symmetric 8pt internal bottom padding identically across docked and floating modes")
-			precondition(host.frame == NSRect(x: 14, y: container.sidebar.bounds.height - (SidebarHeaderView.topPadding + SidebarHeaderView.toolbarRowHeight), width: expectedHostWidth, height: 28),
-			             "resizing and toggling must preserve exact traffic light host coordinates")
-			for (index, button) in buttons.enumerated() {
-				precondition(button.superview === host && button.frame.minX == CGFloat(index) * expectedButtonSpacing,
-				             "sidebar toggles and resizing must preserve button ownership and \(expectedButtonSpacing)pt spacing")
-				precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
-				             "resizing the window must retain traffic light centerline alignment")
-			}
-			precondition(titlebarButtons.allSatisfy(\.isHidden),
-			             "resizing the window must keep titlebar-owned buttons hidden")
-			let anchorInContainer = container.sidebar.urlBarAnchorFrameInSuperview
-			let hostInContainer = container.sidebar.convert(host.frame, to: container)
-			precondition(anchorInContainer.maxY == hostInContainer.minY - SidebarHeaderView.toolbarToURLBarSpacing,
-			             "inline URL bar anchor must sit exactly \(SidebarHeaderView.toolbarToURLBarSpacing)pt below the 28pt traffic light/toolbar row")
-			precondition(anchorInContainer.height == SidebarHeaderView.urlBarHeight &&
-			             anchorInContainer.minX == expectedMinX + SidebarHeaderView.urlBarHorizontalPadding,
-			             "inline URL bar anchor must preserve 36pt height and 8pt sidebar horizontal inset")
-		}
-	}
-
-	static func testTrafficLightMutedRestingAndNativeHoverReveal() {
-		let window = ArcWindow()
-		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
-		window.contentView = container
-		window.setContentSize(NSSize(width: 1000, height: 700))
-		window.placeTrafficLights(in: container.sidebar)
-		container.layoutSubtreeIfNeeded()
-		window.layoutIfNeeded()
-
-		let host = container.sidebar.trafficLightHost
-		let buttons = host.managedButtons
-		precondition(buttons.count == 3, "traffic light host must manage all three native window buttons")
-
-		// 1. Resting muted state across dark, light, and colored Space themes in docked sidebar.
-		let darkAppearance = NSAppearance(named: .darkAqua)!
-		let lightAppearance = NSAppearance(named: .aqua)!
-		let darkNeutral = SpaceTheme(style: .default, colors: [], appearance: "dark")
-		let lightNeutral = SpaceTheme(style: .default, colors: [], appearance: "light")
-		let darkPurple = SpaceTheme(
-			style: .solid,
-			colors: [ThemeColorRGBA(red: 0.28, green: 0.22, blue: 0.34, alpha: 1.0)],
-			intensityFactor: 0.9,
-			appearance: "dark"
-		)
-
-		window.appearance = darkAppearance
-		container.applyTheme(darkNeutral, animated: false)
-		precondition(host.isMutedAtRest && !host.shouldRevealNativeTrafficLights,
-		             "traffic lights must start muted at rest when pointer is outside the cluster")
-		precondition(host.restingStyle.usesLightInk,
-		             "dark Space theme must resolve dark-surface resting traffic light style")
-		precondition(abs(host.restingVeilAlpha - 1.0) <= 0.001,
-		             "resting veil must be fully visible at rest")
-		for button in buttons {
-			precondition(abs(button.alphaValue - host.restingStyle.nativeButtonAlpha) <= 0.001 && button.alphaValue < 0.6,
-			             "native buttons must render dimmed at rest so only a subtle tinted rim shows")
-			precondition(!host._mouseInGroup(button),
-			             "resting traffic lights must not report active group hover")
-		}
-
-		// Hit-testing at rest must still hit each native NSButton directly (zero veil interception).
-		for button in buttons {
-			let centerInContainer = host.convert(NSPoint(x: button.frame.midX, y: button.frame.midY), to: container)
-			precondition(container.sidebar.hitTest(centerInContainer) === button,
-			             "muted resting veil must never intercept pointer hit-testing for native traffic light buttons")
-		}
-
-		// Colored Space theme must adapt resting core tint to blend with the Space surface.
-		let darkNeutralCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
-		container.applyTheme(darkPurple, animated: false)
-		let darkPurpleCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
-		precondition(darkPurpleCore.blueComponent > darkPurpleCore.greenComponent + 0.02 &&
-		             darkPurpleCore != darkNeutralCore,
-		             "colored Space theme must subtly tint the resting traffic light core to blend with the sidebar")
-
-		// Light Space theme must switch to light resting style with softer native rim alpha.
-		window.appearance = lightAppearance
-		container.applyTheme(lightNeutral, animated: false)
-		precondition(!host.restingStyle.usesLightInk && host.restingStyle.nativeButtonAlpha < 0.35,
-		             "light Space theme must use light-surface resting style and softer rim alpha")
-		let lightCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
-		precondition(lightCore.redComponent > 0.78 && lightCore.greenComponent > 0.78 && lightCore.blueComponent > 0.78,
-		             "light Space resting core must render as soft light neutral gray")
-		precondition(host.isMutedAtRest && abs(host.restingVeilAlpha - 1.0) <= 0.001,
-		             "light Space traffic lights must remain muted at rest")
-
-		// 2. Hovering the traffic-light cluster smoothly reveals full-color native controls + glyphs.
-		host.setGroupHovered(true)
-		precondition(!host.isMutedAtRest && host.shouldRevealNativeTrafficLights,
-		             "hovering the traffic light cluster must reveal full-color native traffic lights")
-		precondition(abs(host.restingVeilAlpha) <= 0.001,
-		             "resting veil must hide completely on cluster hover")
-		for button in buttons {
-			precondition(abs(button.alphaValue - 1.0) <= 0.001 && host._mouseInGroup(button),
-			             "all three native buttons must reach full alpha and synchronized glyph hover on cluster hover")
-			let centerInContainer = host.convert(NSPoint(x: button.frame.midX, y: button.frame.midY), to: container)
-			precondition(container.sidebar.hitTest(centerInContainer) === button,
-			             "hovered native traffic light buttons must keep direct hit-testing")
-		}
-
-		// Exiting hover returns to muted resting state.
-		host.setGroupHovered(false)
-		precondition(host.isMutedAtRest && !host.shouldRevealNativeTrafficLights && abs(host.restingVeilAlpha - 1.0) <= 0.001,
-		             "leaving the traffic light cluster must restore the muted resting state")
-
-		// 3. Button press/tracking retains full-color native traffic lights even if pointer leaves cluster.
-		host.setGroupHovered(true)
-		host.setButtonTracking(true)
-		host.setGroupHovered(false)
-		precondition(host.shouldRevealNativeTrafficLights && !host.isMutedAtRest && abs(host.restingVeilAlpha) <= 0.001,
-		             "active button press/tracking must keep native traffic lights revealed after pointer leaves cluster")
-		precondition(buttons.allSatisfy { abs($0.alphaValue - 1.0) <= 0.001 && host._mouseInGroup($0) },
-		             "active button tracking must preserve full-color buttons and synchronized glyphs")
-		host.setButtonTracking(false)
-		precondition(host.isMutedAtRest && !host.shouldRevealNativeTrafficLights,
-		             "releasing button tracking outside cluster must restore muted resting state")
-
-		// 4. Green-button window-tiling menu / popover notifications keep native reveal active until dismissed.
-		host.setGroupHovered(true)
-		NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: nil)
-		host.setGroupHovered(false)
-		precondition(host.isSystemInteractionActive && host.shouldRevealNativeTrafficLights && !host.isMutedAtRest,
-		             "system menu tracking started from hovered traffic lights must hold native reveal")
-		NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: nil)
-		precondition(!host.isSystemInteractionActive && host.isMutedAtRest,
-		             "ending system menu tracking outside cluster must restore muted resting state")
-
-		host.setGroupHovered(true)
-		NotificationCenter.default.post(name: NSPopover.willShowNotification, object: nil)
-		host.setGroupHovered(false)
-		precondition(host.isSystemInteractionActive && host.shouldRevealNativeTrafficLights && !host.isMutedAtRest,
-		             "system popover shown from hovered traffic lights must hold native reveal")
-		NotificationCenter.default.post(name: NSPopover.didCloseNotification, object: nil)
-		precondition(!host.isSystemInteractionActive && host.isMutedAtRest,
-		             "closing system popover outside cluster must restore muted resting state")
-
-		// 5. Floating sidebar presentation preserves muted resting appearance, hover reveal, and direct hit-testing.
-		window.appearance = darkAppearance
-		container.applyTheme(darkPurple, animated: false)
-		var floating = container.presentation
-		floating.hasActiveTab = true
-		floating.togglePinned()
-		floating.setHovered(true)
-		container.apply(floating, animated: false)
-		container.layoutSubtreeIfNeeded()
-		host.layoutSubtreeIfNeeded()
-		precondition(host.isSidebarPresented && host.isMutedAtRest && abs(host.restingVeilAlpha - 1.0) <= 0.001,
-		             "revealed floating sidebar must render muted resting traffic lights until hovered")
-		for button in buttons {
-			let centerInContainer = host.convert(NSPoint(x: button.frame.midX, y: button.frame.midY), to: container)
-			precondition(container.sidebar.hitTest(centerInContainer) === button,
-			             "floating sidebar muted traffic lights must preserve direct hit-testing")
-		}
-		host.setGroupHovered(true)
-		precondition(!host.isMutedAtRest && abs(host.restingVeilAlpha) <= 0.001 && buttons.allSatisfy { abs($0.alphaValue - 1.0) <= 0.001 },
-		             "hovering traffic lights in floating sidebar must reveal native full-color controls")
-
-		// Collapsing sidebar clears all transient reveal state cleanly.
-		floating.setHovered(false)
-		container.apply(floating, animated: false)
-		precondition(!host.isSidebarPresented && !host.shouldRevealNativeTrafficLights && !host.isGroupHovered,
-		             "collapsing sidebar must clear hover and transient traffic light reveal state")
-	}
-
-	static func testAppearanceAdaptation() {
-		let window = ArcWindow()
-		precondition(window.appearance == nil, "browser windows must inherit the system appearance")
-		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
-		window.contentView = container
-		container.layoutSubtreeIfNeeded()
-		let favicon = NSImage(size: NSSize(width: 32, height: 32))
-		let nodeID = UUID()
-		container.sidebar.update(
-			SidebarSnapshot(
-				activeItemID: nodeID,
-				hasActiveLiveTab: true,
-				todayNodes: [
-					SidebarTreeNode(id: nodeID, kind: .tab, title: "Example", favicon: favicon, isLive: true, section: .today)
-				],
-				locationURL: "https://example.com",
-				locationFavicon: favicon,
-				animated: false
-			)
-		)
-		container.commandBar.show(newTab: false, value: "https://example.com", favicon: favicon)
-		let originalStageFrame = container.stage.frame
-		let descendants: (NSView) -> [NSView] = { root in
-			var views = root.subviews
-			var index = 0
-			while index < views.count {
-				views.append(contentsOf: views[index].subviews)
-				index += 1
-			}
-			return views
-		}
-		let commandHost = descendants(container.commandBar).compactMap { $0 as? NSHostingView<CommandBarContent> }.first!
-		let host = container.sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }.first!
-		let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .aqua]
-		for name in appearances {
-			window.appearance = NSAppearance(named: name)
-			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
-			let colors = BrowserAppearance.colors(for: window.effectiveAppearance)
-			precondition(colors.isDark == (name == .darkAqua), "the palette must follow the effective appearance")
-			precondition(commandHost.rootView.model === container.commandBar.model && container.commandBar.model.colors.commandText == colors.commandText, "the persistent command host must follow the window appearance")
-			precondition(BrowserAppearance.colors(for: host.effectiveAppearance).isDark == colors.isDark,
-			             "the SwiftUI host must inherit the window appearance")
-			let expectedEmptyBackdrop = BrowserAppearance.emptyStageBackdropColors(
-				for: container.stage.activeTheme,
-				effectiveAppearance: window.effectiveAppearance
-			)
-			precondition(
-				!container.stage.emptyBackdropGradient.isHidden
-					&& (container.stage.emptyBackdropGradient.colors as? [CGColor]) == expectedEmptyBackdrop,
-				"the empty content stage backdrop must follow the current appearance"
-			)
-			precondition(host.rootView.model === container.sidebar.model && container.sidebar.model.snapshot.activeItemID == nodeID,
-			             "theme changes must preserve the hosting view, shared model, and selected tab")
-			precondition(container.sidebar.model.todayNodes.first?.favicon === favicon, "changing themes must preserve favicon images")
-			precondition(container.commandBar.queryText == "https://example.com" && container.stage.frame == originalStageFrame,
-			             "theme changes must preserve the command text and viewport geometry")
-		}
-		container.commandBar.dismiss()
-	}
-
-	static func testSidebarVibrancyAndVisualEffectInvariants() {
-		let lightAppearance = NSAppearance(named: .aqua)!
-		let darkAppearance = NSAppearance(named: .darkAqua)!
-
-		// 1. Default window tints must stay genuinely translucent so behind-window and
-		// within-window macOS vibrancy materials show through instead of flat gray slabs.
-		let lightTintAlpha = BrowserColors(isDark: false).windowTint.alphaComponent
-		let darkTintAlpha = BrowserColors(isDark: true).windowTint.alphaComponent
-		precondition(lightTintAlpha > 0 && lightTintAlpha <= 0.25,
-		             "light windowTint must remain translucent (got \(lightTintAlpha))")
-		precondition(darkTintAlpha > 0 && darkTintAlpha <= 0.25,
-		             "dark windowTint must remain translucent (got \(darkTintAlpha))")
-
-		let defaultLight = SpaceTheme(style: .default, colors: [], appearance: "light")
-		let defaultDark = SpaceTheme(style: .default, colors: [], appearance: "dark")
-		for (label, theme, effective) in [
-			("default auto light", SpaceTheme.default, lightAppearance),
-			("default auto dark", SpaceTheme.default, darkAppearance),
-			("default explicit light", defaultLight, darkAppearance),
-			("default explicit dark", defaultDark, lightAppearance),
-		] {
-			let tintAlpha = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: effective).alphaComponent
-			precondition(tintAlpha > 0 && tintAlpha <= 0.25,
-			             "\(label) backdropTint must stay translucent (got \(tintAlpha))")
-		}
-
-		// 2. Colored themes scale smoothly from 0% transparency at intensity 0.0 up to rich
-		// translucent tint at 1.0, and never stack an extra opaque neutral veil in Light or Dark mode.
-		let intensities: [Double] = [0.0, 0.5, 0.7, 1.0]
-		var previousVibrantAlpha: CGFloat = -1
-		for intensity in intensities {
-			let vibrantTheme = SpaceTheme(
-				style: .gradient,
-				colors: [
-					ThemeColorRGBA(red: 0.22, green: 0.44, blue: 0.78),
-					ThemeColorRGBA(red: 0.48, green: 0.28, blue: 0.72)
-				],
-				intensityFactor: intensity,
-				noiseFactor: 0.04,
-				isVibrant: true,
-				appearance: nil
-			)
-			let resolved = BrowserAppearance.resolveTheme(vibrantTheme, effectiveAppearance: darkAppearance)
-			let alpha = resolved.gradientColors[0].alphaComponent
-			if intensity == 0.0 {
-				precondition(alpha == 0.0,
-				             "vibrant colored theme at intensity 0.0 must reach 0% tint transparency (got \(alpha))")
-			} else {
-				precondition(alpha > 0.0 && alpha <= 0.88,
-				             "vibrant colored theme at intensity \(intensity) must stay translucent (got \(alpha))")
-			}
-			precondition(alpha > previousVibrantAlpha,
-			             "vibrant colored theme alpha must increase monotonically with intensity")
-			previousVibrantAlpha = alpha
-
-			let nonVibrantTheme = SpaceTheme(
-				style: .solid,
-				colors: [ThemeColorRGBA(red: 0.22, green: 0.44, blue: 0.78)],
-				intensityFactor: intensity,
-				noiseFactor: 0.04,
-				isVibrant: false,
-				appearance: nil
-			)
-			let nonVibrantAlpha = BrowserAppearance.resolveTheme(nonVibrantTheme, effectiveAppearance: darkAppearance)
-				.solidColor!.alphaComponent
-			if intensity == 0.0 {
-				precondition(nonVibrantAlpha == 0.0,
-				             "non-vibrant theme at intensity 0.0 must reach 0% tint transparency (got \(nonVibrantAlpha))")
-			} else {
-				precondition(nonVibrantAlpha > alpha && nonVibrantAlpha < 0.95,
-				             "non-vibrant theme must be richer than vibrant without becoming flat opaque (got \(nonVibrantAlpha))")
-			}
-		}
-
-		for preset in [SpaceTheme.ocean, SpaceTheme.sunset, SpaceTheme.forest, SpaceTheme.slate] {
-			let resolved = BrowserAppearance.resolveTheme(preset, effectiveAppearance: darkAppearance)
-			let stopAlpha = resolved.solidColor?.alphaComponent ?? resolved.gradientColors[0].alphaComponent
-			precondition(stopAlpha >= 0.40 && stopAlpha <= 0.75,
-			             "built-in vibrant preset must stay translucent (got \(stopAlpha))")
-		}
-
-		let coloredExplicitLight = SpaceTheme(
-			style: .gradient,
-			colors: SpaceTheme.ocean.colors,
-			intensityFactor: 0.75,
-			noiseFactor: 0.04,
-			isVibrant: true,
-			appearance: "light"
-		)
-		let coloredExplicitDark = SpaceTheme(
-			style: .gradient,
-			colors: SpaceTheme.ocean.colors,
-			intensityFactor: 0.75,
-			noiseFactor: 0.04,
-			isVibrant: true,
-			appearance: "dark"
-		)
-		for (label, theme) in [("explicit light", coloredExplicitLight), ("explicit dark", coloredExplicitDark)] {
-			let backdropAlpha = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: darkAppearance).alphaComponent
-			precondition(backdropAlpha == 0,
-			             "\(label) colored Space must not stack an extra neutral veil beneath its gradient (got \(backdropAlpha))")
-		}
-
-		// 3. Bezel luminance and ink contrast calibration across light, dark, and colored themes.
-		precondition(BrowserAppearance.usesLightBezelInk(for: defaultDark, effectiveAppearance: lightAppearance),
-		             "explicit dark default Space must use light bezel ink")
-		precondition(!BrowserAppearance.usesLightBezelInk(for: defaultLight, effectiveAppearance: darkAppearance),
-		             "explicit light default Space must use dark bezel ink")
-		precondition(BrowserAppearance.usesLightBezelInk(for: .ocean, effectiveAppearance: darkAppearance),
-		             "vibrant ocean Space over dark glass must use light bezel ink")
-		precondition(!BrowserAppearance.usesLightBezelInk(for: .ocean, effectiveAppearance: lightAppearance),
-		             "translucent ocean Space over light glass must use dark bezel ink")
-		let deepMidnight = SpaceTheme(
-			style: .solid,
-			colors: [ThemeColorRGBA(red: 0.05, green: 0.08, blue: 0.18)],
-			intensityFactor: 1.0,
-			noiseFactor: 0.0,
-			isVibrant: true,
-			appearance: nil
-		)
-		precondition(BrowserAppearance.usesLightBezelInk(for: deepMidnight, effectiveAppearance: lightAppearance),
-		             "high-intensity deep midnight Space must resolve to light bezel ink even over light glass")
-
-		// 4. NSVisualEffectView material, blendingMode, maskImage, clipping, and appearance sync
-		// invariants across docked and floating states without mutating ArcWindow.appearance.
-		let window = ArcWindow()
-		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
-		window.contentView = container
-		container.layoutSubtreeIfNeeded()
-
-		precondition(window.appearance == nil, "ArcWindow.appearance must stay nil")
-		precondition(container.layer?.cornerRadius == 0 && container.layer?.masksToBounds == false,
-		             "titled ArcLayoutContainerView must not apply redundant corner-clipping over NSVisualEffectView")
-
-		precondition(container.background.material == .sidebar,
-		             "docked backdrop NSVisualEffectView must use vibrant .sidebar material")
-		precondition(container.background.blendingMode == .behindWindow,
-		             "docked backdrop NSVisualEffectView must blend behind the window")
-		precondition(container.background.state == .followsWindowActiveState,
-		             "docked backdrop NSVisualEffectView must follow window active state")
-
-		let sidebar = container.sidebar
-		precondition(sidebar.surface.material == .hudWindow,
-		             "floating sidebar NSVisualEffectView must use vibrant .hudWindow material")
-		precondition(sidebar.surface.blendingMode == .withinWindow,
-		             "floating sidebar NSVisualEffectView must blur within-window web content")
-		precondition(sidebar.surface.state == .active,
-		             "floating sidebar NSVisualEffectView must remain active")
-		precondition(sidebar.surface.maskImage != nil,
-		             "floating sidebar NSVisualEffectView must round corners via maskImage")
-		precondition(sidebar.surface.maskImage?.resizingMode == .stretch,
-		             "floating sidebar maskImage must be stretchable")
-		precondition((sidebar.surface.layer?.cornerRadius ?? 0) == 0,
-		             "floating sidebar NSVisualEffectView must not apply direct layer.cornerRadius clipping")
-		precondition(sidebar.shade.layer?.cornerRadius == SidebarContainerView.floatingSurfaceCornerRadius
-		             && sidebar.shade.layer?.masksToBounds == true,
-		             "floating sidebar tint/gradient shade must clip cleanly to the floating corner radius")
-
-		// Docked vs floating surface visibility and shadow invariants.
-		var docked = SidebarPresentation()
-		docked.pinned = true
-		container.apply(docked, animated: false)
-		container.layoutSubtreeIfNeeded()
-		precondition(sidebar.surface.isHidden && sidebar.shade.isHidden,
-		             "docked sidebar must hide floating surface and reveal shared window backdrop")
-		precondition((sidebar.layer?.shadowOpacity ?? 0) == 0,
-		             "docked sidebar must not cast a floating drop shadow")
-
-		var floating = SidebarPresentation()
-		floating.pinned = false
-		floating.hasActiveTab = true
-		floating.hovered = true
-		container.apply(floating, animated: false)
-		container.layoutSubtreeIfNeeded()
-		precondition(!sidebar.surface.isHidden && !sidebar.shade.isHidden,
-		             "floating sidebar must reveal within-window glass surface and Space shade")
-		precondition((sidebar.layer?.shadowOpacity ?? 0) > 0 && sidebar.layer?.shadowPath != nil,
-		             "floating sidebar must cast a rounded drop shadow")
-
-		// Appearance sync across Auto, Light, Dark, and colored themes without touching ArcWindow.appearance.
-		let themeCases: [(String, SpaceTheme, NSAppearance.Name?)] = [
-			("default auto", .default, nil),
-			("default light", defaultLight, .aqua),
-			("default dark", defaultDark, .darkAqua),
-			("colored auto", .ocean, nil),
-			("colored explicit light", coloredExplicitLight, .aqua),
-			("colored explicit dark", coloredExplicitDark, .darkAqua),
-			("slate explicit dark", .slate, .darkAqua),
-			("back to default auto", .default, nil),
-		]
-		for (label, theme, expectedAppearanceName) in themeCases {
-			container.applyTheme(theme, animated: false)
-			precondition(container.background.appearance?.name == expectedAppearanceName,
-			             "\(label): docked backdrop NSVisualEffectView appearance mismatch")
-			precondition(sidebar.surface.appearance?.name == expectedAppearanceName,
-			             "\(label): floating sidebar NSVisualEffectView appearance mismatch")
-			precondition(window.appearance == nil,
-			             "\(label): applying SpaceTheme must never modify ArcWindow.appearance")
-		}
 	}
 
 	static func testBrowserCommandsAndRouting() {

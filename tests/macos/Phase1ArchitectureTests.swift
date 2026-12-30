@@ -1,14 +1,22 @@
 import AppKit
+import CoreGraphics
 import Foundation
+import SwiftUI
 
 enum Phase1ArchitectureTests {
 	static func runAll() {
 		testWorkspaceIconCodecLosslessRoundTripAndCatalogParity()
+		testCustomSpaceIconsAndLibraryAvoidAlphaDoubleBlending()
 		testSpaceRecordIconAndThemeColorRGBA()
 		testAnchoredPanelShadowMarginConstrainFrameAndIMEGuard()
 		testExtensionPopupFloatingLevelAndAutoHideLockRefCounting()
 		testArcWindowOwnedPanelVibrancyPinning()
 		testWindowOverlayControllerFocusLocksAndSidebarAutoHideIntegration()
+		testArcModalExitInterruptionRePresentAndKeyboardActions()
+	}
+
+	private final class AnimatedTestWindow: HeadlessTestWindow {
+		override var isVisible: Bool { true }
 	}
 
 	// MARK: - WorkspaceIconCodec, SpaceRecord.icon & ThemeColorRGBA
@@ -638,5 +646,253 @@ enum Phase1ArchitectureTests {
 			precondition(vScroller.scrollerStyle == .overlay)
 			precondition(vScroller.controlSize == .small, "Sidebar vertical scroller must stay thin (.small)")
 		}
+	}
+
+	// MARK: - Single-Pass Icon Transparency Layer & Modal Lifecycle
+
+	private static func maxRenderedAlpha(
+		pixelSize: Int = 28,
+		callerAlpha: CGFloat,
+		draw: (CGContext, CGRect, CGColor) -> Void
+	) -> (maxAlpha: UInt8, visiblePixels: Int) {
+		var pixels = [UInt8](repeating: 0, count: pixelSize * pixelSize * 4)
+		let colorSpace = CGColorSpaceCreateDeviceRGB()
+		let ctx = CGContext(
+			data: &pixels,
+			width: pixelSize,
+			height: pixelSize,
+			bitsPerComponent: 8,
+			bytesPerRow: pixelSize * 4,
+			space: colorSpace,
+			bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+		)!
+		let fill = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: callerAlpha).cgColor
+		draw(ctx, CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize), fill)
+
+		var highest: UInt8 = 0
+		var visible = 0
+		for i in stride(from: 3, to: pixels.count, by: 4) {
+			let a = pixels[i]
+			if a > highest { highest = a }
+			if a > 10 { visible += 1 }
+		}
+		return (highest, visible)
+	}
+
+	static func testCustomSpaceIconsAndLibraryAvoidAlphaDoubleBlending() {
+		// Semi-transparent inactive icons must composite in a single transparency layer so overlapping
+		// subpaths never darken past the requested caller alpha.
+		let callerAlpha: CGFloat = 0.28
+		let maxAllowed = UInt8((callerAlpha * 255.0).rounded()) + 3
+
+		for icon in ArcCustomSpaceIcon.allCases {
+			let result = maxRenderedAlpha(callerAlpha: callerAlpha) { ctx, rect, fill in
+				icon.draw(in: ctx, rect: rect, fillColor: fill)
+			}
+			precondition(result.visiblePixels > 0, "\(icon.rawValue) must render visible pixels")
+			precondition(
+				result.maxAlpha <= maxAllowed,
+				"\(icon.rawValue) must not double-blend semi-transparent subpaths (maxAlpha=\(result.maxAlpha), allowed<=\(maxAllowed))"
+			)
+		}
+
+		let library = maxRenderedAlpha(pixelSize: 33, callerAlpha: callerAlpha) { ctx, rect, fill in
+			ArcLibraryIconView.draw(in: ctx, rect: rect, fillColor: fill)
+		}
+		precondition(library.visiblePixels > 0, "ArcLibraryIconView must render visible pixels")
+		precondition(
+			library.maxAlpha <= maxAllowed,
+			"ArcLibraryIconView must not double-blend semi-transparent subpaths (maxAlpha=\(library.maxAlpha), allowed<=\(maxAllowed))"
+		)
+	}
+
+	static func testArcModalExitInterruptionRePresentAndKeyboardActions() {
+		defer {
+			ArcMotion.reduceMotionOverride = nil
+			ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = false
+		}
+		ArcMotion.reduceMotionOverride = false
+
+		let window = AnimatedTestWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 1200, height: 800),
+			styleMask: [.titled, .closable, .resizable],
+			backing: .buffered,
+			defer: false
+		)
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+		window.contentView = container
+		container.layoutSubtreeIfNeeded()
+
+		let completePresentation: (ArcModalOverlayHostView) -> Void = { overlay in
+			overlay.flushPendingPresentationForTesting()
+			precondition(
+				overlay.transitionState.phase == .presented && overlay.transitionState.isPresented,
+				"modal must reach presented phase"
+			)
+		}
+
+		// 1. Default headless .prohibited mode tears down dismissing modals synchronously without timer wait.
+		ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = false
+		let spaceID1 = UUID()
+		let headlessModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .deleteSpace(spaceID1),
+			accessibilityIdentifier: "headlessInstantTeardownModal",
+			onConfirm: {},
+			onCancel: {}
+		) { _ in
+			EmptyView()
+		}
+		guard let headlessModal = headlessModalOpt else {
+			preconditionFailure("expected modal overlay")
+		}
+		completePresentation(headlessModal)
+		ArcModalPresenter.dismiss(in: window, animated: true)
+		precondition(
+			headlessModal.isDismissing && headlessModal.superview == nil && !ArcModalPresenter.isPresented(in: window),
+			"headless .prohibited dismissal must detach immediately without waiting on animation timers"
+		)
+
+		// 2. Re-presenting during an in-flight exit animation cancels the old exit cleanly,
+		//    leaves zero orphaned overlays, does not fire stale cancel, and never clobbers the new modal.
+		ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = true
+		var firstCancelCount = 0
+		var capturedFirstDismiss: (() -> Void)?
+		let firstModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .deleteSpace(spaceID1),
+			accessibilityIdentifier: "firstModalOverlay",
+			onConfirm: {},
+			onCancel: { firstCancelCount += 1 }
+		) { dismissOverlay in
+			capturedFirstDismiss = dismissOverlay
+			return EmptyView()
+		}
+		guard let firstModal = firstModalOpt else {
+			preconditionFailure("expected first modal overlay")
+		}
+		completePresentation(firstModal)
+		precondition(ArcModalPresenter.cancelActiveModal(in: window))
+		precondition(firstCancelCount == 1, "initial cancel must fire onCancel once")
+		precondition(
+			firstModal.isDismissing && firstModal.transitionState.phase == .dismissing && firstModal.superview === container,
+			"dismissing modal with exit animation enabled must remain attached while animating out"
+		)
+		precondition(firstModal.hasPendingTimersForTesting, "in-flight exit animation must hold a pending dismiss timer")
+
+		let spaceID2 = UUID()
+		var secondCancelCount = 0
+		var secondConfirmCount = 0
+		let secondModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .deleteSpace(spaceID2),
+			accessibilityIdentifier: "secondModalOverlay",
+			onConfirm: { secondConfirmCount += 1 },
+			onCancel: { secondCancelCount += 1 }
+		) { _ in
+			EmptyView()
+		}
+		guard let secondModal = secondModalOpt else {
+			preconditionFailure("expected second modal overlay")
+		}
+		precondition(firstModal.superview == nil && !firstModal.hasPendingTimersForTesting,
+		             "re-presenting during exit animation must cancel and remove the exiting overlay and its timers immediately")
+		precondition(firstCancelCount == 1,
+		             "re-presenting during exit animation must not fire stale cancel callback again")
+		let overlayCount = container.subviews.compactMap { $0 as? ArcModalOverlayHostView }.count
+		precondition(overlayCount == 1, "window must contain exactly one modal overlay with zero orphans")
+		precondition(ArcModalPresenter.activeModalID(in: window) == .deleteSpace(spaceID2))
+
+		// Invoking stale dismiss closure from the replaced modal must not clobber the new modal.
+		capturedFirstDismiss?()
+		precondition(ArcModalPresenter.activeModalID(in: window) == .deleteSpace(spaceID2) && !secondModal.isDismissing,
+		             "stale dismissOverlay closure must not dismiss a newer modal")
+
+		completePresentation(secondModal)
+		precondition(
+			secondModal.superview === container &&
+			secondModal.transitionState.phase == .presented &&
+			ArcModalPresenter.activeModalID(in: window) == .deleteSpace(spaceID2),
+			"new modal must remain presented cleanly after replacing an exiting modal"
+		)
+
+		// 3. Displacing an active modal fires its cancel once and leaves the replacement active.
+		var thirdConfirmAllowed = false
+		var thirdConfirmCount = 0
+		var thirdCancelCount = 0
+		let folderID = UUID()
+		let thirdModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .deleteFolder(folderID),
+			accessibilityIdentifier: "thirdModalOverlay",
+			onConfirm: { thirdConfirmCount += 1 },
+			canConfirm: { thirdConfirmAllowed },
+			onCancel: { thirdCancelCount += 1 }
+		) { _ in
+			EmptyView()
+		}
+		guard let thirdModal = thirdModalOpt else {
+			preconditionFailure("expected third modal overlay")
+		}
+		precondition(secondCancelCount == 1 && secondConfirmCount == 0,
+		             "displacing an active modal must invoke its cancel callback once")
+		precondition(secondModal.superview == nil && ArcModalPresenter.activeModalID(in: window) == .deleteFolder(folderID))
+		completePresentation(thirdModal)
+
+		// 4. Return respects canConfirm; Escape cancels cleanly.
+		ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = false
+		let returnEvent = NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: window.windowNumber,
+			context: nil,
+			characters: "\r",
+			charactersIgnoringModifiers: "\r",
+			isARepeat: false,
+			keyCode: 36
+		)!
+		let escapeEvent = NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: window.windowNumber,
+			context: nil,
+			characters: "\u{1B}",
+			charactersIgnoringModifiers: "\u{1B}",
+			isARepeat: false,
+			keyCode: 53
+		)!
+
+		precondition(thirdModal.performKeyEquivalent(with: returnEvent))
+		precondition(thirdConfirmCount == 0 && ArcModalPresenter.activeModalID(in: window) == .deleteFolder(folderID),
+		             "Return must not confirm or dismiss while canConfirm returns false")
+
+		thirdConfirmAllowed = true
+		precondition(thirdModal.performKeyEquivalent(with: returnEvent))
+		precondition(thirdConfirmCount == 1 && thirdCancelCount == 0 && !ArcModalPresenter.isPresented(in: window),
+		             "Return must confirm once and dismiss when canConfirm returns true")
+
+		var fourthCancelCount = 0
+		let fourthModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .quitConfirmation,
+			accessibilityIdentifier: "fourthModalOverlay",
+			onConfirm: {},
+			onCancel: { fourthCancelCount += 1 }
+		) { _ in
+			EmptyView()
+		}
+		guard let fourthModal = fourthModalOpt else {
+			preconditionFailure("expected fourth modal overlay")
+		}
+		completePresentation(fourthModal)
+		precondition(fourthModal.performKeyEquivalent(with: escapeEvent))
+		precondition(fourthCancelCount == 1 && !ArcModalPresenter.isPresented(in: window),
+		             "Escape must cancel once and dismiss active modal")
+		_ = fourthModal.performKeyEquivalent(with: escapeEvent)
+		precondition(fourthCancelCount == 1, "repeated Escape on dismissed modal must not re-fire onCancel")
 	}
 }

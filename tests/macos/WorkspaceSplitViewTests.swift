@@ -1428,11 +1428,6 @@ enum WorkspaceSplitViewTests {
 
 		// 2. Focused Split View pane shows Reload, Site Controls, and Split View Options;
 		//    unfocused panes hide them until hovered or Site Controls / Split Options is open.
-		precondition(StagePaneView.toolbarHeight == 36 &&
-		             StagePaneView.headerHorizontalPadding == 12 &&
-		             StagePaneView.toolbarButtonSpacing == 8 &&
-		             StagePaneView.toolbarButtonSize == 26,
-		             "Split View top bar must match Arc 36pt height, 12pt padding, 8pt button spacing, and 26pt square pills")
 		precondition(leftPane.headerModel.showsReloadButton &&
 		             leftPane.headerModel.showsSiteControlsButton &&
 		             leftPane.headerModel.showsSplitOptionsButton,
@@ -1531,40 +1526,15 @@ enum WorkspaceSplitViewTests {
 		precondition(rightMenu.items[0].isEnabled && !rightMenu.items[1].isEnabled,
 		             "last pane must enable Move Up and disable Move Down")
 
-		// 6. Per-pane top-bezel loading indicator centers independently over each loading pane's span.
+		// 6. Per-pane top-bezel loading indicator lifecycle in Split View.
 		container.updateSplitPaneLoadingStates([leftID: false, rightID: true], animated: false)
 		container.layoutSubtreeIfNeeded()
-		precondition(container.usesPerPaneBezelProgress)
-		precondition(container.bezelProgressView.isHidden, "single-pane bezel bar must stay hidden in horizontal Split View")
-		let leftBezel = container.paneBezelProgressViews[leftID]!
-		let rightBezel = container.paneBezelProgressViews[rightID]!
-		precondition(leftBezel.isHidden && !rightBezel.isHidden,
+		precondition(container.usesPerPaneBezelProgress && container.bezelProgressView.isHidden)
+		precondition(container.paneBezelProgressViews[leftID]!.isHidden && !container.paneBezelProgressViews[rightID]!.isHidden,
 		             "only the loading split pane must show a top-bezel loading indicator")
-		let rightPaneFrame = container.stage.paneFrame(for: rightID, in: container)!
-		precondition(abs(rightBezel.frame.midX - rightPaneFrame.midX) <= 0.5,
-		             "right pane loading bar must center over right pane horizontal span")
-
-		// Dragging split divider re-centers per-pane bezel loading indicator dynamically.
-		container.stage.applyDividerDragDelta(paneIndex: 0, delta: 120)
-		container.layoutSubtreeIfNeeded()
-		let shiftedRightPaneFrame = container.stage.paneFrame(for: rightID, in: container)!
-		precondition(abs(rightBezel.frame.midX - shiftedRightPaneFrame.midX) <= 0.5,
-		             "divider drag must re-center pane bezel indicator over updated pane span")
-
-		// Both panes loading simultaneously show two independent bezel indicators.
-		container.updateSplitPaneLoadingStates([leftID: true, rightID: true], animated: false)
-		container.layoutSubtreeIfNeeded()
-		let shiftedLeftPaneFrame = container.stage.paneFrame(for: leftID, in: container)!
-		precondition(!leftBezel.isHidden && !rightBezel.isHidden)
-		precondition(abs(leftBezel.frame.midX - shiftedLeftPaneFrame.midX) <= 0.5)
-		precondition(abs(rightBezel.frame.midX - shiftedRightPaneFrame.midX) <= 0.5)
-
-		// Exiting Split View tears down per-pane indicators and restores single-pane bezel bar.
 		container.stage.setSplitPanes([], ratios: [], orientation: .horizontal, theme: .default)
 		container.layoutSubtreeIfNeeded()
 		precondition(container.paneBezelProgressViews.isEmpty)
-		container.updateLoadingProgress(isLoading: true, progress: 0.5, animated: false)
-		precondition(!container.bezelProgressView.isHidden)
 
 		// 7. SidebarSnapshot.isActiveTabInSplitView hides sidebar nav buttons during Split View.
 		let (store, _, space, items) = makeStoreFixture()

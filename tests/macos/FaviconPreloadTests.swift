@@ -4,6 +4,7 @@ import SQLite3
 
 enum FaviconPreloadTests {
 	static func runAll() {
+		testFaviconDecodePreservesRetinaBackingAndAspectRatio()
 		testLocalDiskCachePersistsAcrossColdStartupFrame1()
 		testChromiumPersistedFaviconsDBHydratesOnFrame1()
 		testClearOriginAndClearAllEvictLocalDiskCache()
@@ -499,6 +500,31 @@ enum FaviconPreloadTests {
 			)
 			store2.close()
 		}
+	}
+
+	static func testFaviconDecodePreservesRetinaBackingAndAspectRatio() {
+		let retina32 = FaviconStore.decode(makePNG(width: 32, height: 32, color: .systemBlue))!
+		let rep32 = retina32.representations.first as! NSBitmapImageRep
+		precondition(retina32.size == NSSize(width: 16, height: 16) && rep32.size == NSSize(width: 16, height: 16),
+		             "32x32 PNG favicon must decode to 16x16 pt logical size for 2x Retina rendering")
+		precondition(rep32.pixelsWide == 32 && rep32.pixelsHigh == 32,
+		             "32x32 PNG favicon must retain 32x32 physical backing pixels")
+
+		let hiRes64 = FaviconStore.decode(makePNG(width: 64, height: 64, color: .systemGreen))!
+		let rep64 = hiRes64.representations.first as! NSBitmapImageRep
+		precondition(hiRes64.size == NSSize(width: 16, height: 16) && rep64.pixelsWide == 64 && rep64.pixelsHigh == 64,
+		             "64x64 PNG favicon must decode to 16x16 pt while preserving 64x64 backing pixels")
+
+		let nonSquare32x24 = FaviconStore.decode(makePNG(width: 32, height: 24, color: .systemOrange))!
+		let rep32x24 = nonSquare32x24.representations.first as! NSBitmapImageRep
+		precondition(nonSquare32x24.size == NSSize(width: 16, height: 12) &&
+		             rep32x24.pixelsWide == 32 && rep32x24.pixelsHigh == 24,
+		             "non-square 32x24 Retina favicon must preserve aspect ratio at 2x scale")
+
+		let lowRes16 = FaviconStore.decode(makePNG(width: 16, height: 16, color: .systemRed))!
+		let rep16 = lowRes16.representations.first as! NSBitmapImageRep
+		precondition(lowRes16.size == NSSize(width: 16, height: 16) && rep16.pixelsWide == 16 && rep16.pixelsHigh == 16,
+		             "16x16 1x PNG favicon must stay 16x16 pt with 16x16 pixels")
 	}
 }
 
