@@ -2437,5 +2437,43 @@ enum RealWindowUIInvariantTests {
 			),
 			"Leftward motion away from card must exit safe corridor immediately"
 		)
+
+		// (d) Right-clicking to open a context menu immediately dismisses an open Folder Hover Preview,
+		// cancels any pending dwell timer, and suppresses new hover popups while the context menu is open.
+		model.presentFolderPreviewImmediately(folderID: folderA.id, rowMidYFromTop: 220)
+		precondition(model.hoveredFolderPreview?.folderID == folderA.id, "Preview must be open before right-click")
+		let menuController = SidebarOutlineMenuController()
+		menuController.model = model
+		let folderMenu = menuController.buildFolderMenu(
+			node: folderA,
+			anchorView: driver.window.contentView!,
+			theme: sageGreenDarkFlagTheme,
+			appearance: NSAppearance(named: .aqua)!
+		)
+		precondition(folderMenu != nil, "buildFolderMenu must return a menu")
+		precondition(model.hoveredFolderPreview == nil, "Opening folder context menu must immediately dismiss open Folder Hover Preview")
+		precondition(model.isContextMenuOpen, "SidebarViewModel must track open context menu state")
+
+		// While context menu is open, hover dwell must be suppressed.
+		model.folderRowHoverChanged(folderID: folderB.id, isCollapsed: true, hovered: true, rowMidYFromTop: 260)
+		driver.pumpMainRunLoop(for: 0.45)
+		precondition(model.hoveredFolderPreview == nil, "Hover preview must stay suppressed while context menu is open")
+
+		// Closing context menu restores normal hover behavior; pending dwell must cancel on subsequent right-click.
+		menuController.menuDidClose(folderMenu!)
+		precondition(!model.isContextMenuOpen, "menuDidClose must clear open context menu state")
+		model.folderRowHoverChanged(folderID: folderA.id, isCollapsed: true, hovered: true, rowMidYFromTop: 220)
+		driver.pumpMainRunLoop(for: 0.10)
+		precondition(model.hoveredFolderPreview == nil, "Pending dwell should not have fired at 100ms")
+		let tabMenu = menuController.buildFolderMenu(
+			node: folderA,
+			anchorView: driver.window.contentView!,
+			theme: sageGreenDarkFlagTheme,
+			appearance: NSAppearance(named: .aqua)!
+		)
+		precondition(tabMenu != nil)
+		driver.pumpMainRunLoop(for: 0.42)
+		precondition(model.hoveredFolderPreview == nil, "Right-clicking during pending dwell must cancel dwell timer so preview never pops over menu")
+		menuController.menuDidClose(tabMenu!)
 	}
 }

@@ -696,6 +696,26 @@ enum Phase1ArchitectureTests {
 			)
 		}
 
+		// Verify all 56 official Ionicons Space icons render visible pixels with zero alpha double-blending.
+		precondition(
+			IoniconsSpaceGlyphs.allCanonicalTokens == WorkspaceIconCodec.canonicalCatalogTokens,
+			"IoniconsSpaceGlyphs must cover all 56 canonical Space icons"
+		)
+		for entry in ArcSpaceIconCatalog.all {
+			precondition(
+				ArcSpaceIconGlyphRenderer.hasDedicatedVectorGlyph(for: entry.icon),
+				"\(entry.token) must have a dedicated Ionicons vector glyph"
+			)
+			let result = maxRenderedAlpha(pixelSize: 32, callerAlpha: callerAlpha) { ctx, rect, fill in
+				ArcSpaceIconGlyphRenderer.draw(icon: entry.icon, in: ctx, rect: rect, fillColor: fill)
+			}
+			precondition(result.visiblePixels > 0, "Ionicon \(entry.token) must render visible pixels")
+			precondition(
+				result.maxAlpha <= maxAllowed,
+				"Ionicon \(entry.token) must not double-blend semi-transparent subpaths (maxAlpha=\(result.maxAlpha), allowed<=\(maxAllowed))"
+			)
+		}
+
 		let library = maxRenderedAlpha(pixelSize: 33, callerAlpha: callerAlpha) { ctx, rect, fill in
 			ArcLibraryIconView.draw(in: ctx, rect: rect, fillColor: fill)
 		}

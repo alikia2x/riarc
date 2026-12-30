@@ -118,32 +118,20 @@ enum ArcSpaceIconCatalog {
 	}
 }
 
-/// Unified high-craft monochrome vector renderer for Original Arc Space icons.
+/// Unified high-craft monochrome vector renderer for all 56 Original Arc Space icons.
 ///
-/// Icons whose stock macOS SF Symbols are wireframe, overly thin, or silhouette-mismatched
-/// against Original Arc's solid Ionicons set (`asterisk`, `circle.grid.3x3.fill`,
-/// `square.stack.fill`, `tray.fill`, `calendar`, `oval.portrait.fill`, `fork.knife`,
-/// `dumbbell.fill`, `scroll.fill`) are drawn with dedicated single-transparency-layer
-/// CoreGraphics vector paths so every glyph in the 8x7 grid shares cohesive solid weight.
+/// Every canonical Space icon in `ArcSpaceIconCatalog.all` renders directly from official
+/// MIT-licensed Ionicons 512x512 vectors (`IoniconsSpaceGlyphs`) inside a single
+/// transparency layer so every glyph shares uniform weight, optical centering, and zero
+/// alpha double-blending. Unrecognized non-catalog SF Symbols fall back cleanly to
+/// optically centered monochrome system symbols.
 enum ArcSpaceIconGlyphRenderer {
-	enum DedicatedVectorGlyph: String, CaseIterable {
-		case medical = "asterisk"
-		case apps = "circle.grid.3x3.fill"
-		case albums = "square.stack.fill"
-		case fileTrayFull = "tray.fill"
-		case calendar = "calendar"
-		case egg = "oval.portrait.fill"
-		case restaurant = "fork.knife"
-		case barbell = "dumbbell.fill"
-		case receipt = "scroll.fill"
-	}
-
 	static func hasDedicatedVectorGlyph(for icon: WorkspaceIcon) -> Bool {
 		switch icon.canonical {
-		case .custom:
-			return true
+		case .custom(let custom):
+			return IoniconsSpaceGlyphs.hasGlyph(for: custom.rawValue)
 		case .symbol(let name):
-			return DedicatedVectorGlyph(rawValue: name) != nil
+			return IoniconsSpaceGlyphs.hasGlyph(for: name)
 		case .none, .emoji, .raw:
 			return false
 		}
@@ -153,8 +141,8 @@ enum ArcSpaceIconGlyphRenderer {
 		hasDedicatedVectorGlyph(for: WorkspaceIconCodec.decode(iconName))
 	}
 
-	/// Draws any typed Space icon (custom Arc vector glyph, dedicated solid vector override,
-	/// or optically centered solid SF Symbol) into a flipped (`top-left = (0,0)`) CGContext.
+	/// Draws any typed Space icon (all 56 official MIT Ionicons Space glyphs or fallback
+	/// optically centered monochrome SF Symbol) into a flipped (`top-left = (0,0)`) CGContext.
 	static func draw(
 		icon: WorkspaceIcon,
 		in ctx: CGContext,
@@ -165,11 +153,19 @@ enum ArcSpaceIconGlyphRenderer {
 		case .none, .emoji:
 			return
 		case .custom(let custom):
-			custom.draw(in: ctx, rect: rect, fillColor: fillColor)
+			_ = IoniconsSpaceGlyphs.draw(
+				canonicalToken: custom.rawValue,
+				in: ctx,
+				rect: rect,
+				fillColor: fillColor
+			)
 		case .symbol(let name):
-			if let dedicated = DedicatedVectorGlyph(rawValue: name) {
-				drawDedicated(dedicated, in: ctx, rect: rect, fillColor: fillColor)
-			} else {
+			if !IoniconsSpaceGlyphs.draw(
+				canonicalToken: name,
+				in: ctx,
+				rect: rect,
+				fillColor: fillColor
+			) {
 				drawSystemSymbol(name, in: ctx, rect: rect, fillColor: fillColor)
 			}
 		case .raw(let raw):
@@ -177,8 +173,8 @@ enum ArcSpaceIconGlyphRenderer {
 		}
 	}
 
-	/// Draws any Space icon token (custom Arc vector glyph, dedicated solid vector override,
-	/// or optically centered solid SF Symbol) into a flipped (`top-left = (0,0)`) CGContext.
+	/// Draws any Space icon token (all 56 official MIT Ionicons Space glyphs or fallback
+	/// optically centered monochrome SF Symbol) into a flipped (`top-left = (0,0)`) CGContext.
 	static func draw(
 		iconName: String,
 		in ctx: CGContext,
@@ -193,16 +189,15 @@ enum ArcSpaceIconGlyphRenderer {
 		case .none, .emoji:
 			return nil
 		case .custom(let custom):
-			return custom.renderTemplateNSImage(pointSize: pointSize)
+			return IoniconsSpaceGlyphs.renderTemplateNSImage(
+				canonicalToken: custom.rawValue,
+				pointSize: pointSize
+			)
 		case .symbol(let name):
-			if let dedicated = DedicatedVectorGlyph(rawValue: name) {
-				let size = NSSize(width: pointSize, height: pointSize)
-				let image = NSImage(size: size, flipped: true) { rect in
-					guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-					drawDedicated(dedicated, in: ctx, rect: rect, fillColor: NSColor.black.cgColor)
-					return true
-				}
-				image.isTemplate = true
+			if let image = IoniconsSpaceGlyphs.renderTemplateNSImage(
+				canonicalToken: name,
+				pointSize: pointSize
+			) {
 				return image
 			}
 			guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
@@ -225,116 +220,6 @@ enum ArcSpaceIconGlyphRenderer {
 
 	static func renderTemplateNSImage(for iconName: String, pointSize: CGFloat = 15) -> NSImage? {
 		renderTemplateNSImage(for: WorkspaceIconCodec.decode(iconName), pointSize: pointSize)
-	}
-
-	private static func drawDedicated(
-		_ glyph: DedicatedVectorGlyph,
-		in ctx: CGContext,
-		rect: CGRect,
-		fillColor: CGColor
-	) {
-		let s = min(rect.width, rect.height)
-		let ox = rect.midX - s * 0.5
-		let oy = rect.midY - s * 0.5
-		let p = { (x: CGFloat, y: CGFloat) -> CGPoint in
-			CGPoint(x: ox + x * s, y: oy + y * s)
-		}
-
-		ctx.saveGState()
-		let layerAlpha = fillColor.alpha
-		let opaqueFill = fillColor.copy(alpha: 1.0) ?? fillColor
-		ctx.setAlpha(layerAlpha)
-		ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-		ctx.setFillColor(opaqueFill)
-		ctx.setStrokeColor(opaqueFill)
-		ctx.setLineCap(.round)
-		ctx.setLineJoin(.round)
-
-		switch glyph {
-		case .medical:
-			// Bold 6-spoke solid rounded medical asterisk matching Ionicons `medical`.
-			let armWidth = s * 0.195
-			let armLength = s * 0.74
-			let corner = armWidth * 0.45
-			for step in 0..<3 {
-				ctx.saveGState()
-				ctx.translateBy(x: rect.midX, y: rect.midY)
-				ctx.rotate(by: CGFloat(step) * (.pi / 3.0))
-				let armRect = CGRect(
-					x: -armWidth * 0.5,
-					y: -armLength * 0.5,
-					width: armWidth,
-					height: armLength
-				)
-				let path = CGPath(roundedRect: armRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
-				ctx.addPath(path)
-				ctx.fillPath()
-				ctx.restoreGState()
-			}
-
-		case .apps:
-			// Crisp 3x3 grid of solid rounded dots matching Ionicons `apps`.
-			let dotSize = s * 0.195
-			let gap = s * 0.082
-			let total = dotSize * 3 + gap * 2
-			let startX = rect.midX - total * 0.5
-			let startY = rect.midY - total * 0.5
-			let corner = dotSize * 0.44
-			for row in 0..<3 {
-				for col in 0..<3 {
-					let cell = CGRect(
-						x: startX + CGFloat(col) * (dotSize + gap),
-						y: startY + CGFloat(row) * (dotSize + gap),
-						width: dotSize,
-						height: dotSize
-					)
-					let path = CGPath(roundedRect: cell, cornerWidth: corner, cornerHeight: corner, transform: nil)
-					ctx.addPath(path)
-					ctx.fillPath()
-				}
-			}
-
-		case .albums:
-			// Solid horizontal album card with two sleek stacked top bars matching Ionicons `albums`.
-			let barH = max(1.0, s * 0.068)
-			let topBar = CGRect(x: ox + s * 0.25, y: oy + s * 0.15, width: s * 0.50, height: barH)
-			let midBar = CGRect(x: ox + s * 0.18, y: oy + s * 0.255, width: s * 0.64, height: barH)
-			let card = CGRect(x: ox + s * 0.12, y: oy + s * 0.365, width: s * 0.76, height: s * 0.485)
-			ctx.addPath(CGPath(roundedRect: topBar, cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil))
-			ctx.addPath(CGPath(roundedRect: midBar, cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil))
-			ctx.addPath(CGPath(roundedRect: card, cornerWidth: s * 0.12, cornerHeight: s * 0.12, transform: nil))
-			ctx.fillPath()
-
-		case .fileTrayFull:
-			drawSystemSymbol("tray.full.fill", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.90)
-
-		case .calendar:
-			drawSystemSymbol("calendar", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.88)
-
-		case .egg:
-			// Tapered solid egg silhouette matching Ionicons `egg`.
-			let egg = CGMutablePath()
-			egg.move(to: p(0.50, 0.12))
-			egg.addCurve(to: p(0.79, 0.58), control1: p(0.67, 0.12), control2: p(0.79, 0.37))
-			egg.addCurve(to: p(0.50, 0.88), control1: p(0.79, 0.78), control2: p(0.67, 0.88))
-			egg.addCurve(to: p(0.21, 0.58), control1: p(0.33, 0.88), control2: p(0.21, 0.78))
-			egg.addCurve(to: p(0.50, 0.12), control1: p(0.21, 0.37), control2: p(0.33, 0.12))
-			egg.closeSubpath()
-			ctx.addPath(egg)
-			ctx.fillPath()
-
-		case .restaurant:
-			drawSystemSymbol("fork.knife", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.86)
-
-		case .barbell:
-			drawSystemSymbol("dumbbell.fill", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.92)
-
-		case .receipt:
-			drawSystemSymbol("receipt.fill", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.86)
-		}
-
-		ctx.endTransparencyLayer()
-		ctx.restoreGState()
 	}
 
 	static func drawSystemSymbol(

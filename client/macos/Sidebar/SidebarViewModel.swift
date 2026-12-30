@@ -635,6 +635,7 @@ final class SidebarViewModel: ObservableObject {
 	@Published var pendingRenameItemID: UUID?
 	@Published private(set) var isFavoritesZoneRevealed = false
 	@Published private(set) var hoveredFolderPreview: FolderHoverPreviewAnchor?
+	private(set) var isContextMenuOpen: Bool = false
 	private(set) var cachedPinnedFolders: [SidebarMoveFolderTarget] = []
 	private(set) var cachedSameProfileSpaces: [SidebarSpaceItem] = []
 	private(set) var cachedOtherSameProfileSpaces: [SidebarSpaceItem] = []
@@ -2068,9 +2069,17 @@ final class SidebarViewModel: ObservableObject {
 		folderRowFramesInSidebar[folderID]?.midY
 	}
 
+	func setContextMenuOpen(_ open: Bool) {
+		isContextMenuOpen = open
+		if open {
+			dismissFolderPreview(restoreFocus: false)
+		}
+	}
+
 	func folderRowHoverChanged(folderID: UUID, isCollapsed: Bool, hovered: Bool, rowMidYFromTop: CGFloat? = nil) {
 		if hovered {
 			guard isCollapsed,
+			      !isContextMenuOpen,
 			      !hasActiveDrag,
 			      !isCreatingSpace,
 			      !isLibraryPresented else {
@@ -2101,6 +2110,7 @@ final class SidebarViewModel: ObservableObject {
 				guard let self,
 				      self.pendingPreviewFolderID == folderID,
 				      self.hoveredFolderRowID == folderID,
+				      !self.isContextMenuOpen,
 				      !self.hasActiveDrag,
 				      !self.isCreatingSpace,
 				      !self.isLibraryPresented,
@@ -2130,7 +2140,10 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func presentFolderPreviewImmediately(folderID: UUID, rowMidYFromTop: CGFloat? = nil) {
-		guard let folder = node(for: folderID), folder.kind == .folder, folder.isCollapsed else { return }
+		guard !isContextMenuOpen,
+		      let folder = node(for: folderID),
+		      folder.kind == .folder,
+		      folder.isCollapsed else { return }
 		previewOpenTimer?.invalidate()
 		previewOpenTimer = nil
 		previewDismissTimer?.invalidate()

@@ -15,12 +15,18 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 	private let iconPicker = SidebarOutlineIconPickerPresenter()
 	private var isMenuOpen = false
 
-	deinit { dismissPopovers() }
+	deinit {
+		if isMenuOpen {
+			model?.setContextMenuOpen(false)
+		}
+		dismissPopovers()
+	}
 
 	func dismissPopovers() { iconPicker.dismiss() }
 
 	func menuDidClose(_ menu: NSMenu) {
 		isMenuOpen = false
+		model?.setContextMenuOpen(false)
 		onHighlightChanged?(nil)
 		DispatchQueue.main.async { [weak self] in
 			self?.onMenuDidClose?()
@@ -35,6 +41,7 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 		let menu = NSMenu(title: "Tab Options"); menu.autoenablesItems = false; menu.delegate = self
 		appendTabMenuItems(to: menu, node: node, model: model, splitGroupID: nil, splitPaneCount: 1, anchorView: anchorView, theme: theme, appearance: appearance)
 		isMenuOpen = true
+		model.setContextMenuOpen(true)
 		onHighlightChanged?(.item(node.id))
 		return menu
 	}
@@ -110,6 +117,7 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 		}
 
 		isMenuOpen = true
+		model.setContextMenuOpen(true)
 		onHighlightChanged?(.splitSlot(groupID: groupID, itemID: clickedNode.id))
 		return menu
 	}
@@ -154,6 +162,7 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 		}
 
 		isMenuOpen = true
+		model.setContextMenuOpen(true)
 		onHighlightChanged?(.item(node.id))
 		return menu
 	}
@@ -210,6 +219,8 @@ final class SidebarOutlineMenuController: NSObject, NSMenuDelegate {
 			menu.addItem(.separator())
 			addItem("Delete Space", to: menu) { [weak model] in model?.deleteSpace(space.id) }
 		}
+		isMenuOpen = true
+		model.setContextMenuOpen(true)
 		return menu
 	}
 

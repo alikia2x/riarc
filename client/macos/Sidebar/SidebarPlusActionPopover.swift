@@ -17,12 +17,12 @@ struct ArcPlusPopoverBubbleShape: Shape {
 	func path(in rect: CGRect) -> Path {
 		let r = min(cornerRadius, min(rect.width, max(1, rect.height - caretHeight)) * 0.5)
 		let bodyMaxY = rect.maxY - caretHeight
-		let caretCenterX = min(
-			rect.maxX - r - caretWidth * 0.25,
-			max(rect.minX + r + caretWidth * 0.5, rect.maxX - caretCenterFromTrailing)
-		)
-		let caretLeftX = max(rect.minX + r, caretCenterX - caretWidth * 0.5)
-		let caretRightX = min(rect.maxX - r, caretCenterX + caretWidth * 0.5)
+		let halfCaret = caretWidth * 0.5
+		let minCenterX = rect.minX + r + halfCaret
+		let maxCenterX = max(minCenterX, rect.maxX - r - halfCaret)
+		let caretCenterX = min(maxCenterX, max(minCenterX, rect.maxX - caretCenterFromTrailing))
+		let caretLeftX = caretCenterX - halfCaret
+		let caretRightX = caretCenterX + halfCaret
 
 		var p = Path()
 		p.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
@@ -77,10 +77,10 @@ struct ArcPlusPopoverBubbleShape: Shape {
 struct SidebarPlusActionPopover: View {
 	static let preferredWidth: CGFloat = 212
 	static let minimumWidth: CGFloat = 184
-	static let cornerRadius: CGFloat = 14
-	static let caretWidth: CGFloat = 16
-	static let caretHeight: CGFloat = 8
-	static let caretCenterFromTrailing: CGFloat = 14
+	static let cornerRadius: CGFloat = 13
+	static let caretWidth: CGFloat = 14
+	static let caretHeight: CGFloat = 7
+	static let caretCenterFromTrailing: CGFloat = 20
 	static let rowHeight: CGFloat = 36
 	static let transitionDuration: TimeInterval = 0.20
 
@@ -110,23 +110,10 @@ struct SidebarPlusActionPopover: View {
 		model.previewedTheme ?? model.snapshot.activeTheme
 	}
 
-	private var isDarkSurface: Bool {
+	private var resolvedPalette: BrowserAppearance.PlusPopoverPalette {
 		let sys = SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
-		return SidebarPopoverAppearance.isDark(for: activeTheme, systemColorScheme: sys)
-	}
-
-	private var surfaceFill: Color {
-		isDarkSurface
-			? Color(.sRGB, red: 0.03, green: 0.03, blue: 0.035, opacity: 1.0)
-			: Color(.sRGB, red: 1.0, green: 1.0, blue: 1.0, opacity: 1.0)
-	}
-
-	private var borderStroke: Color {
-		isDarkSurface ? Color.white.opacity(0.10) : Color.black.opacity(0.10)
-	}
-
-	private var dividerColor: Color {
-		isDarkSurface ? Color.white.opacity(0.13) : Color.black.opacity(0.09)
+		let appearance = NSAppearance(named: sys == .dark ? .darkAqua : .aqua)
+		return BrowserAppearance.plusPopoverPalette(for: activeTheme, effectiveAppearance: appearance)
 	}
 
 	private var popoverWidth: CGFloat {
@@ -144,12 +131,13 @@ struct SidebarPlusActionPopover: View {
 	}
 
 	var body: some View {
+		let palette = resolvedPalette
 		VStack(alignment: .leading, spacing: 2) {
 			SidebarPlusActionRow(
 				title: "New Space",
 				glyph: .newSpace,
 				shortcut: nil,
-				isDarkSurface: isDarkSurface,
+				palette: palette,
 				isDisabled: false
 			) {
 				dismiss()
@@ -160,7 +148,7 @@ struct SidebarPlusActionPopover: View {
 				title: "New Folder",
 				glyph: .newFolder,
 				shortcut: nil,
-				isDarkSurface: isDarkSurface,
+				palette: palette,
 				isDisabled: model.snapshot.activeSpace == nil
 			) {
 				dismiss()
@@ -168,7 +156,7 @@ struct SidebarPlusActionPopover: View {
 			}
 
 			Rectangle()
-				.fill(dividerColor)
+				.fill(Color(nsColor: palette.dividerColor))
 				.frame(height: 1)
 				.padding(.vertical, 5)
 				.padding(.horizontal, 6)
@@ -177,7 +165,7 @@ struct SidebarPlusActionPopover: View {
 				title: "New Split",
 				glyph: .newSplit,
 				shortcut: "⌃⇧=",
-				isDarkSurface: isDarkSurface,
+				palette: palette,
 				isDisabled: !model.snapshot.canCreateSplit
 			) {
 				dismiss()
@@ -188,7 +176,7 @@ struct SidebarPlusActionPopover: View {
 				title: "New Tab",
 				glyph: .newTab,
 				shortcut: "⌘T",
-				isDarkSurface: isDarkSurface,
+				palette: palette,
 				isDisabled: false
 			) {
 				dismiss()
@@ -201,17 +189,17 @@ struct SidebarPlusActionPopover: View {
 		.frame(width: popoverWidth)
 		.background(
 			ArcPlusPopoverBubbleShape()
-				.fill(surfaceFill)
+				.fill(Color(nsColor: palette.surfaceFill))
 				.shadow(
-					color: Color.black.opacity(isDarkSurface ? 0.48 : 0.18),
-					radius: isDarkSurface ? 18 : 14,
+					color: Color.black.opacity(palette.shadowOpacity),
+					radius: palette.isDarkSurface ? 18 : 14,
 					x: 0,
-					y: isDarkSurface ? 6 : 4
+					y: palette.isDarkSurface ? 6 : 4
 				)
 		)
 		.overlay(
 			ArcPlusPopoverBubbleShape()
-				.stroke(borderStroke, lineWidth: 0.75)
+				.stroke(Color(nsColor: palette.borderStroke), lineWidth: 0.75)
 		)
 	}
 }
@@ -221,65 +209,173 @@ private struct ArcPlusMenuGlyphView: View {
 	let color: Color
 
 	var body: some View {
+		Canvas { context, size in
+			let resolved = BrowserAppearance.resolveSRGB(NSColor(color))
+			context.withCGContext { ctx in
+				Self.draw(glyph: glyph, in: ctx, rect: CGRect(origin: .zero, size: size), strokeColor: resolved.cgColor)
+			}
+		}
+		.frame(width: 18, height: 18)
+	}
+
+	/// Renders all `+` menu icons with unified 1.6pt stroke weight inside a single
+	/// transparency layer so occluded layers (like `New Space`'s tilted back card) never
+	/// bleed strokes inside the front card or double-blend semi-transparent colors.
+	static func draw(
+		glyph: ArcPlusMenuGlyph,
+		in ctx: CGContext,
+		rect: CGRect,
+		strokeColor: CGColor
+	) {
+		let s = min(rect.width, rect.height)
+		let ox = rect.midX - s * 0.5
+		let oy = rect.midY - s * 0.5
+		let lineW = max(1.2, s * (1.6 / 18.0))
+
+		ctx.saveGState()
+		let layerAlpha = strokeColor.alpha
+		let opaque = strokeColor.copy(alpha: 1.0) ?? strokeColor
+		ctx.setAlpha(layerAlpha)
+		ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+		ctx.setStrokeColor(opaque)
+		ctx.setFillColor(opaque)
+		ctx.setLineWidth(lineW)
+		ctx.setLineCap(.round)
+		ctx.setLineJoin(.round)
+
 		switch glyph {
 		case .newSpace:
-			Canvas { context, _ in
-				let stroke = StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
-				var back = Path()
-				back.addRoundedRect(
-					in: CGRect(x: 1.5, y: 1.5, width: 11.5, height: 11.5),
-					cornerSize: CGSize(width: 2.5, height: 2.5)
-				)
-				context.stroke(back, with: .color(color.opacity(0.75)), style: stroke)
-				let frontRect = CGRect(x: 4.5, y: 4.5, width: 12.0, height: 12.0)
-				var front = Path()
-				front.addRoundedRect(in: frontRect, cornerSize: CGSize(width: 2.8, height: 2.8))
-				context.stroke(front, with: .color(color), style: stroke)
-				var plus = Path()
-				let cx = frontRect.midX
-				let cy = frontRect.midY
-				plus.move(to: CGPoint(x: cx - 2.6, y: cy))
-				plus.addLine(to: CGPoint(x: cx + 2.6, y: cy))
-				plus.move(to: CGPoint(x: cx, y: cy - 2.6))
-				plus.addLine(to: CGPoint(x: cx, y: cy + 2.6))
-				context.stroke(plus, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-			}
-			.frame(width: 18, height: 18)
+			// Original Arc `New Space`: crisp portrait rounded card in front with centered `+`,
+			// and an identical back card peeking ONLY from behind top-left tilted ~-10deg,
+			// cleanly occluded behind the front card with zero crossing lines.
+			let cardW = s * (10.2 / 18.0)
+			let cardH = s * (12.4 / 18.0)
+			let corner = s * (2.2 / 18.0)
+			let frontRect = CGRect(
+				x: ox + s * (6.2 / 18.0),
+				y: oy + s * (4.2 / 18.0),
+				width: cardW,
+				height: cardH
+			)
+
+			// 1. Tilted back portrait card behind top-left.
+			ctx.saveGState()
+			let backCenter = CGPoint(x: ox + s * (7.2 / 18.0), y: oy + s * (7.5 / 18.0))
+			ctx.translateBy(x: backCenter.x, y: backCenter.y)
+			ctx.rotate(by: -0.175)
+			let backLocalRect = CGRect(x: -cardW * 0.5, y: -cardH * 0.5, width: cardW, height: cardH)
+			ctx.addPath(CGPath(roundedRect: backLocalRect, cornerWidth: corner, cornerHeight: corner, transform: nil))
+			ctx.strokePath()
+			ctx.restoreGState()
+
+			// 2. Occlude any back-card stroke inside the front card silhouette (with hairline outer clearance).
+			let clearRect = frontRect.insetBy(dx: -lineW * 0.45, dy: -lineW * 0.45)
+			ctx.setBlendMode(.clear)
+			ctx.addPath(CGPath(
+				roundedRect: clearRect,
+				cornerWidth: corner + lineW * 0.35,
+				cornerHeight: corner + lineW * 0.35,
+				transform: nil
+			))
+			ctx.fillPath()
+
+			// 3. Crisp front card outline + centered `+`.
+			ctx.setBlendMode(.normal)
+			ctx.addPath(CGPath(roundedRect: frontRect, cornerWidth: corner, cornerHeight: corner, transform: nil))
+			ctx.strokePath()
+
+			let plusHalf = s * (2.55 / 18.0)
+			let cx = frontRect.midX
+			let cy = frontRect.midY
+			ctx.move(to: CGPoint(x: cx - plusHalf, y: cy))
+			ctx.addLine(to: CGPoint(x: cx + plusHalf, y: cy))
+			ctx.move(to: CGPoint(x: cx, y: cy - plusHalf))
+			ctx.addLine(to: CGPoint(x: cx, y: cy + plusHalf))
+			ctx.strokePath()
 
 		case .newFolder:
-			Image(systemName: "folder")
-				.font(.system(size: 14.5, weight: .medium))
-				.foregroundColor(color)
-				.frame(width: 18, height: 18)
+			// Original Arc `New Folder`: crisp outlined folder with left tab and top crease line
+			// sharing exact 1.6pt weight with `New Space`.
+			let left = ox + s * (1.5 / 18.0)
+			let right = ox + s * (16.5 / 18.0)
+			let topTab = oy + s * (3.2 / 18.0)
+			let bodyTop = oy + s * (5.5 / 18.0)
+			let bottom = oy + s * (14.8 / 18.0)
+			let tabEndX = ox + s * (7.5 / 18.0)
+			let tabDropX = ox + s * (9.1 / 18.0)
+			let r = s * (2.1 / 18.0)
+			let tabR = s * (1.4 / 18.0)
+
+			let folder = CGMutablePath()
+			folder.move(to: CGPoint(x: left, y: bodyTop))
+			folder.addLine(to: CGPoint(x: left, y: topTab + tabR))
+			folder.addQuadCurve(to: CGPoint(x: left + tabR, y: topTab), control: CGPoint(x: left, y: topTab))
+			folder.addLine(to: CGPoint(x: tabEndX - tabR * 0.5, y: topTab))
+			folder.addQuadCurve(to: CGPoint(x: tabEndX + tabR * 0.4, y: topTab + tabR * 0.5), control: CGPoint(x: tabEndX, y: topTab))
+			folder.addLine(to: CGPoint(x: tabDropX, y: bodyTop))
+			folder.addLine(to: CGPoint(x: right - r, y: bodyTop))
+			folder.addQuadCurve(to: CGPoint(x: right, y: bodyTop + r), control: CGPoint(x: right, y: bodyTop))
+			folder.addLine(to: CGPoint(x: right, y: bottom - r))
+			folder.addQuadCurve(to: CGPoint(x: right - r, y: bottom), control: CGPoint(x: right, y: bottom))
+			folder.addLine(to: CGPoint(x: left + r, y: bottom))
+			folder.addQuadCurve(to: CGPoint(x: left, y: bottom - r), control: CGPoint(x: left, y: bottom))
+			folder.closeSubpath()
+			ctx.addPath(folder)
+			ctx.strokePath()
+
+			let creaseY = oy + s * (7.2 / 18.0)
+			ctx.move(to: CGPoint(x: left + lineW * 0.25, y: creaseY))
+			ctx.addLine(to: CGPoint(x: right - lineW * 0.25, y: creaseY))
+			ctx.strokePath()
 
 		case .newSplit:
-			Canvas { context, _ in
-				let stroke = StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
-				let outer = CGRect(x: 1.2, y: 2.2, width: 15.6, height: 13.6)
-				var box = Path()
-				box.addRoundedRect(in: outer, cornerSize: CGSize(width: 3.0, height: 3.0))
-				context.stroke(box, with: .color(color), style: stroke)
-				var divider = Path()
-				divider.move(to: CGPoint(x: outer.midX - 0.8, y: outer.minY))
-				divider.addLine(to: CGPoint(x: outer.midX - 0.8, y: outer.maxY))
-				context.stroke(divider, with: .color(color), style: stroke)
-				var plus = Path()
-				let cx = outer.midX + 3.4
-				let cy = outer.midY
-				plus.move(to: CGPoint(x: cx - 2.2, y: cy))
-				plus.addLine(to: CGPoint(x: cx + 2.2, y: cy))
-				plus.move(to: CGPoint(x: cx, y: cy - 2.2))
-				plus.addLine(to: CGPoint(x: cx, y: cy + 2.2))
-				context.stroke(plus, with: .color(color), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
-			}
-			.frame(width: 18, height: 18)
+			let outer = CGRect(
+				x: ox + s * (1.7 / 18.0),
+				y: oy + s * (2.6 / 18.0),
+				width: s * (14.6 / 18.0),
+				height: s * (12.8 / 18.0)
+			)
+			let corner = s * (2.6 / 18.0)
+			ctx.addPath(CGPath(roundedRect: outer, cornerWidth: corner, cornerHeight: corner, transform: nil))
+			ctx.strokePath()
+
+			let dividerX = outer.midX - s * (0.7 / 18.0)
+			ctx.move(to: CGPoint(x: dividerX, y: outer.minY))
+			ctx.addLine(to: CGPoint(x: dividerX, y: outer.maxY))
+			ctx.strokePath()
+
+			let plusHalf = s * (2.05 / 18.0)
+			let cx = (dividerX + outer.maxX) * 0.5
+			let cy = outer.midY
+			ctx.move(to: CGPoint(x: cx - plusHalf, y: cy))
+			ctx.addLine(to: CGPoint(x: cx + plusHalf, y: cy))
+			ctx.move(to: CGPoint(x: cx, y: cy - plusHalf))
+			ctx.addLine(to: CGPoint(x: cx, y: cy + plusHalf))
+			ctx.strokePath()
 
 		case .newTab:
-			Image(systemName: "plus.app")
-				.font(.system(size: 15, weight: .medium))
-				.foregroundColor(color)
-				.frame(width: 18, height: 18)
+			let box = CGRect(
+				x: ox + s * (2.2 / 18.0),
+				y: oy + s * (2.2 / 18.0),
+				width: s * (13.6 / 18.0),
+				height: s * (13.6 / 18.0)
+			)
+			let corner = s * (3.0 / 18.0)
+			ctx.addPath(CGPath(roundedRect: box, cornerWidth: corner, cornerHeight: corner, transform: nil))
+			ctx.strokePath()
+
+			let plusHalf = s * (2.8 / 18.0)
+			let cx = box.midX
+			let cy = box.midY
+			ctx.move(to: CGPoint(x: cx - plusHalf, y: cy))
+			ctx.addLine(to: CGPoint(x: cx + plusHalf, y: cy))
+			ctx.move(to: CGPoint(x: cx, y: cy - plusHalf))
+			ctx.addLine(to: CGPoint(x: cx, y: cy + plusHalf))
+			ctx.strokePath()
 		}
+
+		ctx.endTransparencyLayer()
+		ctx.restoreGState()
 	}
 }
 
@@ -287,25 +383,23 @@ private struct SidebarPlusActionRow: View {
 	let title: String
 	let glyph: ArcPlusMenuGlyph
 	let shortcut: String?
-	let isDarkSurface: Bool
+	let palette: BrowserAppearance.PlusPopoverPalette
 	let isDisabled: Bool
 	let action: () -> Void
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	private var primaryColor: Color {
-		let base: Color = isDarkSurface ? .white : Color(white: 0.10)
-		return isDisabled ? base.opacity(0.36) : base.opacity(0.95)
+		Color(nsColor: isDisabled ? palette.disabledText : palette.primaryText)
 	}
 
 	private var shortcutColor: Color {
-		let base: Color = isDarkSurface ? .white : Color(white: 0.12)
-		return isDisabled ? base.opacity(0.28) : base.opacity(0.50)
+		Color(nsColor: isDisabled ? palette.disabledShortcutText : palette.shortcutText)
 	}
 
 	private var hoverFill: Color {
 		guard hovered && !isDisabled else { return .clear }
-		return isDarkSurface ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
+		return Color(nsColor: palette.hoverFill)
 	}
 
 	var body: some View {

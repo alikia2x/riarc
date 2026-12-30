@@ -197,15 +197,29 @@ extension SidebarOutlineView {
 		updateHover(at: localPoint, bypassBridge: bypassBridge)
 	}
 
+	private func dismissFolderPreviewForContextMenu() {
+		bridgeHoldTimer?.invalidate()
+		bridgeHoldTimer = nil
+		hoveredFolderID = nil
+		model?.folderPreviewBridgeHoverChanged(false)
+		model?.dismissFolderPreview(restoreFocus: false)
+	}
+
 	override func mouseDown(with event: NSEvent) {
 		let localPoint = convert(event.locationInWindow, from: nil)
 		if event.modifierFlags.contains(.control) {
+			dismissFolderPreviewForContextMenu()
 			if let menu = menu(for: event) {
 				NSMenu.popUpContextMenu(menu, with: event, for: self)
 			}
 			return
 		}
 		_ = handleLeftMouseDown(at: localPoint, clickCount: event.clickCount, modifierFlags: event.modifierFlags)
+	}
+
+	override func rightMouseDown(with event: NSEvent) {
+		dismissFolderPreviewForContextMenu()
+		super.rightMouseDown(with: event)
 	}
 
 	override func mouseDragged(with event: NSEvent) {
@@ -232,6 +246,7 @@ extension SidebarOutlineView {
 
 	override func menu(for event: NSEvent) -> NSMenu? {
 		guard let model else { return nil }
+		dismissFolderPreviewForContextMenu()
 		let localPoint = convert(event.locationInWindow, from: nil)
 		let ctx = cachedContext ?? makeRenderContext(for: model)
 		let r = row(at: localPoint)

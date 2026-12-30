@@ -284,6 +284,19 @@ enum BrowserAppearance {
 		let shadowOpacity: Double
 	}
 
+	struct PlusPopoverPalette: Equatable {
+		let isDarkSurface: Bool
+		let surfaceFill: NSColor
+		let borderStroke: NSColor
+		let dividerColor: NSColor
+		let primaryText: NSColor
+		let disabledText: NSColor
+		let shortcutText: NSColor
+		let disabledShortcutText: NSColor
+		let hoverFill: NSColor
+		let shadowOpacity: Double
+	}
+
 	static func rgbToHSL(r: Double, g: Double, b: Double) -> (hue: Double, saturation: Double, lightness: Double) {
 		let cr = min(1.0, max(0.0, r))
 		let cg = min(1.0, max(0.0, g))
@@ -718,6 +731,89 @@ enum BrowserAppearance {
 				? hslToNSColor(hue: hsl.hue, saturation: sat * 0.70, lightness: 0.54, alpha: 0.54)
 				: NSColor.black.withAlphaComponent(0.24),
 			buttonInnerRimColor: NSColor.white.withAlphaComponent(0.55)
+		)
+	}
+
+	static func plusPopoverPalette(
+		for theme: SpaceTheme,
+		effectiveAppearance: NSAppearance? = nil
+	) -> PlusPopoverPalette {
+		let chromeIsDark = chromeUsesDarkAppearance(for: theme, effectiveAppearance: effectiveAppearance)
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		if clampedIntensity > 0.01, let rep = representativeThemeRGB(for: theme) {
+			let hsl = rgbToHSL(r: rep.r, g: rep.g, b: rep.b)
+			if hsl.saturation * clampedIntensity >= 0.035 {
+				// Original Arc's `+` menu uses a rich deep Space-tinted surface on chromatic
+				// Spaces (e.g. deep plum `#140619` with `#5B3268` hairline divider and crisp
+				// white labels on purple Spaces, deep forest on sage Spaces, deep navy on blue).
+				let bgSat = min(0.72, max(0.48, hsl.saturation * 1.35)) * clampedIntensity
+				let bgLightness = chromeIsDark ? 0.068 : 0.062
+				let surface = hslToNSColor(
+					hue: hsl.hue,
+					saturation: bgSat,
+					lightness: bgLightness,
+					alpha: 1.0
+				)
+				let dividerSat = min(0.52, max(0.32, bgSat * 0.65))
+				let divider = hslToNSColor(
+					hue: hsl.hue,
+					saturation: dividerSat,
+					lightness: 0.30,
+					alpha: 1.0
+				)
+				let border = hslToNSColor(
+					hue: hsl.hue,
+					saturation: min(0.46, bgSat * 0.60),
+					lightness: 0.34,
+					alpha: 0.45
+				)
+				let hover = hslToNSColor(
+					hue: hsl.hue,
+					saturation: min(0.52, bgSat * 0.72),
+					lightness: 0.21,
+					alpha: 0.88
+				)
+				return PlusPopoverPalette(
+					isDarkSurface: true,
+					surfaceFill: surface,
+					borderStroke: border,
+					dividerColor: divider,
+					primaryText: NSColor.white.withAlphaComponent(0.96),
+					disabledText: NSColor.white.withAlphaComponent(0.38),
+					shortcutText: NSColor.white.withAlphaComponent(0.56),
+					disabledShortcutText: NSColor.white.withAlphaComponent(0.28),
+					hoverFill: hover,
+					shadowOpacity: 0.48
+				)
+			}
+		}
+
+		if chromeIsDark {
+			return PlusPopoverPalette(
+				isDarkSurface: true,
+				surfaceFill: NSColor(srgbRed: 0.086, green: 0.086, blue: 0.094, alpha: 1.0),
+				borderStroke: NSColor.white.withAlphaComponent(0.14),
+				dividerColor: NSColor.white.withAlphaComponent(0.15),
+				primaryText: NSColor.white.withAlphaComponent(0.96),
+				disabledText: NSColor.white.withAlphaComponent(0.38),
+				shortcutText: NSColor.white.withAlphaComponent(0.54),
+				disabledShortcutText: NSColor.white.withAlphaComponent(0.28),
+				hoverFill: NSColor.white.withAlphaComponent(0.13),
+				shadowOpacity: 0.48
+			)
+		}
+
+		return PlusPopoverPalette(
+			isDarkSurface: false,
+			surfaceFill: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0),
+			borderStroke: NSColor.black.withAlphaComponent(0.10),
+			dividerColor: NSColor.black.withAlphaComponent(0.09),
+			primaryText: NSColor(white: 0.10, alpha: 0.95),
+			disabledText: NSColor(white: 0.10, alpha: 0.36),
+			shortcutText: NSColor(white: 0.12, alpha: 0.50),
+			disabledShortcutText: NSColor(white: 0.12, alpha: 0.28),
+			hoverFill: NSColor.black.withAlphaComponent(0.07),
+			shadowOpacity: 0.18
 		)
 	}
 
