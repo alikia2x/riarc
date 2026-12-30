@@ -148,7 +148,7 @@ final class SpaceBarPlusButton: NSView {
 	private let glyphLayer = CALayer()
 	private static let plusSymbolImage: NSImage? = {
 		let symbol = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-		let config = NSImage.SymbolConfiguration(pointSize: 15.0, weight: .medium)
+		let config = NSImage.SymbolConfiguration(pointSize: 15.5, weight: .regular)
 		return symbol?.withSymbolConfiguration(config)
 	}()
 
@@ -323,79 +323,89 @@ struct ArcLibraryIconView: View {
 		ctx.setAlpha(layerAlpha)
 		ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 		ctx.setFillColor(opaqueFill)
+		ctx.setStrokeColor(opaqueFill)
+		ctx.setLineJoin(.round)
+		ctx.setLineCap(.round)
 
-		// Solid storage box with crisp flat top edge, rounded bottom corners, and pill handle cutout
-		// matching original macOS Arc (27×33px / 13.5×16.5pt).
-		let boxLeft = ox + s * 0.16
-		let boxTop = oy + s * 0.49
-		let boxWidth = s * 0.68
-		let boxHeight = s * 0.45
+		// Sleek archive box with crisp top lip, rounded bottom corners, and pill handle cutout.
+		let boxLeft = ox + s * 0.17
+		let boxTop = oy + s * 0.50
+		let boxWidth = s * 0.66
+		let boxHeight = s * 0.43
 		let boxRight = boxLeft + boxWidth
 		let boxBottom = boxTop + boxHeight
 		let topR = s * 0.045
-		let botR = s * 0.145
+		let botR = s * 0.135
 
 		let box = CGMutablePath()
 		box.move(to: CGPoint(x: boxLeft + topR, y: boxTop))
 		box.addLine(to: CGPoint(x: boxRight - topR, y: boxTop))
-		box.addQuadCurve(to: CGPoint(x: boxRight, y: boxTop + topR), control: CGPoint(x: boxRight, y: boxTop))
+		box.addArc(tangent1End: CGPoint(x: boxRight, y: boxTop), tangent2End: CGPoint(x: boxRight, y: boxBottom), radius: topR)
 		box.addLine(to: CGPoint(x: boxRight, y: boxBottom - botR))
-		box.addQuadCurve(to: CGPoint(x: boxRight - botR, y: boxBottom), control: CGPoint(x: boxRight, y: boxBottom))
+		box.addArc(tangent1End: CGPoint(x: boxRight, y: boxBottom), tangent2End: CGPoint(x: boxLeft, y: boxBottom), radius: botR)
 		box.addLine(to: CGPoint(x: boxLeft + botR, y: boxBottom))
-		box.addQuadCurve(to: CGPoint(x: boxLeft, y: boxBottom - botR), control: CGPoint(x: boxLeft, y: boxBottom))
+		box.addArc(tangent1End: CGPoint(x: boxLeft, y: boxBottom), tangent2End: CGPoint(x: boxLeft, y: boxTop), radius: botR)
 		box.addLine(to: CGPoint(x: boxLeft, y: boxTop + topR))
-		box.addQuadCurve(to: CGPoint(x: boxLeft + topR, y: boxTop), control: CGPoint(x: boxLeft, y: boxTop))
+		box.addArc(tangent1End: CGPoint(x: boxLeft, y: boxTop), tangent2End: CGPoint(x: boxRight, y: boxTop), radius: topR)
 		box.closeSubpath()
 		ctx.addPath(box)
 		ctx.fillPath()
 
-		// Pill handle cutout near the top center of the box.
+		// Pill handle cutout centered near the top of the box.
 		ctx.setBlendMode(.clear)
 		let slotRect = CGRect(
-			x: rect.midX - s * 0.155,
-			y: boxTop + s * 0.068,
-			width: s * 0.31,
-			height: s * 0.095
+			x: rect.midX - s * 0.145,
+			y: boxTop + s * 0.095,
+			width: s * 0.29,
+			height: s * 0.088
 		)
 		let slotPath = CGPath(
 			roundedRect: slotRect,
-			cornerWidth: slotRect.height * 0.45,
-			cornerHeight: slotRect.height * 0.45,
+			cornerWidth: slotRect.height * 0.5,
+			cornerHeight: slotRect.height * 0.5,
 			transform: nil
 		)
 		ctx.addPath(slotPath)
 		ctx.fillPath()
 		ctx.setBlendMode(.normal)
 
-		// Three solid geometric items popping out above the box gap (matching original macOS Arc).
-		let leftShape = CGMutablePath()
-		leftShape.move(to: p(0.09, 0.36))
-		leftShape.addQuadCurve(to: p(0.11, 0.29), control: p(0.075, 0.31))
-		leftShape.addLine(to: p(0.24, 0.26))
-		leftShape.addLine(to: p(0.28, 0.15))
-		leftShape.addQuadCurve(to: p(0.35, 0.15), control: p(0.315, 0.10))
-		leftShape.addLine(to: p(0.40, 0.26))
-		leftShape.addLine(to: p(0.53, 0.26))
-		leftShape.addQuadCurve(to: p(0.56, 0.31), control: p(0.585, 0.27))
-		leftShape.addLine(to: p(0.50, 0.38))
-		leftShape.addQuadCurve(to: p(0.45, 0.40), control: p(0.48, 0.40))
-		leftShape.addLine(to: p(0.13, 0.40))
-		leftShape.addQuadCurve(to: p(0.09, 0.36), control: p(0.09, 0.40))
-		leftShape.closeSubpath()
-		ctx.addPath(leftShape)
-		ctx.fillPath()
+		// Three crisp solid geometric items floating above the box (5-point star, circle, rounded triangle).
+		let starCenter = p(0.28, 0.29)
+		let starOuterR = s * 0.155
+		let starInnerR = s * 0.070
+		let starStartAngle: CGFloat = -.pi * 0.5 - 0.18
+		let starPath = CGMutablePath()
+		for i in 0..<10 {
+			let angle = starStartAngle + CGFloat(i) * (.pi / 5.0)
+			let radius = (i % 2 == 0) ? starOuterR : starInnerR
+			let pt = CGPoint(x: starCenter.x + cos(angle) * radius, y: starCenter.y + sin(angle) * radius)
+			if i == 0 {
+				starPath.move(to: pt)
+			} else {
+				starPath.addLine(to: pt)
+			}
+		}
+		starPath.closeSubpath()
+		ctx.setLineWidth(max(0.45, s * 0.03))
+		ctx.addPath(starPath)
+		ctx.drawPath(using: .fillStroke)
 
-		ctx.fillEllipse(in: CGRect(x: ox + s * 0.56, y: oy + s * 0.06, width: s * 0.125, height: s * 0.125))
+		let dotD = s * 0.155
+		ctx.fillEllipse(in: CGRect(x: ox + s * 0.55 - dotD * 0.5, y: oy + s * 0.165 - dotD * 0.5, width: dotD, height: dotD))
 
-		let rightTri = CGMutablePath()
-		rightTri.move(to: p(0.71, 0.23))
-		rightTri.addQuadCurve(to: p(0.76, 0.23), control: p(0.735, 0.195))
-		rightTri.addLine(to: p(0.87, 0.32))
-		rightTri.addQuadCurve(to: p(0.85, 0.38), control: p(0.90, 0.36))
-		rightTri.addLine(to: p(0.73, 0.39))
-		rightTri.addQuadCurve(to: p(0.69, 0.35), control: p(0.69, 0.39))
-		rightTri.closeSubpath()
-		ctx.addPath(rightTri)
+		let triCenter = p(0.74, 0.30)
+		let triR = s * 0.135
+		let triAngle: CGFloat = -.pi * 0.5 + 0.18
+		let tv0 = CGPoint(x: triCenter.x + cos(triAngle) * triR, y: triCenter.y + sin(triAngle) * triR)
+		let tv1 = CGPoint(x: triCenter.x + cos(triAngle + 2.0 * .pi / 3.0) * triR, y: triCenter.y + sin(triAngle + 2.0 * .pi / 3.0) * triR)
+		let tv2 = CGPoint(x: triCenter.x + cos(triAngle + 4.0 * .pi / 3.0) * triR, y: triCenter.y + sin(triAngle + 4.0 * .pi / 3.0) * triR)
+		let triPath = CGMutablePath()
+		triPath.move(to: CGPoint(x: (tv0.x + tv2.x) * 0.5, y: (tv0.y + tv2.y) * 0.5))
+		triPath.addArc(tangent1End: tv0, tangent2End: tv1, radius: s * 0.032)
+		triPath.addArc(tangent1End: tv1, tangent2End: tv2, radius: s * 0.032)
+		triPath.addArc(tangent1End: tv2, tangent2End: tv0, radius: s * 0.032)
+		triPath.closeSubpath()
+		ctx.addPath(triPath)
 		ctx.fillPath()
 
 		ctx.endTransparencyLayer()

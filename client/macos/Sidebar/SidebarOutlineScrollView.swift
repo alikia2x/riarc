@@ -260,12 +260,7 @@ final class SidebarOutlineContainerView: NSView {
 		if scrollView.frame != bounds {
 			scrollView.frame = bounds
 		}
-		if let column = outlineView.tableColumns.first {
-			let targetWidth = max(1, scrollView.contentSize.width)
-			if abs(column.width - targetWidth) > 0.5 {
-				column.width = targetWidth
-			}
-		}
+		outlineView.clampWidthToClipView()
 		outlineView.publishFolderRowFrames()
 	}
 

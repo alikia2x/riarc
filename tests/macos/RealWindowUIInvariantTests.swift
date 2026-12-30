@@ -56,6 +56,7 @@ enum RealWindowUIInvariantTests {
 		testInvariant11_DropIntoEmptyTodayOrBelowLastRowResolvesToSectionEnd()
 		testInvariant12_PeekActionRailClickHitsButtonInsteadOfBackdrop()
 		testInvariant13_InlineRenameResignsFirstResponderOnEnterAndEscape()
+		testInvariant14_ExpandedFolderNeverWidensOutlineOrClipsRowPills()
 	}
 
 	// MARK: - Fixtures
@@ -1979,5 +1980,171 @@ enum RealWindowUIInvariantTests {
 			arcWindow.firstResponder !== cell2.inlineRenameField && arcWindow.firstResponder !== cell2.inlineRenameField.currentEditor(),
 			"Escape must resign first responder from inlineRenameField"
 		)
+	}
+
+	// MARK: - Invariant 14: Expanded Folder Never Widens SidebarOutlineView Or Clips Row Pills
+
+	static func testInvariant14_ExpandedFolderNeverWidensOutlineOrClipsRowPills() {
+		let driver = RealWindowTestDriver(size: NSSize(width: 256, height: 560))
+		defer { driver.teardown() }
+
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 256, height: 560))
+		driver.mount(sidebar)
+
+		let profileID = UUID()
+		let profile = ProfileRecord(id: profileID, engineKey: "main", name: "Main")
+		let space = makeSpace(profileID: profileID, name: "Dev")
+		let spaceItem = SidebarSpaceItem(
+			id: space.id,
+			profileID: profileID,
+			profileName: profile.name,
+			name: space.name,
+			iconName: space.iconName,
+			theme: .default,
+			isActive: true
+		)
+
+		let deepChild = SidebarTreeNode(
+			id: UUID(),
+			kind: .tab,
+			title: "Nested Deep Utility With An Extremely Long Unwrapped Page Title For Regression Testing",
+			urlString: "https://squoosh.app/deep",
+			isLive: true,
+			depth: 2,
+			section: .pinned
+		)
+		let nestedFolder = SidebarTreeNode(
+			id: UUID(),
+			kind: .folder,
+			title: "Sub-Tools",
+			isCollapsed: false,
+			depth: 1,
+			section: .pinned,
+			children: [deepChild]
+		)
+		let childTab = SidebarTreeNode(
+			id: UUID(),
+			kind: .tab,
+			title: "Squoosh - Image Compression — Long Indented Child Title",
+			urlString: "https://squoosh.app/",
+			isLive: true,
+			depth: 1,
+			section: .pinned
+		)
+		let folderID = UUID()
+		let collapsedFolder = SidebarTreeNode(
+			id: folderID,
+			kind: .folder,
+			title: "Utils",
+			isCollapsed: true,
+			depth: 0,
+			section: .pinned,
+			children: [childTab, nestedFolder]
+		)
+		let trailingTab = SidebarTreeNode(
+			id: UUID(),
+			kind: .tab,
+			title: "project-cvsa/cvsa: CVSA: The unified platform",
+			urlString: "https://github.com/project-cvsa/cvsa",
+			isLive: true,
+			depth: 0,
+			section: .pinned
+		)
+
+		// 1. Mount collapsed first.
+		sidebar.update(SidebarSnapshot(
+			activeItemID: trailingTab.id,
+			activeSpace: space,
+			activeProfile: profile,
+			spaces: [spaceItem],
+			profiles: [profile],
+			activeSpaceID: space.id,
+			activeTheme: .default,
+			pinnedNodes: [collapsedFolder, trailingTab],
+			todayNodes: [],
+			animated: false
+		))
+		driver.flushLayoutAndDisplay()
+		precondition(
+			waitUntil {
+				guard let outline = RealWindowTestDriver.findSubview(ofType: SidebarOutlineView.self, in: sidebar) else {
+					return false
+				}
+				return outline.nodeStore.item(for: .folder(folderID)) != nil
+			},
+			"SidebarOutlineView must mount collapsed folder"
+		)
+		guard let outline = RealWindowTestDriver.findSubview(ofType: SidebarOutlineView.self, in: sidebar),
+		      let scrollView = outline.enclosingScrollView else {
+			preconditionFailure("Expected mounted SidebarOutlineView inside NSScrollView")
+		}
+		precondition(!outline.autoresizesOutlineColumn, "SidebarOutlineView must disable autoresizesOutlineColumn")
+
+		// 2. Expand folder (and nested subfolder) with long indented children.
+		let expandedFolder = SidebarTreeNode(
+			id: folderID,
+			kind: .folder,
+			title: "Utils",
+			isCollapsed: false,
+			depth: 0,
+			section: .pinned,
+			children: [childTab, nestedFolder]
+		)
+		sidebar.update(SidebarSnapshot(
+			activeItemID: childTab.id,
+			activeSpace: space,
+			activeProfile: profile,
+			spaces: [spaceItem],
+			profiles: [profile],
+			activeSpaceID: space.id,
+			activeTheme: .default,
+			pinnedNodes: [expandedFolder, trailingTab],
+			todayNodes: [],
+			animated: false
+		))
+		driver.flushLayoutAndDisplay()
+		precondition(
+			waitUntil {
+				outline.numberOfRows >= 5
+			},
+			"Expanding Utils and Sub-Tools must expose indented child rows (rows=\(outline.numberOfRows))"
+		)
+		driver.flushLayoutAndDisplay()
+
+		let clipWidth = scrollView.contentView.bounds.width
+		let colWidth = outline.tableColumns.first?.width ?? 0
+		precondition(
+			outline.frame.width <= clipWidth + 0.5,
+			"Expanded folder must never widen SidebarOutlineView past clipView (outline=\(outline.frame.width), clip=\(clipWidth))"
+		)
+		precondition(
+			colWidth <= clipWidth + 0.5,
+			"Expanded folder must never widen tableColumn past clipView (column=\(colWidth), clip=\(clipWidth))"
+		)
+
+		let outerPad = SidebarAppearance.outerHorizontalPadding
+		for row in 0..<outline.numberOfRows {
+			guard let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) else { continue }
+			cell.layoutSubtreeIfNeeded()
+			let cellInClip = scrollView.contentView.convert(cell.bounds, from: cell)
+			precondition(
+				cellInClip.maxX <= clipWidth + 0.5,
+				"Row \(row) cell must never extend past clipView right edge (maxX=\(cellInClip.maxX), clip=\(clipWidth))"
+			)
+			if cell is SidebarFolderRowCellView || cell is SidebarTabRowCellView {
+				guard let pill = cell.subviews.first else {
+					preconditionFailure("Row \(row) must have a leading pill subview")
+				}
+				let pillInClip = scrollView.contentView.convert(pill.frame, from: cell)
+				precondition(
+					abs(pillInClip.minX - outerPad) <= 0.5,
+					"Row \(row) pill left margin must equal outerHorizontalPadding (minX=\(pillInClip.minX), expected=\(outerPad))"
+				)
+				precondition(
+					abs((clipWidth - pillInClip.maxX) - outerPad) <= 0.5,
+					"Row \(row) pill right margin must match outerHorizontalPadding without clipping (maxX=\(pillInClip.maxX), clip=\(clipWidth), expectedRightMargin=\(outerPad))"
+				)
+			}
+		}
 	}
 }

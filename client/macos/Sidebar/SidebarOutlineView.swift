@@ -51,6 +51,7 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		super.init(frame: frameRect)
 		let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("SidebarMainColumn"))
 		column.resizingMask = .autoresizingMask
+		column.minWidth = 1
 		addTableColumn(column)
 		outlineTableColumn = column
 
@@ -60,6 +61,8 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		intercellSpacing = .zero
 		indentationPerLevel = SidebarAppearance.folderIndentWidth
 		indentationMarkerFollowsCell = false
+		autoresizesOutlineColumn = false
+		columnAutoresizingStyle = .noColumnAutoresizing
 		floatsGroupRows = false
 		focusRingType = .none
 		style = .plain
@@ -90,7 +93,45 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 
 	override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
 		let rowRect = rect(ofRow: row)
-		return NSRect(x: 0, y: rowRect.minY, width: rowRect.width, height: rowRect.height)
+		let clipWidth = enclosingScrollView?.contentView.bounds.width ?? 0
+		let resolvedWidth = clipWidth > 1 ? min(rowRect.width, clipWidth) : rowRect.width
+		return NSRect(x: 0, y: rowRect.minY, width: resolvedWidth, height: rowRect.height)
+	}
+
+	func clampWidthToClipView() {
+		guard let clipWidth = enclosingScrollView?.contentView.bounds.width, clipWidth > 1 else { return }
+		if let column = tableColumns.first {
+			if abs(column.minWidth - 1) > 0.5 { column.minWidth = 1 }
+			if abs(column.maxWidth - clipWidth) > 0.5 { column.maxWidth = clipWidth }
+			if abs(column.width - clipWidth) > 0.5 { column.width = clipWidth }
+		}
+		if abs(frame.size.width - clipWidth) > 0.5 {
+			super.setFrameSize(NSSize(width: clipWidth, height: frame.size.height))
+		}
+	}
+
+	override func setFrameSize(_ newSize: NSSize) {
+		var clamped = newSize
+		if let clipWidth = enclosingScrollView?.contentView.bounds.width, clipWidth > 1 {
+			clamped.width = clipWidth
+		}
+		super.setFrameSize(clamped)
+	}
+
+	override func tile() {
+		clampWidthToClipView()
+		super.tile()
+		clampWidthToClipView()
+	}
+
+	override func expandItem(_ item: Any?, expandChildren: Bool) {
+		super.expandItem(item, expandChildren: expandChildren)
+		clampWidthToClipView()
+	}
+
+	override func collapseItem(_ item: Any?, collapseChildren: Bool) {
+		super.collapseItem(item, collapseChildren: collapseChildren)
+		clampWidthToClipView()
 	}
 
 	override func viewWillMove(toWindow newWindow: NSWindow?) {

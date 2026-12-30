@@ -253,9 +253,9 @@ enum ArcSpaceIconGlyphRenderer {
 		switch glyph {
 		case .medical:
 			// Bold 6-spoke solid rounded medical asterisk matching Ionicons `medical`.
-			let armWidth = s * 0.205
-			let armLength = s * 0.78
-			let corner = armWidth * 0.34
+			let armWidth = s * 0.195
+			let armLength = s * 0.74
+			let corner = armWidth * 0.45
 			for step in 0..<3 {
 				ctx.saveGState()
 				ctx.translateBy(x: rect.midX, y: rect.midY)
@@ -273,13 +273,13 @@ enum ArcSpaceIconGlyphRenderer {
 			}
 
 		case .apps:
-			// Crisp 3x3 grid of solid rounded squares matching Ionicons `apps`.
-			let dotSize = s * 0.215
-			let gap = s * 0.085
+			// Crisp 3x3 grid of solid rounded dots matching Ionicons `apps`.
+			let dotSize = s * 0.195
+			let gap = s * 0.082
 			let total = dotSize * 3 + gap * 2
 			let startX = rect.midX - total * 0.5
 			let startY = rect.midY - total * 0.5
-			let corner = dotSize * 0.36
+			let corner = dotSize * 0.44
 			for row in 0..<3 {
 				for col in 0..<3 {
 					let cell = CGRect(
@@ -295,198 +295,59 @@ enum ArcSpaceIconGlyphRenderer {
 			}
 
 		case .albums:
-			// Solid horizontal album card with two slim stacked top bars matching Ionicons `albums`.
-			let barH = max(1.1, s * 0.072)
-			let topBar = CGRect(x: ox + s * 0.24, y: oy + s * 0.13, width: s * 0.52, height: barH)
-			let midBar = CGRect(x: ox + s * 0.16, y: oy + s * 0.245, width: s * 0.68, height: barH)
-			let card = CGRect(x: ox + s * 0.09, y: oy + s * 0.365, width: s * 0.82, height: s * 0.505)
+			// Solid horizontal album card with two sleek stacked top bars matching Ionicons `albums`.
+			let barH = max(1.0, s * 0.068)
+			let topBar = CGRect(x: ox + s * 0.25, y: oy + s * 0.15, width: s * 0.50, height: barH)
+			let midBar = CGRect(x: ox + s * 0.18, y: oy + s * 0.255, width: s * 0.64, height: barH)
+			let card = CGRect(x: ox + s * 0.12, y: oy + s * 0.365, width: s * 0.76, height: s * 0.485)
 			ctx.addPath(CGPath(roundedRect: topBar, cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil))
 			ctx.addPath(CGPath(roundedRect: midBar, cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil))
-			ctx.addPath(CGPath(roundedRect: card, cornerWidth: s * 0.125, cornerHeight: s * 0.125, transform: nil))
+			ctx.addPath(CGPath(roundedRect: card, cornerWidth: s * 0.12, cornerHeight: s * 0.12, transform: nil))
 			ctx.fillPath()
 
 		case .fileTrayFull:
-			// Solid trapezoidal inbox tray with two stacked document lines matching Ionicons `file-tray-full`.
-			let body = CGMutablePath()
-			body.move(to: p(0.22, 0.16))
-			body.addLine(to: p(0.78, 0.16))
-			body.addQuadCurve(to: p(0.85, 0.23), control: p(0.83, 0.16))
-			body.addLine(to: p(0.92, 0.53))
-			body.addLine(to: p(0.92, 0.77))
-			body.addQuadCurve(to: p(0.81, 0.87), control: p(0.92, 0.87))
-			body.addLine(to: p(0.19, 0.87))
-			body.addQuadCurve(to: p(0.08, 0.77), control: p(0.08, 0.87))
-			body.addLine(to: p(0.08, 0.53))
-			body.addLine(to: p(0.15, 0.23))
-			body.addQuadCurve(to: p(0.22, 0.16), control: p(0.17, 0.16))
-			body.closeSubpath()
-			ctx.addPath(body)
-			ctx.fillPath()
-
-			// Cut out upper tray interior with center front dip, then draw two crisp paper lines inside.
-			ctx.setBlendMode(.clear)
-			let cavity = CGMutablePath()
-			cavity.move(to: p(0.25, 0.24))
-			cavity.addLine(to: p(0.75, 0.24))
-			cavity.addLine(to: p(0.82, 0.53))
-			cavity.addLine(to: p(0.65, 0.53))
-			cavity.addCurve(to: p(0.35, 0.53), control1: p(0.63, 0.65), control2: p(0.37, 0.65))
-			cavity.addLine(to: p(0.18, 0.53))
-			cavity.closeSubpath()
-			ctx.addPath(cavity)
-			ctx.fillPath()
-
-			ctx.setBlendMode(.normal)
-			let lineH = max(1.0, s * 0.068)
-			let line1 = CGRect(x: ox + s * 0.30, y: oy + s * 0.305, width: s * 0.40, height: lineH)
-			let line2 = CGRect(x: ox + s * 0.25, y: oy + s * 0.42, width: s * 0.50, height: lineH)
-			ctx.addPath(CGPath(roundedRect: line1, cornerWidth: lineH * 0.5, cornerHeight: lineH * 0.5, transform: nil))
-			ctx.addPath(CGPath(roundedRect: line2, cornerWidth: lineH * 0.5, cornerHeight: lineH * 0.5, transform: nil))
-			ctx.fillPath()
+			drawSystemSymbol("tray.full.fill", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.90)
 
 		case .calendar:
-			// Solid filled rounded calendar with binding rings and clean day-dot cutouts matching Ionicons `calendar`.
-			let card = CGRect(x: ox + s * 0.11, y: oy + s * 0.18, width: s * 0.78, height: s * 0.72)
-			ctx.addPath(CGPath(roundedRect: card, cornerWidth: s * 0.145, cornerHeight: s * 0.145, transform: nil))
-			let pegW = max(1.2, s * 0.095)
-			let pegH = s * 0.15
-			let leftPeg = CGRect(x: ox + s * 0.27, y: oy + s * 0.095, width: pegW, height: pegH)
-			let rightPeg = CGRect(x: ox + s * 0.73 - pegW, y: oy + s * 0.095, width: pegW, height: pegH)
-			ctx.addPath(CGPath(roundedRect: leftPeg, cornerWidth: pegW * 0.5, cornerHeight: pegW * 0.5, transform: nil))
-			ctx.addPath(CGPath(roundedRect: rightPeg, cornerWidth: pegW * 0.5, cornerHeight: pegW * 0.5, transform: nil))
-			ctx.fillPath()
-
-			// Cut out horizontal header divider slit and 2x3 day dots.
-			ctx.setBlendMode(.clear)
-			let slit = CGRect(x: ox + s * 0.11, y: oy + s * 0.37, width: s * 0.78, height: max(1.0, s * 0.068))
-			ctx.fill(slit)
-			let dot = s * 0.095
-			for row in 0..<2 {
-				for col in 0..<3 {
-					let dx = ox + s * (0.245 + CGFloat(col) * 0.208)
-					let dy = oy + s * (0.525 + CGFloat(row) * 0.175)
-					ctx.fillEllipse(in: CGRect(x: dx, y: dy, width: dot, height: dot))
-				}
-			}
-			ctx.setBlendMode(.normal)
+			drawSystemSymbol("calendar", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.88)
 
 		case .egg:
-			// Tapered solid egg silhouette (narrower rounded top, fuller rounded bottom) matching Ionicons `egg`.
+			// Tapered solid egg silhouette matching Ionicons `egg`.
 			let egg = CGMutablePath()
-			egg.move(to: p(0.50, 0.09))
-			egg.addCurve(to: p(0.81, 0.59), control1: p(0.68, 0.09), control2: p(0.81, 0.36))
-			egg.addCurve(to: p(0.50, 0.91), control1: p(0.81, 0.80), control2: p(0.68, 0.91))
-			egg.addCurve(to: p(0.19, 0.59), control1: p(0.32, 0.91), control2: p(0.19, 0.80))
-			egg.addCurve(to: p(0.50, 0.09), control1: p(0.19, 0.36), control2: p(0.32, 0.09))
+			egg.move(to: p(0.50, 0.12))
+			egg.addCurve(to: p(0.79, 0.58), control1: p(0.67, 0.12), control2: p(0.79, 0.37))
+			egg.addCurve(to: p(0.50, 0.88), control1: p(0.79, 0.78), control2: p(0.67, 0.88))
+			egg.addCurve(to: p(0.21, 0.58), control1: p(0.33, 0.88), control2: p(0.21, 0.78))
+			egg.addCurve(to: p(0.50, 0.12), control1: p(0.21, 0.37), control2: p(0.33, 0.12))
 			egg.closeSubpath()
 			ctx.addPath(egg)
 			ctx.fillPath()
 
 		case .restaurant:
-			// Bold crossed fork & knife matching Ionicons `restaurant`.
-			// Fork: diagonal from upper-left to lower-right.
-			ctx.saveGState()
-			ctx.translateBy(x: rect.midX, y: rect.midY)
-			ctx.rotate(by: -0.785)
-			let shaftW = max(1.2, s * 0.105)
-			let forkShaft = CGRect(x: -shaftW * 0.5, y: -s * 0.14, width: shaftW, height: s * 0.60)
-			ctx.addPath(CGPath(roundedRect: forkShaft, cornerWidth: shaftW * 0.5, cornerHeight: shaftW * 0.5, transform: nil))
-			let headW = s * 0.28
-			let headRect = CGRect(x: -headW * 0.5, y: -s * 0.46, width: headW, height: s * 0.34)
-			ctx.addPath(CGPath(roundedRect: headRect, cornerWidth: s * 0.08, cornerHeight: s * 0.08, transform: nil))
-			ctx.fillPath()
-			// Fork tine cutouts
-			ctx.setBlendMode(.clear)
-			let tineW = max(0.8, s * 0.045)
-			ctx.fill(CGRect(x: -headW * 0.22, y: -s * 0.48, width: tineW, height: s * 0.20))
-			ctx.fill(CGRect(x: headW * 0.22 - tineW, y: -s * 0.48, width: tineW, height: s * 0.20))
-			ctx.setBlendMode(.normal)
-			ctx.restoreGState()
-
-			// Knife: diagonal from upper-right to lower-left.
-			ctx.saveGState()
-			ctx.translateBy(x: rect.midX, y: rect.midY)
-			ctx.rotate(by: 0.785)
-			let knifeHandle = CGRect(x: -shaftW * 0.5, y: -s * 0.04, width: shaftW, height: s * 0.50)
-			ctx.addPath(CGPath(roundedRect: knifeHandle, cornerWidth: shaftW * 0.5, cornerHeight: shaftW * 0.5, transform: nil))
-			let blade = CGMutablePath()
-			blade.move(to: CGPoint(x: -shaftW * 0.5, y: s * 0.02))
-			blade.addLine(to: CGPoint(x: -shaftW * 0.5, y: -s * 0.46))
-			blade.addCurve(
-				to: CGPoint(x: shaftW * 1.15, y: -s * 0.16),
-				control1: CGPoint(x: shaftW * 1.25, y: -s * 0.44),
-				control2: CGPoint(x: shaftW * 1.30, y: -s * 0.26)
-			)
-			blade.addLine(to: CGPoint(x: shaftW * 0.5, y: s * 0.02))
-			blade.closeSubpath()
-			ctx.addPath(blade)
-			ctx.fillPath()
-			ctx.restoreGState()
+			drawSystemSymbol("fork.knife", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.86)
 
 		case .barbell:
-			// Clean horizontal solid barbell matching Ionicons `barbell`.
-			let barH = max(1.4, s * 0.125)
-			let bar = CGRect(x: ox + s * 0.06, y: rect.midY - barH * 0.5, width: s * 0.88, height: barH)
-			ctx.addPath(CGPath(roundedRect: bar, cornerWidth: barH * 0.5, cornerHeight: barH * 0.5, transform: nil))
-
-			let innerW = s * 0.145
-			let innerH = s * 0.48
-			let outerW = s * 0.115
-			let outerH = s * 0.34
-			let r = s * 0.052
-			ctx.addPath(CGPath(roundedRect: CGRect(x: ox + s * 0.23, y: rect.midY - innerH * 0.5, width: innerW, height: innerH), cornerWidth: r, cornerHeight: r, transform: nil))
-			ctx.addPath(CGPath(roundedRect: CGRect(x: ox + s * 0.77 - innerW, y: rect.midY - innerH * 0.5, width: innerW, height: innerH), cornerWidth: r, cornerHeight: r, transform: nil))
-			ctx.addPath(CGPath(roundedRect: CGRect(x: ox + s * 0.095, y: rect.midY - outerH * 0.5, width: outerW, height: outerH), cornerWidth: r * 0.85, cornerHeight: r * 0.85, transform: nil))
-			ctx.addPath(CGPath(roundedRect: CGRect(x: ox + s * 0.905 - outerW, y: rect.midY - outerH * 0.5, width: outerW, height: outerH), cornerWidth: r * 0.85, cornerHeight: r * 0.85, transform: nil))
-			ctx.fillPath()
+			drawSystemSymbol("dumbbell.fill", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.92)
 
 		case .receipt:
-			// Curled-bottom solid receipt with crisp line cutouts matching Ionicons `receipt`.
-			let sheet = CGMutablePath()
-			sheet.move(to: p(0.32, 0.12))
-			sheet.addLine(to: p(0.84, 0.12))
-			sheet.addQuadCurve(to: p(0.87, 0.16), control: p(0.87, 0.12))
-			sheet.addLine(to: p(0.87, 0.77))
-			sheet.addQuadCurve(to: p(0.76, 0.88), control: p(0.87, 0.88))
-			sheet.addLine(to: p(0.19, 0.88))
-			sheet.addQuadCurve(to: p(0.11, 0.80), control: p(0.11, 0.88))
-			sheet.addLine(to: p(0.11, 0.69))
-			sheet.addQuadCurve(to: p(0.16, 0.64), control: p(0.11, 0.64))
-			sheet.addLine(to: p(0.31, 0.64))
-			sheet.addLine(to: p(0.31, 0.15))
-			sheet.addQuadCurve(to: p(0.32, 0.12), control: p(0.31, 0.12))
-			sheet.closeSubpath()
-			ctx.addPath(sheet)
-			ctx.fillPath()
-
-			ctx.setBlendMode(.clear)
-			let lh = max(1.0, s * 0.068)
-			let r1 = CGRect(x: ox + s * 0.42, y: oy + s * 0.27, width: s * 0.33, height: lh)
-			let r2 = CGRect(x: ox + s * 0.42, y: oy + s * 0.42, width: s * 0.33, height: lh)
-			let r3 = CGRect(x: ox + s * 0.42, y: oy + s * 0.57, width: s * 0.22, height: lh)
-			let curl = CGRect(x: ox + s * 0.31, y: oy + s * 0.64, width: max(1.0, s * 0.065), height: s * 0.14)
-			ctx.addPath(CGPath(roundedRect: r1, cornerWidth: lh * 0.5, cornerHeight: lh * 0.5, transform: nil))
-			ctx.addPath(CGPath(roundedRect: r2, cornerWidth: lh * 0.5, cornerHeight: lh * 0.5, transform: nil))
-			ctx.addPath(CGPath(roundedRect: r3, cornerWidth: lh * 0.5, cornerHeight: lh * 0.5, transform: nil))
-			ctx.fillPath()
-			ctx.fill(curl)
-			ctx.setBlendMode(.normal)
+			drawSystemSymbol("receipt.fill", in: ctx, rect: rect, fillColor: opaqueFill, scaleFactor: 0.86)
 		}
 
 		ctx.endTransparencyLayer()
 		ctx.restoreGState()
 	}
 
-	private static func drawSystemSymbol(
+	static func drawSystemSymbol(
 		_ name: String,
 		in ctx: CGContext,
 		rect: CGRect,
-		fillColor: CGColor
+		fillColor: CGColor,
+		scaleFactor: CGFloat = 0.88
 	) {
 		guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
 			return
 		}
-		let pointSize = min(rect.width, rect.height) * 0.88
+		let pointSize = min(rect.width, rect.height) * scaleFactor
 		let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
 		let configured = base.withSymbolConfiguration(config) ?? base
 		configured.isTemplate = true
@@ -494,7 +355,7 @@ enum ArcSpaceIconGlyphRenderer {
 		// Fit symbol proportionally inside rect while preserving aspect ratio.
 		let symSize = configured.size
 		guard symSize.width > 0, symSize.height > 0 else { return }
-		let maxDim = min(rect.width, rect.height)
+		let maxDim = min(rect.width, rect.height) * scaleFactor
 		let scale = min(maxDim / symSize.width, maxDim / symSize.height)
 		let drawW = symSize.width * scale
 		let drawH = symSize.height * scale

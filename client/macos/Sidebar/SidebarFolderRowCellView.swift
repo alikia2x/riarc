@@ -33,118 +33,279 @@ enum FolderHoverBridgeGeometry {
 	}
 }
 
-// MARK: - Pure-AppKit CoreGraphics Folder Icon View
+// MARK: - Pure-AppKit 3D Two-Layer Folder Icon View (1:1 Original Arc FolderIconView)
 
 final class ArcFolderIconNSView: NSView {
-	var isOpen: Bool = false { didSet { if oldValue != isOpen { needsDisplay = true } } }
-	var colors: BrowserColors = BrowserColors(isDark: false) { didSet { needsDisplay = true } }
-	var customIconName: String? { didSet { needsDisplay = true } }
-	var tintColor: NSColor? { didSet { needsDisplay = true } }
+	var isOpen: Bool = false {
+		didSet {
+			if oldValue != isOpen {
+				updateLayerTransforms(animated: window?.isVisible == true && !DesignTokens.Motion.reduceMotion)
+			}
+		}
+	}
+	var colors: BrowserColors = BrowserColors(isDark: false) { didSet { updateLayerAppearance() } }
+	var customIconName: String? { didSet { updateIconMode() } }
+	var tintColor: NSColor? { didSet { updateLayerAppearance() } }
 
 	override var isFlipped: Bool { true }
 	override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-	override func draw(_ dirtyRect: NSRect) {
-		guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-		if let custom = customIconName?.trimmingCharacters(in: .whitespacesAndNewlines),
-		   !custom.isEmpty, custom != "folder" {
-			let resolvedTint = tintColor ?? colors.tabIcon
-			SidebarRowGlyphDrawing.drawIcon(customIconName: custom, favicon: nil, tint: resolvedTint, in: bounds, ctx: ctx)
-			return
-		}
+	private let backLayer = CAShapeLayer()
+	private let backShadingLayer = CAGradientLayer()
+	private let backShadingMaskLayer = CAShapeLayer()
+	private let frontContainerLayer = CALayer()
+	private let frontPathLayer = CAShapeLayer()
+	private let frontShadingLayer = CAGradientLayer()
+	private let frontShadingMaskLayer = CAShapeLayer()
 
-		let t: CGFloat = isOpen ? 1.0 : 0.0
+	private var hasCustomIcon: Bool {
+		guard let custom = customIconName?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+		return !custom.isEmpty && custom != "folder"
+	}
+
+	override init(frame frameRect: NSRect) {
+		super.init(frame: frameRect)
+		wantsLayer = true
+		layer?.masksToBounds = false
+		configureLayers()
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	private func configureLayers() {
+		guard let root = layer else { return }
+		root.masksToBounds = false
+
+		// Back folder plate with subtle vertical-diagonal shading gradient.
+		backLayer.anchorPoint = CGPoint(x: 0, y: 1)
+		backLayer.lineJoin = .round
+		backLayer.lineCap = .round
+		backLayer.masksToBounds = false
+
+		backShadingLayer.colors = [
+			NSColor(white: 0, alpha: 0.0).cgColor,
+			NSColor(white: 0, alpha: 0.36).cgColor
+		]
+		backShadingLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
+		backShadingLayer.endPoint = CGPoint(x: 0.6, y: 1.0)
+		backShadingLayer.mask = backShadingMaskLayer
+		backLayer.addSublayer(backShadingLayer)
+
+		// Front pocket container hinged at bottom-left (anchorPoint = (0, 1)).
+		frontContainerLayer.anchorPoint = CGPoint(x: 0, y: 1)
+		frontContainerLayer.masksToBounds = false
+
+		frontPathLayer.lineJoin = .round
+		frontPathLayer.lineCap = .round
+		frontPathLayer.masksToBounds = false
+
+		frontShadingLayer.colors = [
+			NSColor(white: 0, alpha: 0.0).cgColor,
+			NSColor(white: 0, alpha: 0.15).cgColor
+		]
+		frontShadingLayer.startPoint = CGPoint(x: 0.1, y: 0.0)
+		frontShadingLayer.endPoint = CGPoint(x: 0.9, y: 1.0)
+		frontShadingLayer.mask = frontShadingMaskLayer
+		frontPathLayer.addSublayer(frontShadingLayer)
+
+		frontContainerLayer.addSublayer(frontPathLayer)
+		root.addSublayer(backLayer)
+		root.addSublayer(frontContainerLayer)
+		updateLayerAppearance()
+	}
+
+	func snapOpenState(_ open: Bool) {
+		isOpen = open
+		updateLayerTransforms(animated: false)
+	}
+
+	override func viewDidChangeBackingProperties() {
+		super.viewDidChangeBackingProperties()
+		updateLayerGeometry()
+	}
+
+	override func layout() {
+		super.layout()
+		updateLayerGeometry()
+	}
+
+	private func pixelAlign(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+		(value * scale).rounded() / scale
+	}
+
+	private func updateIconMode() {
+		let custom = hasCustomIcon
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		backLayer.isHidden = custom
+		frontContainerLayer.isHidden = custom
+		CATransaction.commit()
+		if !custom {
+			updateLayerGeometry()
+			updateLayerAppearance()
+			updateLayerTransforms(animated: false)
+		}
+		needsDisplay = true
+	}
+
+	private func updateLayerGeometry() {
+		guard bounds.width > 1, bounds.height > 1 else { return }
+		let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
 		let w = bounds.width
 		let h = bounds.height
-		func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
+		let strokeWidth = pixelAlign(1.25, scale: scale)
+		let inset = pixelAlign(strokeWidth * 0.5, scale: scale)
+		let contentW = max(2, w - inset * 2)
+		let contentH = max(2, h - inset * 2)
+		let r = max(1.5, (contentW / 7.0).rounded())
+		let frontTopInset = pixelAlign((contentH * 0.25).rounded(), scale: scale)
+		let shoulderY = floor(frontTopInset / 1.5)
+		let tabRightX = pixelAlign(contentW * 0.42, scale: scale)
+		let tabShoulderX = pixelAlign(contentW * 0.58, scale: scale)
 
-		let stroke = BrowserAppearance.resolveSRGB(
-			tintColor ?? (colors.isDark ? NSColor(white: 1, alpha: 0.94) : NSColor(white: 0, alpha: 0.72))
-		)
-		let openFrontFill = BrowserAppearance.resolveSRGB(
-			tintColor?.withAlphaComponent(colors.isDark ? 0.16 : 0.12)
-				?? (colors.isDark ? NSColor(white: 1, alpha: 0.10) : NSColor(white: 0, alpha: 0.06))
-		)
-
-		let topY = h * 0.14
-		let shoulderY = h * 0.30
-		let bottomY = h * 0.87
-		let leftX = w * 0.07
-		let rightX = w * 0.93
-		let tabRightX = w * 0.42
-		let tabShoulderX = w * 0.54
-		let r: CGFloat = 2.2
-
-		// Outer folder outline matching Original macOS Arc: crisp hollow body with a
-		// solid top tab bar when closed, and an angled open front flap when expanded.
+		// Back folder shell: smooth angled tab from (0.42W, 0) to (0.58W, shoulderY) with r = 2pt corners.
 		let backPath = CGMutablePath()
-		backPath.move(to: CGPoint(x: leftX, y: bottomY - r))
-		backPath.addLine(to: CGPoint(x: leftX, y: topY + r))
-		backPath.addQuadCurve(to: CGPoint(x: leftX + r, y: topY), control: CGPoint(x: leftX, y: topY))
-		backPath.addLine(to: CGPoint(x: tabRightX, y: topY))
-		backPath.addQuadCurve(to: CGPoint(x: tabRightX + 1.4, y: topY + 1.1), control: CGPoint(x: tabRightX + 0.9, y: topY))
-		backPath.addLine(to: CGPoint(x: tabShoulderX, y: shoulderY))
-		backPath.addLine(to: CGPoint(x: rightX - r, y: shoulderY))
-		backPath.addQuadCurve(to: CGPoint(x: rightX, y: shoulderY + r), control: CGPoint(x: rightX, y: shoulderY))
-		backPath.addLine(to: CGPoint(x: rightX, y: bottomY - r))
-		backPath.addQuadCurve(to: CGPoint(x: rightX - r, y: bottomY), control: CGPoint(x: rightX, y: bottomY))
-		backPath.addLine(to: CGPoint(x: leftX + r, y: bottomY))
-		backPath.addQuadCurve(to: CGPoint(x: leftX, y: bottomY - r), control: CGPoint(x: leftX, y: bottomY))
+		backPath.move(to: CGPoint(x: 0, y: contentH - r))
+		backPath.addLine(to: CGPoint(x: 0, y: r))
+		backPath.addArc(tangent1End: CGPoint(x: 0, y: 0), tangent2End: CGPoint(x: tabRightX, y: 0), radius: r)
+		backPath.addLine(to: CGPoint(x: tabRightX - 0.8, y: 0))
+		backPath.addQuadCurve(to: CGPoint(x: tabRightX + 0.6, y: 0.5), control: CGPoint(x: tabRightX, y: 0))
+		backPath.addLine(to: CGPoint(x: tabShoulderX - 0.5, y: shoulderY - 0.25))
+		backPath.addQuadCurve(to: CGPoint(x: tabShoulderX + 0.6, y: shoulderY), control: CGPoint(x: tabShoulderX, y: shoulderY))
+		backPath.addLine(to: CGPoint(x: contentW - r, y: shoulderY))
+		backPath.addArc(tangent1End: CGPoint(x: contentW, y: shoulderY), tangent2End: CGPoint(x: contentW, y: contentH), radius: r)
+		backPath.addLine(to: CGPoint(x: contentW, y: contentH - r))
+		backPath.addArc(tangent1End: CGPoint(x: contentW, y: contentH), tangent2End: CGPoint(x: 0, y: contentH), radius: r)
+		backPath.addLine(to: CGPoint(x: r, y: contentH))
+		backPath.addArc(tangent1End: CGPoint(x: 0, y: contentH), tangent2End: CGPoint(x: 0, y: 0), radius: r)
 		backPath.closeSubpath()
 
-		// Solid top tab + slim shoulder lip matching Original Arc's closed folder silhouette.
-		let headerBottomY = shoulderY + 0.8
-		let headerPath = CGMutablePath()
-		headerPath.move(to: CGPoint(x: leftX, y: headerBottomY))
-		headerPath.addLine(to: CGPoint(x: leftX, y: topY + r))
-		headerPath.addQuadCurve(to: CGPoint(x: leftX + r, y: topY), control: CGPoint(x: leftX, y: topY))
-		headerPath.addLine(to: CGPoint(x: tabRightX, y: topY))
-		headerPath.addQuadCurve(to: CGPoint(x: tabRightX + 1.4, y: topY + 1.1), control: CGPoint(x: tabRightX + 0.9, y: topY))
-		headerPath.addLine(to: CGPoint(x: tabShoulderX, y: shoulderY))
-		headerPath.addLine(to: CGPoint(x: rightX - r, y: shoulderY))
-		headerPath.addQuadCurve(to: CGPoint(x: rightX, y: shoulderY + r), control: CGPoint(x: rightX, y: shoulderY))
-		headerPath.addLine(to: CGPoint(x: rightX, y: headerBottomY))
-		headerPath.closeSubpath()
+		// Front pocket: pure rounded rect inset from top by frontTopInset (0.25H), height 0.75H.
+		let frontH = max(2, contentH - frontTopInset)
+		let frontRect = CGRect(x: 0, y: 0, width: contentW, height: frontH)
+		let frontPath = CGPath(roundedRect: frontRect, cornerWidth: r, cornerHeight: r, transform: nil)
 
-		ctx.saveGState()
-		ctx.setStrokeColor(stroke.cgColor)
-		ctx.setFillColor(stroke.cgColor)
-		ctx.setLineWidth(1.55)
-		ctx.setLineCap(.round)
-		ctx.setLineJoin(.round)
-
-		if t < 0.01 {
-			ctx.addPath(headerPath)
-			ctx.fillPath()
-			ctx.addPath(backPath)
-			ctx.strokePath()
-		} else {
-			ctx.addPath(backPath)
-			ctx.strokePath()
-
-			let flapTopY = h * lerp(0.28, 0.44)
-			let flapTopLeftX = w * lerp(0.09, 0.16)
-			let flapTopRightX = w * lerp(0.91, 0.95)
-			let flapBottomLeftX = w * lerp(0.09, 0.10)
-			let flapBottomRightX = w * lerp(0.91, 0.86)
-
-			let flapPath = CGMutablePath()
-			flapPath.move(to: CGPoint(x: flapTopLeftX + r, y: flapTopY))
-			flapPath.addLine(to: CGPoint(x: flapTopRightX - r, y: flapTopY))
-			flapPath.addQuadCurve(to: CGPoint(x: flapTopRightX, y: flapTopY + r), control: CGPoint(x: flapTopRightX, y: flapTopY))
-			flapPath.addLine(to: CGPoint(x: flapBottomRightX, y: bottomY - r))
-			flapPath.addQuadCurve(to: CGPoint(x: flapBottomRightX - r, y: bottomY), control: CGPoint(x: flapBottomRightX, y: bottomY))
-			flapPath.addLine(to: CGPoint(x: flapBottomLeftX + r, y: bottomY))
-			flapPath.addQuadCurve(to: CGPoint(x: flapBottomLeftX, y: bottomY - r), control: CGPoint(x: flapBottomLeftX, y: bottomY))
-			flapPath.addLine(to: CGPoint(x: flapTopLeftX, y: flapTopY + r))
-			flapPath.addQuadCurve(to: CGPoint(x: flapTopLeftX + r, y: flapTopY), control: CGPoint(x: flapTopLeftX, y: flapTopY))
-			flapPath.closeSubpath()
-
-			ctx.setFillColor(openFrontFill.cgColor)
-			ctx.addPath(flapPath)
-			ctx.drawPath(using: .fillStroke)
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		for sub in [backLayer, backShadingLayer, backShadingMaskLayer, frontContainerLayer, frontPathLayer, frontShadingLayer, frontShadingMaskLayer] {
+			sub.contentsScale = scale
 		}
-		ctx.restoreGState()
+
+		let bottomLeftPos = CGPoint(x: inset, y: inset + contentH)
+		backLayer.bounds = CGRect(x: 0, y: 0, width: contentW, height: contentH)
+		backLayer.position = bottomLeftPos
+		backLayer.path = backPath
+		backLayer.lineWidth = strokeWidth
+
+		backShadingLayer.frame = backLayer.bounds
+		backShadingMaskLayer.frame = backLayer.bounds
+		backShadingMaskLayer.path = backPath
+
+		frontContainerLayer.bounds = CGRect(x: 0, y: 0, width: contentW, height: frontH)
+		frontContainerLayer.position = bottomLeftPos
+
+		frontPathLayer.frame = frontContainerLayer.bounds
+		frontPathLayer.path = frontPath
+		frontPathLayer.lineWidth = strokeWidth
+
+		frontShadingLayer.frame = frontPathLayer.bounds
+		frontShadingMaskLayer.frame = frontPathLayer.bounds
+		frontShadingMaskLayer.path = frontPath
+		CATransaction.commit()
+
+		updateLayerTransforms(animated: false)
+	}
+
+	private func updateLayerAppearance() {
+		let stroke: NSColor
+		let backFill: NSColor
+		let frontFill: NSColor
+
+		if let tintColor {
+			stroke = BrowserAppearance.resolveSRGB(tintColor)
+			if colors.isDark {
+				backFill = BrowserAppearance.resolveSRGB(tintColor.withAlphaComponent(0.55))
+				frontFill = BrowserAppearance.resolveSRGB(
+					(tintColor.blended(withFraction: 0.86, of: .black) ?? NSColor(white: 0.05, alpha: 1.0))
+				)
+			} else {
+				backFill = BrowserAppearance.resolveSRGB(tintColor.withAlphaComponent(0.22))
+				frontFill = BrowserAppearance.resolveSRGB(
+					(tintColor.blended(withFraction: 0.78, of: .white) ?? NSColor(white: 0.96, alpha: 1.0))
+				)
+			}
+		} else if colors.isDark {
+			stroke = BrowserAppearance.resolveSRGB(NSColor(white: 0.945, alpha: 1.0))
+			backFill = BrowserAppearance.resolveSRGB(NSColor(white: 0.62, alpha: 1.0))
+			frontFill = BrowserAppearance.resolveSRGB(NSColor(white: 0.05, alpha: 1.0))
+		} else {
+			stroke = BrowserAppearance.resolveSRGB(NSColor(white: 0.0, alpha: 0.56))
+			backFill = BrowserAppearance.resolveSRGB(NSColor(white: 0.0, alpha: 0.13))
+			frontFill = BrowserAppearance.resolveSRGB(NSColor(white: 1.0, alpha: 0.92))
+		}
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		backLayer.strokeColor = stroke.cgColor
+		backLayer.fillColor = backFill.cgColor
+		frontPathLayer.strokeColor = stroke.cgColor
+		frontPathLayer.fillColor = frontFill.cgColor
+		CATransaction.commit()
+		if hasCustomIcon {
+			needsDisplay = true
+		}
+	}
+
+	private func updateLayerTransforms(animated: Bool) {
+		var perspective = CATransform3DIdentity
+		perspective.m34 = -1.0 / 350.0
+
+		let backTarget: CATransform3D
+		let frontTarget: CATransform3D
+		let backShadeOpacity: Float
+		let frontShadeOpacity: Float
+
+		if isOpen {
+			// Original Arc open-folder 3D perspective: translate X +3pt, yaw +32°,
+			// back plate pitches away (+28°), front pocket hinges open forward (-30°).
+			let deg = CGFloat.pi / 180.0
+			let base = CATransform3DRotate(
+				CATransform3DTranslate(perspective, 3.0, 0, 0),
+				32.0 * deg,
+				0, 1, 0
+			)
+			backTarget = CATransform3DRotate(base, 28.0 * deg, 1, 0, 0)
+			frontTarget = CATransform3DRotate(base, -30.0 * deg, 1, 0, 0)
+			backShadeOpacity = 1.0
+			frontShadeOpacity = 1.0
+		} else {
+			backTarget = CATransform3DIdentity
+			frontTarget = CATransform3DIdentity
+			backShadeOpacity = 0.2
+			frontShadeOpacity = 0.0
+		}
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(!animated)
+		if animated {
+			CATransaction.setAnimationDuration(0.20)
+			CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+		}
+		backLayer.transform = backTarget
+		frontContainerLayer.transform = frontTarget
+		backShadingLayer.opacity = backShadeOpacity
+		frontShadingLayer.opacity = frontShadeOpacity
+		CATransaction.commit()
+	}
+
+	override func draw(_ dirtyRect: NSRect) {
+		guard hasCustomIcon,
+		      let ctx = NSGraphicsContext.current?.cgContext,
+		      let custom = customIconName?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+			return
+		}
+		let resolvedTint = tintColor ?? colors.tabIcon
+		SidebarRowGlyphDrawing.drawIcon(customIconName: custom, favicon: nil, tint: resolvedTint, in: bounds, ctx: ctx)
 	}
 }
 
@@ -262,7 +423,7 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		middleClickTarget.isDraggable = !isRenaming
 		middleClickTarget.isLiveSidebarItem = !context.isFrozenSnapshot
 
-		applyVisualState()
+		applyVisualState(snapFolderIcon: !sameNode || context.isFrozenSnapshot || context.isSpaceSlideActive)
 		needsLayout = true
 	}
 
@@ -362,7 +523,7 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 	// MARK: - Visual State & Layout
 
-	private func applyVisualState() {
+	private func applyVisualState(snapFolderIcon: Bool = false) {
 		guard let node, let ctx = context else { return }
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
@@ -389,7 +550,11 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		titleLabel.alphaValue = contentAlpha
 		alphaValue = ctx.isHiddenForLanding(node.id) ? 0 : 1
 
-		folderIconView.isOpen = !node.isCollapsed
+		if snapFolderIcon {
+			folderIconView.snapOpenState(!node.isCollapsed)
+		} else {
+			folderIconView.isOpen = !node.isCollapsed
+		}
 		folderIconView.colors = colors
 		folderIconView.customIconName = node.iconName
 		folderIconView.tintColor = SidebarAppearance.color(fromHex: node.colorTintHex)
@@ -432,10 +597,10 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 		let depth = CGFloat(node?.depth ?? 0)
 		let indent = depth * SidebarAppearance.folderIndentWidth
-		let iconWidth: CGFloat = 19
-		let iconHeight: CGFloat = 18
-		// Keep folder icon optically centered on the exact same vertical axis as Space Header & Tab favicons (cx = 18pt inside pill).
-		let iconX = SidebarAppearance.tabRowLeadingInset - 1.5 + indent
+		let iconWidth: CGFloat = 17
+		let iconHeight: CGFloat = 17
+		// Keep 17x17 folder icon optically centered on the exact same vertical axis as Space Header & Tab favicons (cx = 18pt inside pill).
+		let iconX = SidebarAppearance.tabRowLeadingInset - 0.5 + indent
 		folderIconView.frame = NSRect(x: iconX, y: (pillH - iconHeight) * 0.5, width: iconWidth, height: iconHeight)
 
 		let trailingMaxX = pillW - 10

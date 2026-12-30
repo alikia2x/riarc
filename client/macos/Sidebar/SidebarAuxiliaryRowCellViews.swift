@@ -484,7 +484,7 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 		let fg = isFocused ? colors.activeTabText : colors.mutedText
 		titleLabel.textColor = fg
 		if let plus = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Tab") {
-			let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
+			let cfg = NSImage.SymbolConfiguration(pointSize: 14.0, weight: .regular)
 			plusImageView.image = plus.withSymbolConfiguration(cfg)
 			plusImageView.contentTintColor = fg
 		}

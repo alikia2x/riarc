@@ -377,36 +377,11 @@ struct ArcSiteControlsIconView: View {
 	var height: CGFloat = 16
 
 	var body: some View {
-		ZStack {
-			RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-				.strokeBorder(foreground, lineWidth: 1.55)
-				.frame(width: width, height: height)
-
-			Canvas { context, size in
-				let topY = size.height * 0.36
-				let botY = size.height * 0.64
-				let leftX: CGFloat = 4.0
-				let rightX = size.width - 4.0
-				let stroke = StrokeStyle(lineWidth: 1.4, lineCap: .round)
-
-				var line1 = Path()
-				line1.move(to: CGPoint(x: leftX, y: topY))
-				line1.addLine(to: CGPoint(x: rightX, y: topY))
-				context.stroke(line1, with: .color(foreground), style: stroke)
-
-				var line2 = Path()
-				line2.move(to: CGPoint(x: leftX, y: botY))
-				line2.addLine(to: CGPoint(x: rightX, y: botY))
-				context.stroke(line2, with: .color(foreground), style: stroke)
-
-				let knob1 = CGRect(x: size.width * 0.56 - 1.55, y: topY - 1.55, width: 3.1, height: 3.1)
-				let knob2 = CGRect(x: size.width * 0.36 - 1.55, y: botY - 1.55, width: 3.1, height: 3.1)
-				context.fill(Path(ellipseIn: knob1), with: .color(foreground))
-				context.fill(Path(ellipseIn: knob2), with: .color(foreground))
-			}
+		Image(systemName: "slider.horizontal.2.square")
+			.font(.system(size: min(width, height) - 0.5, weight: .regular))
+			.foregroundColor(foreground)
 			.frame(width: width, height: height)
-		}
-		.accessibilityHidden(true)
+			.accessibilityHidden(true)
 	}
 }
 

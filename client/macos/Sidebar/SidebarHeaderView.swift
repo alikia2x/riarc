@@ -367,7 +367,7 @@ struct SidebarHeaderView: View {
 			foreground: colors.toolbarIcon,
 			hoverFill: colors.hover,
 			symbolSize: symbol == "sidebar.left" ? Self.sidebarToggleSymbolSize : Self.toolbarNavSymbolSize,
-			symbolWeight: symbol == "sidebar.left" ? .medium : .semibold,
+			symbolWeight: .regular,
 			buttonSize: Self.toolbarButtonSize,
 			cornerRadius: Self.toolbarButtonCornerRadius,
 			enabled: enabled,
