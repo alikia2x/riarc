@@ -117,8 +117,7 @@ enum WorkspaceUndoTests {
 		let tab1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folder.id, section: .today, kind: .tab, title: "Tab 1", currentURL: "https://one.example/", sortOrder: 1)
 		let tab2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folder.id, section: .today, kind: .tab, title: "Tab 2", currentURL: "https://two.example/", sortOrder: 2)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -131,26 +130,26 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.activateItem(tab0.id)
 				coordinator.activateItem(tab1.id)
 				let tab1Handle = coordinator.liveHandle(for: tab1.id)!
 
 				// Failed close must NOT record an undo entry.
-				UndoMockSDK.failNextClose = true
+				host.failNextTabClose = true
 				coordinator.closeItem(tab1.id)
 				precondition(!coordinator.undoStack.canUndo, "failed tab close must not record undo")
 				precondition(coordinator.snapshot.items.contains { $0.id == tab1.id })
 
 				// Successful close records .closedTodayTab and switches active to neighbor.
 				coordinator.closeItem(tab1.id)
-				precondition(UndoMockSDK.closedTabs.contains(tab1Handle))
+				precondition(host.closedTabs.contains(tab1Handle))
 				precondition(!coordinator.snapshot.items.contains { $0.id == tab1.id })
 				precondition(coordinator.searchArchives(query: "", limit: 10).count == 1)
 				precondition(coordinator.undoStack.canUndo && coordinator.undoStack.undoActionName == "Close Tab")
@@ -172,7 +171,7 @@ enum WorkspaceUndoTests {
 				// Redo re-archives with same archive ID & closes live handle.
 				let reopenedHandle = coordinator.liveHandle(for: tab1.id)!
 				precondition(coordinator.redoWorkspaceAction())
-				precondition(UndoMockSDK.closedTabs.contains(reopenedHandle))
+				precondition(host.closedTabs.contains(reopenedHandle))
 				precondition(!coordinator.snapshot.items.contains { $0.id == tab1.id })
 				precondition(coordinator.searchArchives(query: "", limit: 10).count == 1)
 
@@ -215,8 +214,7 @@ enum WorkspaceUndoTests {
 			sortOrder: 0
 		)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -229,25 +227,25 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.activateItem(fav.id)
 				coordinator.activateItem(pinned.id)
 				let pinnedHandle = coordinator.liveHandle(for: pinned.id)!
 
 				// Failed close skips undo recording.
-				UndoMockSDK.failNextClose = true
+				host.failNextTabClose = true
 				coordinator.closeItem(pinned.id)
 				precondition(!coordinator.undoStack.canUndo)
 
 				// Unload active pinned tab -> becomes dormant with currentURL == nil, switches to fav.
 				coordinator.closeItem(pinned.id)
-				precondition(UndoMockSDK.closedTabs.contains(pinnedHandle))
+				precondition(host.closedTabs.contains(pinnedHandle))
 				precondition(coordinator.liveHandle(for: pinned.id) == nil)
 				precondition(coordinator.snapshot.items.first { $0.id == pinned.id }?.currentURL == nil)
 				precondition(coordinator.activeItem?.id == fav.id)
@@ -259,11 +257,15 @@ enum WorkspaceUndoTests {
 				precondition(restoredPinned.currentURL == "https://github.com/org/pulls")
 				precondition(coordinator.activeItem?.id == pinned.id)
 				let reactivatedHandle = coordinator.liveHandle(for: pinned.id)
-				precondition(reactivatedHandle != nil && UndoMockSDK.attachedHandle == reactivatedHandle)
+				precondition(
+					reactivatedHandle != nil
+						&& host.attachedTabs.contains(reactivatedHandle!)
+						&& host.attachCalls.last == reactivatedHandle
+				)
 
 				// Redo returns pinned tab to dormant state with currentURL == nil.
 				precondition(coordinator.redoWorkspaceAction())
-				precondition(UndoMockSDK.closedTabs.contains(reactivatedHandle!))
+				precondition(host.closedTabs.contains(reactivatedHandle!))
 				precondition(coordinator.liveHandle(for: pinned.id) == nil)
 				precondition(coordinator.snapshot.items.first { $0.id == pinned.id }?.currentURL == nil)
 				precondition(coordinator.activeItem?.id == fav.id)
@@ -288,8 +290,7 @@ enum WorkspaceUndoTests {
 		let pin1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folderA.id, section: .pinned, kind: .tab, title: "Pin 1", anchorURL: "https://p1.example/", sortOrder: 1)
 		let pin2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folderB.id, section: .pinned, kind: .tab, title: "Pin 2", anchorURL: "https://p2.example/", sortOrder: 0)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -302,23 +303,23 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.activateItem(pin0.id)
 				let liveHandle = coordinator.liveHandle(for: pin0.id)!
-				let createdCount = UndoMockSDK.createdTabsCount
+				let createdCount = host.createdTabs.count
 
 				// Move pin0 from Folder A (index 0) before pin2 in Folder B (index 0).
 				coordinator.sidebarMoveItem(pin0.id, before: pin2.id)
 				var moved = coordinator.snapshot.items.first { $0.id == pin0.id }!
 				precondition(moved.parentFolderID == folderB.id && moved.sortOrder == 0)
 				precondition(coordinator.liveHandle(for: pin0.id) == liveHandle)
-				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+				precondition(host.closedTabs.isEmpty && host.createdTabs.count == createdCount)
 
 				// Undo move without reloading live tab.
 				precondition(coordinator.undoWorkspaceAction())
@@ -329,7 +330,7 @@ enum WorkspaceUndoTests {
 					.sorted { $0.sortOrder < $1.sortOrder }
 				precondition(folderAChildren.map(\.id) == [pin0.id, pin1.id])
 				precondition(coordinator.liveHandle(for: pin0.id) == liveHandle)
-				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+				precondition(host.closedTabs.isEmpty && host.createdTabs.count == createdCount)
 
 				// Redo move without reloading live tab.
 				precondition(coordinator.redoWorkspaceAction())
@@ -340,7 +341,7 @@ enum WorkspaceUndoTests {
 					.sorted { $0.sortOrder < $1.sortOrder }
 				precondition(folderBChildren.map(\.id) == [pin0.id, pin2.id])
 				precondition(coordinator.liveHandle(for: pin0.id) == liveHandle)
-				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+				precondition(host.closedTabs.isEmpty && host.createdTabs.count == createdCount)
 			}
 		} catch {
 			preconditionFailure("testUndoRedoFolderMoveAndReorganizationWithoutReload failed: \(error)")
@@ -358,8 +359,7 @@ enum WorkspaceUndoTests {
 		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
 		let tab = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .tab, title: "Original Title", anchorURL: "https://example.com/", sortOrder: 0)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -372,7 +372,7 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
@@ -421,8 +421,7 @@ enum WorkspaceUndoTests {
 			sortOrder: 0
 		)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -435,16 +434,16 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.activateItem(todayTab.id)
 				let liveHandle = coordinator.liveHandle(for: todayTab.id)!
-				let createdCount = UndoMockSDK.createdTabsCount
+				let createdCount = host.createdTabs.count
 
 				// 1. Pin Today -> Pinned (assigns anchorURL)
 				coordinator.pinItem(todayTab.id)
@@ -489,7 +488,7 @@ enum WorkspaceUndoTests {
 				precondition(current.section == .pinned && current.anchorURL == "https://docs.example/guide")
 
 				precondition(coordinator.liveHandle(for: todayTab.id) == liveHandle)
-				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+				precondition(host.closedTabs.isEmpty && host.createdTabs.count == createdCount)
 			}
 		} catch {
 			preconditionFailure("testUndoRedoPinPromoteDemoteUnpinWithoutReload failed: \(error)")
@@ -512,8 +511,7 @@ enum WorkspaceUndoTests {
 		let singleton = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Singleton", currentURL: "https://unique.example/", sortOrder: 4)
 		let doc2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "MDN", currentURL: "https://developer.mozilla.org/en-US/docs/Web", sortOrder: 5)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -526,15 +524,15 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 				coordinator.activateItem(dev1.id)
 				let liveDev1Handle = coordinator.liveHandle(for: dev1.id)!
-				let createdCount = UndoMockSDK.createdTabsCount
+				let createdCount = host.createdTabs.count
 
 				let result = coordinator.tidyTodayTabs(in: space.id)!
 				precondition(result.createdFolderIDs.count == 2)
@@ -551,7 +549,7 @@ enum WorkspaceUndoTests {
 					precondition(!coordinator.snapshot.items.contains { $0.id == createdID })
 				}
 				precondition(coordinator.liveHandle(for: dev1.id) == liveDev1Handle)
-				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+				precondition(host.closedTabs.isEmpty && host.createdTabs.count == createdCount)
 
 				// Redo Tidy Tabs: recreates folders with original IDs and regroups.
 				precondition(coordinator.redoWorkspaceAction())
@@ -588,8 +586,7 @@ enum WorkspaceUndoTests {
 		let audioTab = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Audio", currentURL: "https://audio.example/", sortOrder: 1)
 		let tab2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Clear 2", currentURL: "https://c2.example/", sortOrder: 2)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -602,12 +599,12 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.activateItem(audioTab.id)
 				coordinator.setTabExemption(TabExemptionFlags(isPlayingAudio: true), for: audioTab.id)
@@ -617,7 +614,7 @@ enum WorkspaceUndoTests {
 				// 1. Active Today tab (tab0) stays open; Clear archives only unselected tab2 and Undo restores it.
 				let clearedUnselected = coordinator.clearTodayTabs(in: space.id)
 				precondition(clearedUnselected.map(\.title) == ["Clear 2"])
-				precondition(!UndoMockSDK.closedTabs.contains(tab0Handle))
+				precondition(!host.closedTabs.contains(tab0Handle))
 				precondition(coordinator.undoStack.undoActionName == "Clear Today Tabs")
 				precondition(coordinator.undoWorkspaceAction())
 				let restoredAfterUnselected = coordinator.snapshot.items
@@ -629,7 +626,7 @@ enum WorkspaceUndoTests {
 				coordinator.activateItem(pinnedTab.id)
 				let cleared = coordinator.clearTodayTabs(in: space.id)
 				precondition(cleared.count == 2)
-				precondition(UndoMockSDK.closedTabs.contains(tab0Handle))
+				precondition(host.closedTabs.contains(tab0Handle))
 				precondition(coordinator.searchArchives(query: "", limit: 10).count == 2)
 				precondition(coordinator.undoStack.undoActionName == "Clear Today Tabs")
 
@@ -670,8 +667,7 @@ enum WorkspaceUndoTests {
 		let nestedPin = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, parentFolderID: innerFolder.id, section: .pinned, kind: .tab, title: "Nested Pin", anchorURL: "https://nested.example/", sortOrder: 0)
 		let s2Today = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .today, kind: .tab, title: "S2 Today", currentURL: "https://s2-today.example/", sortOrder: 0)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -684,12 +680,12 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.switchToSpace(space2.id)
 				coordinator.activateItem(nestedPin.id)
@@ -697,7 +693,7 @@ enum WorkspaceUndoTests {
 
 				// Delete active space2 -> closes s2Handle, switches to space1.
 				try coordinator.deleteSpace(space2.id)
-				precondition(UndoMockSDK.closedTabs.contains(s2Handle))
+				precondition(host.closedTabs.contains(s2Handle))
 				precondition(coordinator.activeSpace?.id == space1.id)
 				precondition(!coordinator.snapshot.spaces.contains { $0.id == space2.id })
 				precondition(coordinator.undoStack.undoActionName == "Delete Space")
@@ -707,7 +703,11 @@ enum WorkspaceUndoTests {
 				precondition(coordinator.activeSpace?.id == space2.id)
 				precondition(coordinator.activeItem?.id == nestedPin.id)
 				let reactivatedHandle = coordinator.liveHandle(for: nestedPin.id)
-				precondition(reactivatedHandle != nil && UndoMockSDK.attachedHandle == reactivatedHandle)
+				precondition(
+					reactivatedHandle != nil
+						&& host.attachedTabs.contains(reactivatedHandle!)
+						&& host.attachCalls.last == reactivatedHandle
+				)
 
 				let restoredItems = coordinator.snapshot.items.filter { $0.spaceID == space2.id }
 				precondition(Set(restoredItems.map(\.id)) == [outerFolder.id, innerFolder.id, nestedPin.id, s2Today.id])
@@ -716,7 +716,7 @@ enum WorkspaceUndoTests {
 
 				// Redo deletes space2 again, closes live handle, and switches back to space1.
 				precondition(coordinator.redoWorkspaceAction())
-				precondition(UndoMockSDK.closedTabs.contains(reactivatedHandle!))
+				precondition(host.closedTabs.contains(reactivatedHandle!))
 				precondition(coordinator.activeSpace?.id == space1.id)
 				precondition(!coordinator.snapshot.spaces.contains { $0.id == space2.id })
 				precondition(coordinator.snapshot.items.filter { $0.spaceID == space2.id }.isEmpty)
@@ -744,8 +744,7 @@ enum WorkspaceUndoTests {
 		let tabA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Alpha", currentURL: "https://alpha.example/", sortOrder: 0)
 		let tabB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Beta", currentURL: "https://beta.example/", sortOrder: 1)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -758,12 +757,12 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let mainMenu = NSApp.mainMenu!
@@ -878,8 +877,7 @@ enum WorkspaceUndoTests {
 		let tabA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Alpha", currentURL: "https://alpha.example/", sortOrder: 0)
 		let tabB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Beta", currentURL: "https://beta.example/", sortOrder: 1)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityEditableState)
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -892,12 +890,12 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 				coordinator.activateItem(tabA.id)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
@@ -989,8 +987,7 @@ enum WorkspaceUndoTests {
 			sortOrder: 0
 		)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1003,24 +1000,24 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				// Activate Favorite in Space 1, then demote it to Space 2.
 				coordinator.activateItem(fav.id)
 				let favHandle = coordinator.liveHandle(for: fav.id)!
-				precondition(UndoMockSDK.attachedHandle == favHandle)
+				precondition(host.attachedTabs.contains(favHandle) && host.attachCalls.last == favHandle)
 				precondition(coordinator.activeSpace?.id == space1.id)
 				precondition(coordinator.activeSpace?.activeItemID == fav.id)
 
-				UndoMockSDK.detachedTabs.removeAll()
+				host.resetRecordedCalls()
 				coordinator.demoteFromFavorite(fav.id, toSection: .pinned, spaceID: space2.id)
-				precondition(UndoMockSDK.detachedTabs.contains(favHandle), "moving active Favorite to another space must call tab_detach")
-				precondition(UndoMockSDK.attachedHandle == nil, "layout.stage must not retain a tab moved to another space")
+				precondition(host.detachCalls.contains(favHandle), "moving active Favorite to another space must call tab_detach")
+				precondition(host.attachedTabs.isEmpty, "layout.stage must not retain a tab moved to another space")
 				precondition(coordinator.activeSpace?.id == space1.id)
 				precondition(coordinator.activeSpace?.activeItemID == nil)
 
@@ -1028,28 +1025,28 @@ enum WorkspaceUndoTests {
 				precondition(coordinator.undoWorkspaceAction())
 				precondition(coordinator.snapshot.items.first { $0.id == fav.id }?.section == .favorite)
 				precondition(coordinator.activeSpace?.id == space1.id && coordinator.activeSpace?.activeItemID == fav.id)
-				precondition(UndoMockSDK.attachedHandle == favHandle)
+				precondition(host.attachedTabs.contains(favHandle) && host.attachCalls.last == favHandle)
 
 				// Switch to Space 2, activate s2Pinned, move it to Space 1 while Space 2 is active.
 				coordinator.switchToSpace(space2.id)
 				coordinator.activateItem(s2Pinned.id)
 				let s2Handle = coordinator.liveHandle(for: s2Pinned.id)!
-				precondition(UndoMockSDK.attachedHandle == s2Handle)
+				precondition(host.attachedTabs.contains(s2Handle) && host.attachCalls.last == s2Handle)
 
-				UndoMockSDK.detachedTabs.removeAll()
+				host.resetRecordedCalls()
 				try coordinator.moveItem(s2Pinned.id, toSection: .pinned, spaceID: space1.id, parentFolderID: nil, index: 0)
-				precondition(UndoMockSDK.detachedTabs.contains(s2Handle))
-				precondition(UndoMockSDK.attachedHandle == nil)
+				precondition(host.detachCalls.contains(s2Handle))
+				precondition(host.attachedTabs.isEmpty)
 				precondition(coordinator.activeSpace?.id == space2.id && coordinator.activeSpace?.activeItemID == nil)
 
 				// Switch to Space 1, activate s2Pinned there, then undo move back to Space 2 -> must detach from Space 1.
 				coordinator.switchToSpace(space1.id)
 				coordinator.activateItem(s2Pinned.id)
-				precondition(UndoMockSDK.attachedHandle == s2Handle)
-				UndoMockSDK.detachedTabs.removeAll()
+				precondition(host.attachedTabs.contains(s2Handle) && host.attachCalls.last == s2Handle)
+				host.resetRecordedCalls()
 				precondition(coordinator.undoWorkspaceAction())
-				precondition(UndoMockSDK.detachedTabs.contains(s2Handle), "undoing cross-space move of attached tab must call tab_detach")
-				precondition(UndoMockSDK.attachedHandle == nil)
+				precondition(host.detachCalls.contains(s2Handle), "undoing cross-space move of attached tab must call tab_detach")
+				precondition(host.attachedTabs.isEmpty)
 				precondition(coordinator.activeSpace?.id == space1.id && coordinator.activeSpace?.activeItemID == nil)
 				precondition(coordinator.snapshot.items.first { $0.id == s2Pinned.id }?.spaceID == space2.id)
 			}
@@ -1073,8 +1070,7 @@ enum WorkspaceUndoTests {
 		let dev2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Q&A", currentURL: "https://stackoverflow.com/questions/42", sortOrder: 1)
 		let singleton = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Singleton", currentURL: "https://unique.example/", sortOrder: 2)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1087,7 +1083,7 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
@@ -1140,8 +1136,7 @@ enum WorkspaceUndoTests {
 		let tabA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Alpha", currentURL: "https://alpha.example/", sortOrder: 0)
 		let tabB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Beta", currentURL: "https://beta.example/", sortOrder: 1)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1155,12 +1150,12 @@ enum WorkspaceUndoTests {
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
 			var groupID: UUID?
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.activateItem(tabA.id)
 				let group = coordinator.splitItems([tabA.id, tabB.id])!
@@ -1206,8 +1201,7 @@ enum WorkspaceUndoTests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
 			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
@@ -1268,12 +1262,12 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 				coordinator.activateItem(nestedTab.id)
 
 				// 1. Deleting a non-empty folder from the sidebar presents the Arc confirmation modal.
@@ -1385,8 +1379,7 @@ enum WorkspaceUndoTests {
 			sortOrder: 1
 		)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1399,7 +1392,7 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				var clock = Date(timeIntervalSince1970: 1_700_000_000)
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
@@ -1409,7 +1402,7 @@ enum WorkspaceUndoTests {
 				)
 				defer { coordinator.stop() }
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.activateItem(tabA.id)
 				let handleA = coordinator.liveHandle(for: tabA.id)!
@@ -1420,15 +1413,21 @@ enum WorkspaceUndoTests {
 
 				// Now browse live in tabA: commit a new URL, page title, and newer lastActiveAt.
 				clock = clock.addingTimeInterval(120)
-				UndoMockSDK.emitNavigationCommitted(profile: profileHandle, tab: handleA, url: "https://page2.example/article")
-				UndoMockSDK.emitTitleChanged(profile: profileHandle, tab: handleA, title: "Live Article Title", url: "https://page2.example/article")
+				host.emitNavigationCommitted(profile: profileHandle, tab: handleA, url: "https://page2.example/article")
+				host.emit(
+					RI_TITLE_CHANGED,
+					profile: profileHandle,
+					tab: handleA,
+					url: "https://page2.example/article",
+					text: "Live Article Title"
+				)
 
 				// Also put tabB to sleep with a saved scroll position after a structural reorder.
 				coordinator.sidebarMoveItem(tabB.id, before: tabA.id)
 				try! store.setTabSleeping(itemID: tabB.id, isSleeping: true, savedScroll: SavedScrollPosition(x: 12, y: 640))
 				try! coordinator.reloadSnapshot()
 
-				let navCountBeforeUndo = UndoMockSDK.navigatedTabs.count
+				let navCountBeforeUndo = host.navigatedCalls.count
 
 				// 1. Undo reorder -> tabB keeps sleep & scroll state, tabA keeps page2 & live title!
 				precondition(coordinator.undoWorkspaceAction())
@@ -1448,7 +1447,7 @@ enum WorkspaceUndoTests {
 				             "Undo of unrelated rename must preserve intervening title")
 				precondition(tabAAfterUndo.lastActiveAt == clock,
 				             "Undo of unrelated rename must preserve intervening lastActiveAt")
-				precondition(UndoMockSDK.navigatedTabs.count == navCountBeforeUndo,
+				precondition(host.navigatedCalls.count == navCountBeforeUndo,
 				             "Undo of unrelated structural action must NOT navigate live WebContents")
 
 				// 3. Redo rename -> customTitle returns, live browsing state still preserved!
@@ -1457,16 +1456,16 @@ enum WorkspaceUndoTests {
 				precondition(tabAAfterRedo.customTitle == "Renamed Label")
 				precondition(tabAAfterRedo.currentURL == "https://page2.example/article")
 				precondition(tabAAfterRedo.title == "Live Article Title")
-				precondition(UndoMockSDK.navigatedTabs.count == navCountBeforeUndo)
+				precondition(host.navigatedCalls.count == navCountBeforeUndo)
 
 				// 4. By contrast, Reset Tab DOES mutate currentURL, so Undo Reset Tab MUST restore & navigate back!
 				coordinator.resetItemToAnchor(tabA.id)
 				precondition(coordinator.snapshot.items.first { $0.id == tabA.id }?.currentURL == "https://anchor.example/")
-				let navCountBeforeResetUndo = UndoMockSDK.navigatedTabs.count
+				let navCountBeforeResetUndo = host.navigatedCalls.count
 				precondition(coordinator.undoWorkspaceAction())
 				precondition(coordinator.snapshot.items.first { $0.id == tabA.id }?.currentURL == "https://page2.example/article")
-				precondition(UndoMockSDK.navigatedTabs.count == navCountBeforeResetUndo + 1)
-				precondition(UndoMockSDK.navigatedTabs.last?.url == "https://page2.example/article")
+				precondition(host.navigatedCalls.count == navCountBeforeResetUndo + 1)
+				precondition(host.navigatedCalls.last?.url == "https://page2.example/article")
 			}
 		} catch {
 			preconditionFailure("testUndoRedoPreservesInterveningLiveBrowsingStateOnSurvivingTabs failed: \(error)")
@@ -1527,8 +1526,7 @@ enum WorkspaceUndoTests {
 		let preArchivedTab = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .today, kind: .tab, title: "Old Archived", currentURL: "https://old-archive.example/", sortOrder: 0)
 		let activeTab = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .today, kind: .tab, title: "Active In S2", currentURL: "https://active-s2.example/", sortOrder: 1)
 
-		UndoMockSDK.reset()
-		var api = UndoMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1543,11 +1541,11 @@ enum WorkspaceUndoTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				// Delete space2: pre-existing archive's space_id becomes NULL via ON DELETE SET NULL.
 				try coordinator.deleteSpace(space2.id)
@@ -1581,151 +1579,5 @@ enum WorkspaceUndoTests {
 		} catch {
 			preconditionFailure("testDeleteSpaceUndoRedoPreservesPreExistingArchiveSpaceID failed: \(error)")
 		}
-	}
-}
-
-private enum UndoMockSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 200
-	static var attachedHandle: ri_handle?
-	static var closedTabs: [ri_handle] = []
-	static var detachedTabs: [ri_handle] = []
-	static var navigatedTabs: [(tab: ri_handle, url: String)] = []
-	static var liveTabs: Set<ri_handle> = []
-	static var createdTabsCount = 0
-	static var failNextClose = false
-
-	static func reset() {
-		callback = nil
-		context = nil
-		nextHandle = 200
-		attachedHandle = nil
-		closedTabs.removeAll()
-		detachedTabs.removeAll()
-		navigatedTabs.removeAll()
-		liveTabs.removeAll()
-		createdTabsCount = 0
-		failNextClose = false
-	}
-
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = Int32(RI_OK.rawValue)
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func emitNavigationCommitted(profile: ri_handle, tab: ri_handle, url: String) {
-		url.withCString { cURL in
-			var nav = ri_navigation_data()
-			nav.struct_size = UInt32(MemoryLayout<ri_navigation_data>.size)
-			nav.document_epoch = 1
-			withUnsafePointer(to: &nav) { navPtr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_NAVIGATION_COMMITTED
-				event.profile = profile
-				event.tab = tab
-				event.url = cURL
-				event.navigation = navPtr
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-		}
-	}
-
-	static func emitTitleChanged(profile: ri_handle, tab: ri_handle, title: String, url: String) {
-		title.withCString { cTitle in
-			url.withCString { cURL in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_TITLE_CHANGED
-				event.profile = profile
-				event.tab = tab
-				event.text = cTitle
-				event.url = cURL
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-		}
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-
-		api.set_event_callback = { callback, context in
-			UndoMockSDK.callback = callback
-			UndoMockSDK.context = context
-			return RI_OK
-		}
-		api.profile_open = { _, outProfile in
-			let handle = UndoMockSDK.nextHandle
-			UndoMockSDK.nextHandle += 1
-			outProfile?.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, outSession in
-			let handle = UndoMockSDK.nextHandle
-			UndoMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.favicon_open = { _, _, _, outSession in
-			let handle = UndoMockSDK.nextHandle
-			UndoMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.favicon_close = { _ in RI_OK }
-		api.favicon_query = { _, _, _ in RI_OK }
-		api.favicon_cancel = { _ in RI_OK }
-		api.tab_create = { _, _, outTab in
-			let handle = UndoMockSDK.nextHandle
-			UndoMockSDK.nextHandle += 1
-			UndoMockSDK.liveTabs.insert(handle)
-			UndoMockSDK.createdTabsCount += 1
-			outTab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { handle in
-			precondition(UndoMockSDK.liveTabs.contains(handle), "must not close non-live tab \(handle)")
-			if UndoMockSDK.failNextClose {
-				UndoMockSDK.failNextClose = false
-				return RI_FAILED
-			}
-			UndoMockSDK.liveTabs.remove(handle)
-			UndoMockSDK.closedTabs.append(handle)
-			if UndoMockSDK.attachedHandle == handle {
-				UndoMockSDK.attachedHandle = nil
-			}
-			return RI_OK
-		}
-		api.tab_attach = { handle, _ in
-			precondition(UndoMockSDK.liveTabs.contains(handle), "must not attach non-live tab \(handle)")
-			UndoMockSDK.attachedHandle = handle
-			return RI_OK
-		}
-		api.tab_detach = { handle in
-			precondition(UndoMockSDK.liveTabs.contains(handle), "must not detach non-live tab \(handle)")
-			UndoMockSDK.detachedTabs.append(handle)
-			if UndoMockSDK.attachedHandle == handle {
-				UndoMockSDK.attachedHandle = nil
-			}
-			return RI_OK
-		}
-		api.tab_focus = { _ in RI_OK }
-		api.tab_navigate = { tab, urlPtr in
-			if let urlPtr {
-				UndoMockSDK.navigatedTabs.append((tab, String(cString: urlPtr)))
-			}
-			return RI_OK
-		}
-		return api
 	}
 }

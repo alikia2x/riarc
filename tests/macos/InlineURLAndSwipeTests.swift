@@ -32,136 +32,54 @@ private final class InlineSwipeTestSidebarDelegate: SidebarActionDelegate {
 	}
 }
 
-private enum InlineURLMockSDK {
-	static var eventCallback: ri_event_callback?
-	static var eventContext: UnsafeMutableRawPointer?
-	static var omnibarCallback: ri_omnibar_callback?
-	static var omnibarContext: UnsafeMutableRawPointer?
-	static var lastQueryRequestID: UInt64 = 0
-	static var nextGeneration: UInt64 = 0
-	static let profileHandle: ri_handle = 101
-	static let omnibarHandle: ri_handle = 8801
+private struct InlineURLMockCandidate {
+	let id: UInt64
+	let url: String
+	let contents: String
+	let description: String
+	let fillIntoEdit: String
+	let isDefault: Bool
+	let isSearch: Bool
+	let inlineAutocompletion: String?
+	let category: ri_omnibar_match_category
+}
 
-	static func reset() {
-		eventCallback = nil
-		eventContext = nil
-		omnibarCallback = nil
-		omnibarContext = nil
-		lastQueryRequestID = 0
-		nextGeneration = 0
+private func deliverInlineURLCandidates(
+	on host: TestSDKHost,
+	generation: UInt64,
+	_ candidates: [InlineURLMockCandidate],
+	done: Bool = true
+) {
+	guard let query = host.omnibarQueries.last,
+	      let (callback, context) = host.omnibarCallbacks[query.session] else {
+		return
 	}
-
-	static func emitProfileReady(_ handle: ri_handle = profileHandle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = handle
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
+	let arena = TestCStringArena()
+	let rawCandidates: [ri_omnibar_candidate] = candidates.map { item in
+		var c = ri_omnibar_candidate()
+		c.candidate_id = item.id
+		c.url = arena.copy(item.url)
+		c.contents = arena.copy(item.contents)
+		c.description = arena.copy(item.description)
+		c.fill_into_edit = arena.copy(item.fillIntoEdit)
+		c.is_default = item.isDefault ? 1 : 0
+		c.is_search = item.isSearch ? 1 : 0
+		c.inline_autocompletion = arena.copyOptional(item.inlineAutocompletion)
+		c.category = item.category
+		return c
 	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.get_info = { outInfo in
-			guard let outInfo, Int(outInfo.pointee.struct_size) >= MemoryLayout<ri_sdk_info>.size else {
-				return RI_INVALID_ARGUMENT
-			}
-			outInfo.pointee.api_version = RI_API_VERSION_2
-			outInfo.pointee.capabilities = UInt64(RI_CAP_OMNIBAR_METADATA)
-			return RI_OK
-		}
-		api.set_event_callback = { callback, context in
-			InlineURLMockSDK.eventCallback = callback
-			InlineURLMockSDK.eventContext = context
-			return RI_OK
-		}
-		api.profile_open = { _, outHandle in
-			outHandle?.pointee = InlineURLMockSDK.profileHandle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, callback, context, outSession in
-			InlineURLMockSDK.omnibarCallback = callback
-			InlineURLMockSDK.omnibarContext = context
-			outSession?.pointee = InlineURLMockSDK.omnibarHandle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_query = { _, requestID, _, _, _ in
-			InlineURLMockSDK.lastQueryRequestID = requestID
-			return RI_OK
-		}
-		api.omnibar_cancel = { _ in RI_OK }
-		api.omnibar_accept = { _, _, _, target, outHandle in
-			outHandle?.pointee = target != 0 ? target : 501
-			return RI_OK
-		}
-		api.tab_create = { _, _, outHandle in
-			outHandle?.pointee = 502
-			return RI_OK
-		}
-		api.tab_navigate = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_close = { _ in RI_OK }
-		return api
-	}
-
-	struct MockCandidate {
-		let id: UInt64
-		let url: String
-		let contents: String
-		let description: String
-		let fillIntoEdit: String
-		let isDefault: Bool
-		let isSearch: Bool
-		let inlineAutocompletion: String?
-		let category: ri_omnibar_match_category
-	}
-
-	static func deliver(_ candidates: [MockCandidate], done: Bool = true) {
-		guard let callback = omnibarCallback else { return }
-		nextGeneration += 1
-		let generation = nextGeneration
-		let requestID = lastQueryRequestID
-
-		var cStrings: [UnsafeMutablePointer<CChar>] = []
-		func dup(_ s: String) -> UnsafePointer<CChar> {
-			let ptr = strdup(s)!
-			cStrings.append(ptr)
-			return UnsafePointer(ptr)
-		}
-		defer {
-			for ptr in cStrings { free(ptr) }
-		}
-
-		var rawCandidates: [ri_omnibar_candidate] = candidates.map { item in
-			var c = ri_omnibar_candidate()
-			c.candidate_id = item.id
-			c.url = dup(item.url)
-			c.contents = dup(item.contents)
-			c.description = dup(item.description)
-			c.fill_into_edit = dup(item.fillIntoEdit)
-			c.is_default = item.isDefault ? 1 : 0
-			c.is_search = item.isSearch ? 1 : 0
-			c.inline_autocompletion = item.inlineAutocompletion.map { dup($0) }
-			c.category = item.category
-			return c
-		}
-
-		rawCandidates.withUnsafeMutableBufferPointer { buf in
-			var snap = ri_omnibar_snapshot()
-			snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
-			snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
-			snap.session = omnibarHandle
-			snap.request_id = requestID
-			snap.generation = generation
-			snap.candidates = UnsafePointer(buf.baseAddress)
-			snap.count = buf.count
-			snap.done = done ? 1 : 0
-			withUnsafePointer(to: &snap) { snapPtr in
-				callback(omnibarContext, snapPtr)
-			}
+	rawCandidates.withUnsafeBufferPointer { buf in
+		var snap = ri_omnibar_snapshot()
+		snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+		snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
+		snap.session = query.session
+		snap.request_id = query.requestID
+		snap.generation = generation
+		snap.candidates = buf.baseAddress
+		snap.count = buf.count
+		snap.done = done ? 1 : 0
+		withUnsafePointer(to: &snap) { snapPtr in
+			callback(context, snapPtr)
 		}
 	}
 }
@@ -298,8 +216,7 @@ enum InlineURLAndSwipeTests {
 	}
 
 	static func testFocusOnSpaceMatchingRankingAndSwitchExecution() {
-		InlineURLMockSDK.reset()
-		var api = InlineURLMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities | UInt64(RI_CAP_OMNIBAR_METADATA))
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let exploreSpace = SpaceRecord(
@@ -363,7 +280,7 @@ enum InlineURLAndSwipeTests {
 		)
 		precondition(strongMatches.count == 1 && strongMatches[0].space.id == wavWonderSpace.id && strongMatches[0].isStrongPrefix)
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(
 				api: pointer,
 				store: store,
@@ -371,12 +288,12 @@ enum InlineURLAndSwipeTests {
 			)
 			defer { coordinator.stop() }
 			coordinator.openProfileIfNeeded(profile.id)
-			InlineURLMockSDK.emitProfileReady()
+			host.emitProfileReady(coordinator.profileHandle(for: profile.id)!)
 			coordinator.sidebarOpenInlineURLBar()
 
 			// Weak 2-char prefix "wa" includes Focus on WavWonder after primary results.
 			coordinator.commandBarChanged("wa", cursorUTF8: 2)
-			InlineURLMockSDK.deliver([
+			deliverInlineURLCandidates(on: host, generation: 1, [
 				.init(
 					id: 1,
 					url: "https://waka.a2x.im/",
@@ -419,7 +336,7 @@ enum InlineURLAndSwipeTests {
 
 			// Strong prefix "wavwon" promotes Focus on WavWonder right after primary URL & search.
 			coordinator.commandBarChanged("wavwon", cursorUTF8: 6)
-			InlineURLMockSDK.deliver([
+			deliverInlineURLCandidates(on: host, generation: 2, [
 				.init(
 					id: 10,
 					url: "https://wavwonder.com/",

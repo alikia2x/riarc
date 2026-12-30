@@ -16,6 +16,13 @@ enum WorkspaceRecoverySleepTests {
 		testManualTabSleepContextActionAndCustomizableShortcut()
 	}
 
+	private static func makeHost() -> TestSDKHost {
+		TestSDKHost(
+			capabilities: UInt64(RI_CAP_NATIVE_VIEW | RI_CAP_JAVASCRIPT | RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR),
+			initialHandle: 10
+		)
+	}
+
 	private static func makeTempDir() -> URL {
 		let dir = FileManager.default.temporaryDirectory
 			.appendingPathComponent("riarc-recovery-sleep-tests-\(UUID().uuidString)", isDirectory: true)
@@ -57,30 +64,29 @@ enum WorkspaceRecoverySleepTests {
 		try! store.insertItem(tabB)
 		try! store.setActiveSpace(id: space.id)
 
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			coordinator.activateItem(tabB.id)
 			coordinator.activateItem(tabA.id)
 			let handleB = coordinator.liveHandle(for: tabB.id)!
 
-			RecoveryMockSDK.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: handleB, booleanFlag: 1)
+			host.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: handleB, booleanFlag: true)
 			precondition(coordinator.tabExemptions[tabB.id]?.isPlayingAudio == true,
 			             "RI_AUDIO_STATE_CHANGED(1) must mark isPlayingAudio = true")
 
-			RecoveryMockSDK.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: handleB, booleanFlag: 0)
+			host.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: handleB, booleanFlag: false)
 			precondition(coordinator.tabExemptions[tabB.id]?.isPlayingAudio != true,
 			             "RI_AUDIO_STATE_CHANGED(0) must clear isPlayingAudio")
 
-			RecoveryMockSDK.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: handleB, booleanFlag: 1)
+			host.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: handleB, booleanFlag: true)
 			precondition(coordinator.tabExemptions[tabB.id]?.isPlayingAudio == true)
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: handleB,
@@ -155,9 +161,8 @@ enum WorkspaceRecoverySleepTests {
 		seedStore.close()
 
 		let store = try! WorkspaceStore(databaseURL: dbURL)
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(
 				api: pointer,
 				store: store,
@@ -167,7 +172,7 @@ enum WorkspaceRecoverySleepTests {
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			// Instantiate background tabs at baseDate.
 			for item in [audioTab, downloadTab, pipTab, draftTab, idleTab, nonInteractiveTab] {
@@ -186,47 +191,52 @@ enum WorkspaceRecoverySleepTests {
 			let idleHandle = coordinator.liveHandle(for: idleTab.id)!
 			let blankHandle = coordinator.liveHandle(for: nonInteractiveTab.id)!
 
-			RecoveryMockSDK.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: audioHandle, booleanFlag: 1)
+			host.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: audioHandle, booleanFlag: true)
 			coordinator.setTabExemption(TabExemptionFlags(hasActiveDownload: true), for: downloadTab.id)
 			coordinator.setTabSleepSchedule(.thirtyMinutes)
 
-			RecoveryMockSDK.evaluatedScripts.removeAll()
-			RecoveryMockSDK.closedTabs.removeAll()
+			host.resetRecordedCalls()
 
 			// Advance to +35 minutes (past the 30-minute sleep threshold for baseDate tabs, under for freshTab).
 			virtualNow = baseDate.addingTimeInterval(35 * 60)
 			coordinator.runTabSleepSweep()
 
 			// Non-interactive about:blank tab falls back directly to sleeping without a JS probe.
-			precondition(RecoveryMockSDK.closedTabs.contains(blankHandle),
+			precondition(host.closedTabs.contains(blankHandle),
 			             "non-interactive about:blank tab must sleep via fallback")
 			precondition(coordinator.liveHandle(for: nonInteractiveTab.id) == nil)
 			precondition(coordinator.snapshot.items.first(where: { $0.id == nonInteractiveTab.id })?.isSleeping == true)
 
-			let probedHandles = Set(RecoveryMockSDK.evaluatedScripts.map(\.tab))
+			let probedHandles = Set(host.evaluateJavaScriptCalls.map(\.tab))
 			precondition(probedHandles == Set([pipHandle, draftHandle, idleHandle]),
 			             "only eligible idle interactive background tabs must be probed, got \(probedHandles)")
 
 			// Reply to probes: PiP and Draft are protected; Idle returns scroll position.
-			for call in RecoveryMockSDK.evaluatedScripts {
+			for call in host.evaluateJavaScriptCalls {
 				if call.tab == pipHandle {
-					RecoveryMockSDK.emitScriptResult(
-						tab: pipHandle,
+					host.emit(
+						RI_SCRIPT_RESULT,
 						profile: profileHandle,
+						tab: pipHandle,
+						code: 0,
 						requestID: call.requestID,
 						text: #"{"scrollX":0,"scrollY":50,"hasPiP":true,"hasUnsavedDraft":false}"#
 					)
 				} else if call.tab == draftHandle {
-					RecoveryMockSDK.emitScriptResult(
-						tab: draftHandle,
+					host.emit(
+						RI_SCRIPT_RESULT,
 						profile: profileHandle,
+						tab: draftHandle,
+						code: 0,
 						requestID: call.requestID,
 						text: #"{"scrollX":0,"scrollY":80,"hasPiP":false,"hasUnsavedDraft":true}"#
 					)
 				} else if call.tab == idleHandle {
-					RecoveryMockSDK.emitScriptResult(
-						tab: idleHandle,
+					host.emit(
+						RI_SCRIPT_RESULT,
 						profile: profileHandle,
+						tab: idleHandle,
+						code: 0,
 						requestID: call.requestID,
 						text: #"{"scrollX":18,"scrollY":640,"hasPiP":false,"hasUnsavedDraft":false}"#
 					)
@@ -240,7 +250,7 @@ enum WorkspaceRecoverySleepTests {
 			precondition(coordinator.liveHandle(for: freshTab.id) != nil, "fresh tab must stay live")
 			precondition(coordinator.liveHandle(for: activeTab.id) != nil, "active tab must stay live")
 
-			precondition(RecoveryMockSDK.closedTabs.contains(idleHandle), "sleeping tab must close its WebContents")
+			precondition(host.closedTabs.contains(idleHandle), "sleeping tab must close its WebContents")
 			precondition(coordinator.liveHandle(for: idleTab.id) == nil, "sleeping tab must release live handle")
 			precondition(coordinator.stageRecoveryModel.state == .healthy,
 			             "intentional sleep close must not show crash recovery card")
@@ -257,38 +267,36 @@ enum WorkspaceRecoverySleepTests {
 			             "sleep state and scroll position must persist in SQLite")
 
 			// Wake the sleeping tab.
-			RecoveryMockSDK.createdTabs.removeAll()
-			RecoveryMockSDK.navigations.removeAll()
-			RecoveryMockSDK.evaluatedScripts.removeAll()
+			host.resetRecordedCalls()
 
 			coordinator.activateItem(idleTab.id)
 			let wokenHandle = coordinator.liveHandle(for: idleTab.id)!
-			precondition(RecoveryMockSDK.createdTabs.count == 1, "waking sleeping tab must call tab_create")
+			precondition(host.createdTabs.count == 1, "waking sleeping tab must call tab_create")
 			precondition(
-				RecoveryMockSDK.navigations.contains(where: { $0.tab == wokenHandle && $0.url == "https://idle.example/article" }),
+				host.navigatedCalls.contains(where: { $0.tab == wokenHandle && $0.url == "https://idle.example/article" }),
 				"waking sleeping tab must call tab_navigate with saved URL"
 			)
 			let wakingItem = coordinator.snapshot.items.first(where: { $0.id == idleTab.id })!
 			precondition(!wakingItem.isSleeping, "waking tab must clear isSleeping")
 
 			// Intermediate about:blank finish must wait for the target URL finish.
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_NAVIGATION_FINISHED,
 				profile: profileHandle,
 				tab: wokenHandle,
 				url: "about:blank"
 			)
-			precondition(RecoveryMockSDK.evaluatedScripts.isEmpty,
+			precondition(host.evaluateJavaScriptCalls.isEmpty,
 			             "intermediate about:blank finish must not fire scroll restoration prematurely")
 
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_NAVIGATION_FINISHED,
 				profile: profileHandle,
 				tab: wokenHandle,
 				url: "https://idle.example/article"
 			)
 			precondition(
-				RecoveryMockSDK.evaluatedScripts.contains(where: {
+				host.evaluateJavaScriptCalls.contains(where: {
 					$0.tab == wokenHandle && $0.script.contains("window.scrollTo(18.0, 640.0)")
 				}),
 				"RI_NAVIGATION_FINISHED on woken tab must restore scroll via window.scrollTo"
@@ -328,14 +336,14 @@ enum WorkspaceRecoverySleepTests {
 		try! store.insertItem(tabB)
 		try! store.setActiveSpace(id: space.id)
 
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		RecoveryFailureOverride.reset()
+		host.withAPI(customize: { RecoveryFailureOverride.install(on: &$0) }) { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			coordinator.activateItem(tabB.id)
 			coordinator.activateItem(tabA.id)
@@ -346,7 +354,7 @@ enum WorkspaceRecoverySleepTests {
 			coordinator.stageView.layoutSubtreeIfNeeded()
 
 			// Normal termination must be ignored.
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: handleA,
@@ -357,7 +365,7 @@ enum WorkspaceRecoverySleepTests {
 			precondition(coordinator.stageView.overlayHostView.hitTest(NSPoint(x: 100, y: 100)) == nil)
 
 			// Background OOM termination must not display card while Tab A is active.
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: handleB,
@@ -381,7 +389,7 @@ enum WorkspaceRecoverySleepTests {
 			precondition(coordinator.stageView.overlayHostView.hitTest(NSPoint(x: 100, y: 100)) == nil)
 
 			// Crash active Tab A, then Reload Tab via overlay button.
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: handleA,
@@ -391,28 +399,28 @@ enum WorkspaceRecoverySleepTests {
 			coordinator.stageRecoveryModel.onReload?()
 			precondition(coordinator.recoveryState(for: tabA.id) == .healthy)
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
-			precondition(RecoveryMockSDK.reloadedTabs.contains(handleA),
+			precondition(host.reloadedCalls.map(\.tab).contains(handleA),
 			             "Reload Tab on live crashed handle must call tab_reload")
 
 			// If tab_reload fails, Reload Tab recreates WebContents and attaches it to webHostView.
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: handleA,
 				code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)
 			)
-			RecoveryMockSDK.failNextReload = true
-			RecoveryMockSDK.createdTabs.removeAll()
+			RecoveryFailureOverride.failNextReload = true
+			host.resetRecordedCalls()
 			coordinator.stageRecoveryModel.onReload?()
 			let newHandleA = coordinator.liveHandle(for: tabA.id)!
-			precondition(newHandleA != handleA && RecoveryMockSDK.createdTabs.contains(newHandleA),
+			precondition(newHandleA != handleA && host.createdTabs.map(\.handle).contains(newHandleA),
 			             "failed reload on dead handle must recreate WebContents")
-			precondition(RecoveryMockSDK.attachedParents[newHandleA] === coordinator.stageView.webHostView.pageHostView,
+			precondition(host.viewsByTab[newHandleA]?.superview === coordinator.stageView.webHostView.pageHostView,
 			             "recreated WebContents must attach to stage.webHostView.pageHostView")
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
 
 			// Crash active Tab A again and close via recovery card Close Tab button.
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: newHandleA,
@@ -450,9 +458,8 @@ enum WorkspaceRecoverySleepTests {
 		try! store.insertItem(tabA)
 		try! store.setActiveSpace(id: space.id)
 
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(
 				api: pointer,
 				store: store,
@@ -462,44 +469,44 @@ enum WorkspaceRecoverySleepTests {
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			coordinator.activateItem(tabA.id)
 			let handleA = coordinator.liveHandle(for: tabA.id)!
-			RecoveryMockSDK.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: handleA, url: "https://slow.example/")
+			host.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 
 			// Native hang detection must never poll with JS heartbeats.
-			precondition(RecoveryMockSDK.evaluatedScripts.isEmpty,
+			precondition(host.evaluateJavaScriptCalls.isEmpty,
 			             "hang detection must use Chromium RendererUnresponsive callbacks, not JS polling")
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
 
 			// Chromium RendererUnresponsive -> .unresponsive overlay shown.
-			RecoveryMockSDK.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
+			host.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 			precondition(coordinator.recoveryState(for: tabA.id) == .unresponsive)
 			precondition(coordinator.stageRecoveryModel.state == .unresponsive)
 			precondition(coordinator.stageRecoveryModel.isUnresponsive)
 
 			// Chromium RendererResponsive -> auto-dismisses .unresponsive.
-			RecoveryMockSDK.emit(RI_RENDERER_RESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
+			host.emit(RI_RENDERER_RESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 			precondition(coordinator.recoveryState(for: tabA.id) == .healthy,
 			             "RI_RENDERER_RESPONSIVE must auto-dismiss .unresponsive")
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
 
 			// Second hang followed by clicking Wait restarts Chromium's native hang monitor.
-			RecoveryMockSDK.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
+			host.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 			precondition(coordinator.stageRecoveryModel.state == .unresponsive)
 
 			coordinator.stageRecoveryModel.onWait?()
 			precondition(coordinator.recoveryState(for: tabA.id) == .healthy)
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
-			precondition(RecoveryMockSDK.waitedTabs == [handleA],
+			precondition(host.waitForRendererTabs == [handleA],
 			             "clicking Wait must invoke tab_wait_for_renderer on Chromium")
-			precondition(RecoveryMockSDK.evaluatedScripts.isEmpty,
+			precondition(host.evaluateJavaScriptCalls.isEmpty,
 			             "clicking Wait must not inject JS polling scripts")
 
 			// Re-triggering RendererUnresponsive re-shows overlay, and navigation clears it.
-			RecoveryMockSDK.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
+			host.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 			precondition(coordinator.stageRecoveryModel.state == .unresponsive)
-			RecoveryMockSDK.emit(RI_NAVIGATION_STARTED, profile: profileHandle, tab: handleA, url: "https://slow.example/next")
+			host.emit(RI_NAVIGATION_STARTED, profile: profileHandle, tab: handleA, url: "https://slow.example/next")
 			precondition(coordinator.recoveryState(for: tabA.id) == .healthy)
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
 		}
@@ -535,9 +542,8 @@ enum WorkspaceRecoverySleepTests {
 		try! store.insertItem(idleTab)
 		try! store.setActiveSpace(id: space.id)
 
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(
 				api: pointer,
 				store: store,
@@ -547,47 +553,50 @@ enum WorkspaceRecoverySleepTests {
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			coordinator.activateItem(idleTab.id)
 			coordinator.activateItem(activeTab.id)
 			let idleHandle = coordinator.liveHandle(for: idleTab.id)!
 
 			coordinator.setTabSleepSchedule(.thirtyMinutes)
-			RecoveryMockSDK.evaluatedScripts.removeAll()
-			RecoveryMockSDK.closedTabs.removeAll()
+			host.resetRecordedCalls()
 
 			// Sweep 1 at +35 minutes dispatches probe 1.
 			virtualNow = baseDate.addingTimeInterval(35 * 60)
 			coordinator.runTabSleepSweep()
-			precondition(RecoveryMockSDK.evaluatedScripts.count == 1)
-			let firstProbeID = RecoveryMockSDK.evaluatedScripts[0].requestID
+			precondition(host.evaluateJavaScriptCalls.count == 1)
+			let firstProbeID = host.evaluateJavaScriptCalls[0].requestID
 
 			// Sweep 2 at +35m + 6s expires probe 1, cancels it, and dispatches probe 2.
 			virtualNow = baseDate.addingTimeInterval(35 * 60 + 6)
 			coordinator.runTabSleepSweep()
-			precondition(RecoveryMockSDK.evaluatedScripts.count == 2)
-			let secondProbeID = RecoveryMockSDK.evaluatedScripts[1].requestID
+			precondition(host.evaluateJavaScriptCalls.count == 2)
+			let secondProbeID = host.evaluateJavaScriptCalls[1].requestID
 			precondition(secondProbeID != firstProbeID)
 
 			// Late result for probe 1 must neither sleep the tab nor evict probe 2.
-			RecoveryMockSDK.emitScriptResult(
-				tab: idleHandle,
+			host.emit(
+				RI_SCRIPT_RESULT,
 				profile: profileHandle,
+				tab: idleHandle,
+				code: 0,
 				requestID: firstProbeID,
 				text: #"{"scrollX":10,"scrollY":20,"hasPiP":false,"hasUnsavedDraft":false}"#
 			)
-			precondition(!RecoveryMockSDK.closedTabs.contains(idleHandle),
+			precondition(!host.closedTabs.contains(idleHandle),
 			             "late result for timed-out probe must not put tab to sleep")
 			precondition(coordinator.liveHandle(for: idleTab.id) == idleHandle)
 
 			// Result for probe 2 still succeeds because probe 1 did not evict it.
-			RecoveryMockSDK.emitScriptResult(
-				tab: idleHandle,
+			host.emit(
+				RI_SCRIPT_RESULT,
 				profile: profileHandle,
+				tab: idleHandle,
+				code: 0,
 				requestID: secondProbeID,
 				text: #"{"scrollX":42,"scrollY":84,"hasPiP":false,"hasUnsavedDraft":false}"#
 			)
-			precondition(RecoveryMockSDK.closedTabs.contains(idleHandle),
+			precondition(host.closedTabs.contains(idleHandle),
 			             "second probe must remain intact and put tab to sleep")
 			let slept = coordinator.snapshot.items.first(where: { $0.id == idleTab.id })!
 			precondition(slept.isSleeping && slept.savedScrollPosition == SavedScrollPosition(x: 42, y: 84))
@@ -665,9 +674,8 @@ enum WorkspaceRecoverySleepTests {
 		try! store.insertItem(crashedBlankTab)
 		try! store.setActiveSpace(id: space.id)
 
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(
 				api: pointer,
 				store: store,
@@ -677,7 +685,7 @@ enum WorkspaceRecoverySleepTests {
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			coordinator.activateItem(crashedInteractiveTab.id)
 			coordinator.activateItem(crashedBlankTab.id)
 			coordinator.activateItem(activeTab.id)
@@ -685,13 +693,13 @@ enum WorkspaceRecoverySleepTests {
 			let crashedHandle = coordinator.liveHandle(for: crashedInteractiveTab.id)!
 			let crashedBlankHandle = coordinator.liveHandle(for: crashedBlankTab.id)!
 
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: crashedHandle,
 				code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)
 			)
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: crashedBlankHandle,
@@ -699,17 +707,16 @@ enum WorkspaceRecoverySleepTests {
 			)
 
 			coordinator.setTabSleepSchedule(.thirtyMinutes)
-			RecoveryMockSDK.evaluatedScripts.removeAll()
-			RecoveryMockSDK.closedTabs.removeAll()
+			host.resetRecordedCalls()
 
 			virtualNow = baseDate.addingTimeInterval(45 * 60)
 			coordinator.runTabSleepSweep()
 
-			precondition(RecoveryMockSDK.evaluatedScripts.isEmpty,
+			precondition(host.evaluateJavaScriptCalls.isEmpty,
 			             "crashed background tabs must not be probed for sleep")
-			precondition(!RecoveryMockSDK.closedTabs.contains(crashedHandle),
+			precondition(!host.closedTabs.contains(crashedHandle),
 			             "tab_close must not be called for crashed background interactive tab")
-			precondition(!RecoveryMockSDK.closedTabs.contains(crashedBlankHandle),
+			precondition(!host.closedTabs.contains(crashedBlankHandle),
 			             "tab_close must not be called for crashed background about:blank tab")
 			precondition(coordinator.recoveryState(for: crashedInteractiveTab.id) == .crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)),
 			             "crashed recovery state must be preserved")
@@ -751,17 +758,15 @@ enum WorkspaceRecoverySleepTests {
 		seedStore.close()
 
 		let store = try! WorkspaceStore(databaseURL: dbURL)
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
-			RecoveryMockSDK.createdTabs.removeAll()
-			RecoveryMockSDK.evaluatedScripts.removeAll()
+			host.resetRecordedCalls()
 
 			coordinator.resetItemToAnchor(sleepingPinned.id)
 			let handle = coordinator.liveHandle(for: sleepingPinned.id)!
@@ -771,14 +776,14 @@ enum WorkspaceRecoverySleepTests {
 			precondition(resetItem.savedScrollPosition == nil,
 			             "resetItemToAnchor on sleeping tab must clear savedScrollPosition")
 
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_NAVIGATION_FINISHED,
 				profile: profileHandle,
 				tab: handle,
 				url: "https://anchor.example/"
 			)
 			precondition(
-				!RecoveryMockSDK.evaluatedScripts.contains(where: { $0.script.contains("window.scrollTo") }),
+				!host.evaluateJavaScriptCalls.contains(where: { $0.script.contains("window.scrollTo") }),
 				"waking onto anchorURL after resetItemToAnchor must not inject prior URL scroll offset"
 			)
 
@@ -844,42 +849,41 @@ enum WorkspaceRecoverySleepTests {
 		seedStore.close()
 
 		let store = try! WorkspaceStore(databaseURL: dbURL)
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
-			RecoveryMockSDK.evaluatedScripts.removeAll()
+			host.resetRecordedCalls()
 			coordinator.activateItem(infScrollTab.id)
 			let infHandle = coordinator.liveHandle(for: infScrollTab.id)!
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_NAVIGATION_FINISHED,
 				profile: profileHandle,
 				tab: infHandle,
 				url: "https://inf.example/"
 			)
 			precondition(
-				!RecoveryMockSDK.evaluatedScripts.contains(where: { $0.tab == infHandle && $0.script.contains("window.scrollTo") }),
+				!host.evaluateJavaScriptCalls.contains(where: { $0.tab == infHandle && $0.script.contains("window.scrollTo") }),
 				"non-finite scroll position must not invoke window.scrollTo"
 			)
 			let wokenInf = coordinator.snapshot.items.first(where: { $0.id == infScrollTab.id })!
 			precondition(!wokenInf.isSleeping && wokenInf.savedScrollPosition == nil)
 
-			RecoveryMockSDK.evaluatedScripts.removeAll()
+			host.resetRecordedCalls()
 			coordinator.activateItem(negScrollTab.id)
 			let negHandle = coordinator.liveHandle(for: negScrollTab.id)!
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_NAVIGATION_FINISHED,
 				profile: profileHandle,
 				tab: negHandle,
 				url: "https://neg.example/"
 			)
 			precondition(
-				RecoveryMockSDK.evaluatedScripts.contains(where: {
+				host.evaluateJavaScriptCalls.contains(where: {
 					$0.tab == negHandle && $0.script == "window.scrollTo(0.0, 0.0);"
 				}),
 				"negative scroll coordinates must clamp to 0.0 during restoration"
@@ -928,18 +932,18 @@ enum WorkspaceRecoverySleepTests {
 		try! store.insertItem(tabA)
 		try! store.setActiveSpace(id: space.id)
 
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = makeHost()
+		RecoveryFailureOverride.reset()
+		host.withAPI(customize: { RecoveryFailureOverride.install(on: &$0) }) { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			coordinator.activateItem(tabA.id)
 			let handleA = coordinator.liveHandle(for: tabA.id)!
 
-			RecoveryMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
 				profile: profileHandle,
 				tab: handleA,
@@ -947,8 +951,8 @@ enum WorkspaceRecoverySleepTests {
 			)
 			precondition(coordinator.recoveryState(for: tabA.id) == .crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)))
 
-			RecoveryMockSDK.failNextReload = true
-			RecoveryMockSDK.failNextCreate = true
+			RecoveryFailureOverride.failNextReload = true
+			RecoveryFailureOverride.failNextCreate = true
 			coordinator.reloadItem(tabA.id)
 
 			precondition(coordinator.recoveryState(for: tabA.id) == .crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)),
@@ -1022,12 +1026,11 @@ enum WorkspaceRecoverySleepTests {
 		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("manual-sleep.sqlite"))
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [tabA, tabB], setActiveSpaceID: space.id)
 
-		RecoveryMockSDK.reset()
-		var api = RecoveryMockSDK.makeAPI()
+		let host = makeHost()
 		let previousMainMenu = NSApp.mainMenu
 		defer { NSApp.mainMenu = previousMainMenu }
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(
 				api: pointer,
 				store: store,
@@ -1046,7 +1049,7 @@ enum WorkspaceRecoverySleepTests {
 			)
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			coordinator.activateItem(tabB.id)
 			coordinator.activateItem(tabA.id)
 
@@ -1056,7 +1059,7 @@ enum WorkspaceRecoverySleepTests {
 
 			// 1. Sleeping background tab via sidebar action puts only that tab to sleep without changing active tab.
 			coordinator.sidebarView.model.sleepItem(tabB.id)
-			precondition(RecoveryMockSDK.closedTabs.contains(handleB))
+			precondition(host.closedTabs.contains(handleB))
 			precondition(coordinator.liveHandle(for: tabB.id) == nil)
 			precondition(coordinator.snapshot.items.first(where: { $0.id == tabB.id })?.isSleeping == true)
 			precondition(coordinator.activeItem?.id == tabA.id && coordinator.liveHandle(for: tabA.id) == handleA)
@@ -1084,7 +1087,7 @@ enum WorkspaceRecoverySleepTests {
 				keyCode: 6
 			)!
 			precondition(coordinator.window.performKeyEquivalent(with: sleepKeyEvent))
-			precondition(RecoveryMockSDK.closedTabs.contains(wokenHandleB))
+			precondition(host.closedTabs.contains(wokenHandleB))
 			precondition(coordinator.liveHandle(for: tabB.id) == nil)
 			precondition(coordinator.snapshot.items.first(where: { $0.id == tabB.id })?.isSleeping == true)
 			precondition(coordinator.activeItem?.id == tabA.id,
@@ -1092,7 +1095,7 @@ enum WorkspaceRecoverySleepTests {
 
 			// 3. Sleeping the last remaining live tab detaches the stage cleanly and disables .sleepTab until woken.
 			coordinator.perform(.sleepTab)
-			precondition(RecoveryMockSDK.closedTabs.contains(handleA))
+			precondition(host.closedTabs.contains(handleA))
 			precondition(coordinator.liveHandle(for: tabA.id) == nil)
 			precondition(coordinator.snapshot.items.first(where: { $0.id == tabA.id })?.isSleeping == true)
 			precondition(coordinator.activeItem == nil)
@@ -1170,159 +1173,35 @@ private final class RecoveryMonitorSpyDelegate: TabRecoveryMonitorDelegate {
 	func recoveryStateDidChange(for itemID: UUID) {}
 }
 
-private enum RecoveryMockSDK {
-	struct ScriptCall {
-		let tab: ri_handle
-		let requestID: UInt64
-		let script: String
-	}
-
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 10
-	static var liveTabs: Set<ri_handle> = []
-	static var createdTabs: [ri_handle] = []
-	static var closedTabs: [ri_handle] = []
-	static var reloadedTabs: [ri_handle] = []
-	static var waitedTabs: [ri_handle] = []
-	static var navigations: [(tab: ri_handle, url: String)] = []
-	static var attachedParents: [ri_handle: NSView] = [:]
-	static var evaluatedScripts: [ScriptCall] = []
+private enum RecoveryFailureOverride {
 	static var failNextReload = false
 	static var failNextCreate = false
+	static var baseReload: (@convention(c) (ri_handle, Int32) -> ri_status)?
+	static var baseCreate: (@convention(c) (ri_handle, UnsafePointer<CChar>?, UnsafeMutablePointer<ri_handle>?) -> ri_status)?
 
 	static func reset() {
-		callback = nil
-		context = nil
-		nextHandle = 10
-		liveTabs.removeAll()
-		createdTabs.removeAll()
-		closedTabs.removeAll()
-		reloadedTabs.removeAll()
-		waitedTabs.removeAll()
-		navigations.removeAll()
-		attachedParents.removeAll()
-		evaluatedScripts.removeAll()
 		failNextReload = false
 		failNextCreate = false
+		baseReload = nil
+		baseCreate = nil
 	}
 
-	static func emit(
-		_ type: ri_event_type,
-		profile: ri_handle = 1,
-		tab: ri_handle = 0,
-		code: Int32 = Int32(RI_OK.rawValue),
-		booleanFlag: Int32 = 0,
-		url: String? = nil
-	) {
-		let deliver: (UnsafePointer<CChar>?) -> Void = { urlPtr in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = type
-			event.profile = profile
-			event.tab = tab
-			event.code = code
-			event.boolean_flag = booleanFlag
-			event.url = urlPtr
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-		if let url {
-			url.withCString { deliver($0) }
-		} else {
-			deliver(nil)
-		}
-	}
-
-	static func emitScriptResult(tab: ri_handle, profile: ri_handle, requestID: UInt64, code: Int32 = 0, text: String) {
-		text.withCString { textPtr in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_SCRIPT_RESULT
-			event.profile = profile
-			event.tab = tab
-			event.request_id = requestID
-			event.code = code
-			event.text = textPtr
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.get_info = { info in
-			guard let info else { return RI_INVALID_ARGUMENT }
-			info.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			info.pointee.api_version = RI_API_VERSION_2
-			info.pointee.capabilities = UInt64(RI_CAP_NATIVE_VIEW | RI_CAP_JAVASCRIPT | RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR)
-			return RI_OK
-		}
-		api.set_event_callback = { callback, context in
-			RecoveryMockSDK.callback = callback
-			RecoveryMockSDK.context = context
-			return RI_OK
-		}
-		api.profile_open = { _, outProfile in
-			outProfile?.pointee = 1
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, outSession in
-			outSession?.pointee = 99
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.tab_create = { _, _, outTab in
-			if RecoveryMockSDK.failNextCreate {
-				RecoveryMockSDK.failNextCreate = false
+	static func install(on api: inout ri_api_v2) {
+		baseReload = api.tab_reload
+		baseCreate = api.tab_create
+		api.tab_reload = { handle, ignoreCache in
+			if RecoveryFailureOverride.failNextReload {
+				RecoveryFailureOverride.failNextReload = false
 				return RI_FAILED
 			}
-			let handle = RecoveryMockSDK.nextHandle
-			RecoveryMockSDK.nextHandle += 1
-			RecoveryMockSDK.liveTabs.insert(handle)
-			RecoveryMockSDK.createdTabs.append(handle)
-			outTab?.pointee = handle
-			return RI_OK
+			return RecoveryFailureOverride.baseReload?(handle, ignoreCache) ?? RI_OK
 		}
-		api.tab_close = { handle in
-			precondition(RecoveryMockSDK.liveTabs.contains(handle), "tab_close must target live handle")
-			RecoveryMockSDK.liveTabs.remove(handle)
-			RecoveryMockSDK.closedTabs.append(handle)
-			return RI_OK
-		}
-		api.tab_attach = { handle, viewPtr in
-			if let viewPtr {
-				let view = Unmanaged<NSView>.fromOpaque(viewPtr).takeUnretainedValue()
-				RecoveryMockSDK.attachedParents[handle] = view
-			}
-			return RI_OK
-		}
-		api.tab_detach = { _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_navigate = { handle, urlPtr in
-			let url = urlPtr.map { String(cString: $0) } ?? ""
-			RecoveryMockSDK.navigations.append((handle, url))
-			return RI_OK
-		}
-		api.tab_reload = { handle, _ in
-			if RecoveryMockSDK.failNextReload {
-				RecoveryMockSDK.failNextReload = false
+		api.tab_create = { profile, urlPtr, outTab in
+			if RecoveryFailureOverride.failNextCreate {
+				RecoveryFailureOverride.failNextCreate = false
 				return RI_FAILED
 			}
-			RecoveryMockSDK.reloadedTabs.append(handle)
-			return RI_OK
+			return RecoveryFailureOverride.baseCreate?(profile, urlPtr, outTab) ?? RI_OK
 		}
-		api.tab_wait_for_renderer = { handle in
-			RecoveryMockSDK.waitedTabs.append(handle)
-			return RI_OK
-		}
-		api.tab_evaluate_javascript = { handle, requestID, scriptPtr in
-			let script = scriptPtr.map { String(cString: $0) } ?? ""
-			RecoveryMockSDK.evaluatedScripts.append(ScriptCall(tab: handle, requestID: requestID, script: script))
-			return RI_OK
-		}
-		return api
 	}
 }

@@ -866,19 +866,121 @@ struct LayoutTests {
 		             "faint dark tint composited over light backdrop must resolve to black ink")
 	}
 
+	private static func visibleAttachedTab(in host: TestSDKHost) -> ri_handle? {
+		let visible = host.attachedTabs.filter { host.viewsByTab[$0]?.isHidden == false }
+		precondition(visible.count <= 1, "single-pane stage must have at most one visible attached tab")
+		return visible.first
+	}
+
+	private static func makeFaviconTestPNG(side: Int) -> Data {
+		let bitmap = NSBitmapImageRep(
+			bitmapDataPlanes: nil,
+			pixelsWide: side,
+			pixelsHigh: side,
+			bitsPerSample: 8,
+			samplesPerPixel: 4,
+			hasAlpha: true,
+			isPlanar: false,
+			colorSpaceName: .deviceRGB,
+			bytesPerRow: 0,
+			bitsPerPixel: 0
+		)!
+		let greenColor = BrowserAppearance.resolveDeviceRGB(.systemGreen)
+		for x in 0..<side {
+			for y in 0..<side {
+				bitmap.setColor(greenColor, atX: x, y: y)
+			}
+		}
+		return bitmap.representation(using: .png, properties: [:])!
+	}
+
+	private static func completeFaviconQuery(
+		on host: TestSDKHost,
+		query: TestSDKHost.FaviconQueryCall,
+		png: Data?,
+		iconURL: String?
+	) {
+		guard let (callback, context) = host.faviconCallbacks[query.session] else {
+			preconditionFailure("missing favicon callback for session \(query.session)")
+		}
+		let data = png ?? Data()
+		let icon = iconURL ?? ""
+		data.withUnsafeBytes { bytes in
+			query.pageURL.withCString { page in
+				icon.withCString { iconName in
+					var result = ri_favicon_result()
+					result.struct_size = UInt32(MemoryLayout<ri_favicon_result>.size)
+					result.session = query.session
+					result.request_id = query.requestID
+					result.page_url = page
+					result.icon_url = iconName
+					result.png = data.isEmpty ? nil : bytes.bindMemory(to: UInt8.self).baseAddress
+					result.png_size = data.count
+					result.found = data.isEmpty ? 0 : 1
+					withUnsafePointer(to: &result) { callback(context, $0) }
+				}
+			}
+		}
+	}
+
+	private static func emitContextMenu(
+		on host: TestSDKHost,
+		profile: ri_handle,
+		tab: ri_handle,
+		reqID: UInt64,
+		x: Int32 = 100,
+		y: Int32 = 100,
+		linkURL: String = "",
+		srcURL: String = "",
+		selectionText: String = "",
+		isEditable: Bool = false
+	) {
+		linkURL.withCString { link in
+			srcURL.withCString { src in
+				selectionText.withCString { sel in
+					var data = ri_context_menu_data()
+					data.x = x
+					data.y = y
+					data.link_url = link.pointee == 0 ? nil : link
+					data.src_url = src.pointee == 0 ? nil : src
+					data.selection_text = sel.pointee == 0 ? nil : sel
+					var flags: UInt64 = 0
+					if isEditable {
+						flags |= UInt64(RI_CONTEXT_FLAG_EDITABLE | RI_CONTEXT_FLAG_CAN_UNDO |
+						                RI_CONTEXT_FLAG_CAN_REDO | RI_CONTEXT_FLAG_CAN_CUT |
+						                RI_CONTEXT_FLAG_CAN_COPY | RI_CONTEXT_FLAG_CAN_PASTE)
+					} else if !selectionText.isEmpty {
+						flags |= UInt64(RI_CONTEXT_FLAG_CAN_COPY)
+					}
+					data.flags = flags
+
+					withUnsafePointer(to: &data) { dataPtr in
+						host.emitEvent { event in
+							event.type = RI_CONTEXT_MENU_REQUESTED
+							event.profile = profile
+							event.tab = tab
+							event.request_id = reqID
+							event.context_menu = dataPtr
+						}
+					}
+				}
+			}
+		}
+	}
+
 	static func testClosingTabs() {
 		for count in 1...3 {
 			for selected in 0..<count {
 				for closed in 0..<count {
 					for route in 0...2 {
 						if route == 1 && selected != closed { continue }
-						MockSessionSDK.reset()
-						var api = MockSessionSDK.makeAPI()
-						withUnsafePointer(to: &api) { pointer in
+						let host = TestSDKHost()
+						host.withAPI { pointer in
 							let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 							defer { session.stop() }
-							MockSessionSDK.emit(RI_PROFILE_READY)
-							for _ in 0..<count { MockSessionSDK.openTab() }
+							let profile = host.openedProfiles.first!.handle
+							host.emitProfileReady(profile)
+							for _ in 0..<count { host.emitPopupCreated(profile: profile, url: "") }
 							let itemIDs = session.displayedItems.map(\.id)
 							let handles = itemIDs.map { session.liveHandle(for: $0)! }
 							session.sidebarSelectItem(itemIDs[selected])
@@ -888,22 +990,22 @@ struct LayoutTests {
 							let closedHandle = remainingHandles.remove(at: closed)
 							let next = TabSelection.afterClosing(closed, active: selected, remaining: remainingHandles.count)
 							let expected = next.map { remainingHandles[$0] }
-							MockSessionSDK.detached.removeAll()
+							host.resetRecordedCalls()
 							switch route {
 							case 0: session.sidebarCloseItem(closedID)
 							case 1: session.perform(.closeTab())
-							default: MockSessionSDK.emit(RI_CLOSE_REQUESTED, tab: closedHandle)
+							default: host.emit(RI_CLOSE_REQUESTED, profile: profile, tab: closedHandle)
 							}
-							precondition(MockSessionSDK.live == Set(remainingHandles), "each close path must remove exactly the requested handle")
-							precondition(MockSessionSDK.attached == expected, "closing active and background tabs must retain the correct attachment")
-							precondition(MockSessionSDK.detached.isEmpty, "closing must not detach a destroyed tab or an unrelated background tab")
+							precondition(host.liveTabs == Set(remainingHandles), "each close path must remove exactly the requested handle")
+							precondition(visibleAttachedTab(in: host) == expected, "closing active and background tabs must retain the correct attachment")
+							precondition(host.detachCalls.isEmpty, "closing must not detach a destroyed tab or an unrelated background tab")
 							session.perform(.reload())
-							precondition(MockSessionSDK.reloaded == expected, "commands must target the surviving active handle after index changes")
-							MockSessionSDK.emit(RI_CLOSE_REQUESTED, tab: closedHandle)
+							precondition(host.reloadedCalls.last?.tab == expected, "commands must target the surviving active handle after index changes")
+							host.emit(RI_CLOSE_REQUESTED, profile: profile, tab: closedHandle)
 							let staleID = UUID()
 							session.sidebarCloseItem(staleID)
 							session.sidebarSelectItem(staleID)
-							precondition(MockSessionSDK.attached == expected && MockSessionSDK.live == Set(remainingHandles),
+							precondition(visibleAttachedTab(in: host) == expected && host.liveTabs == Set(remainingHandles),
 							             "stale close events and unknown item IDs must leave the session unchanged")
 						}
 					}
@@ -913,54 +1015,56 @@ struct LayoutTests {
 	}
 
 	static func testFailedTabClose() {
-		MockSessionSDK.reset()
-		var api = MockSessionSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
-			MockSessionSDK.emit(RI_PROFILE_READY)
-			MockSessionSDK.openTab()
+			let profile = host.openedProfiles.first!.handle
+			host.emitProfileReady(profile)
+			let tabHandle = host.emitPopupCreated(profile: profile, url: "")
 			let tabID = session.displayedItems[0].id
-			MockSessionSDK.failNextClose = true
+			host.failNextTabClose = true
 			session.sidebarCloseItem(tabID)
 			session.perform(.reload())
-			precondition(MockSessionSDK.live == [2] && MockSessionSDK.attached == 2 && MockSessionSDK.reloaded == 2,
+			precondition(host.liveTabs == [tabHandle] && visibleAttachedTab(in: host) == tabHandle && host.reloadedCalls.last?.tab == tabHandle,
 			             "a failed SDK close must retain the active tab and its attachment")
 			session.perform(.closeTab())
-			precondition(MockSessionSDK.live.isEmpty && MockSessionSDK.attached == nil,
+			precondition(host.liveTabs.isEmpty && visibleAttachedTab(in: host) == nil,
 			             "retrying a failed close must still close the intended tab")
 		}
 	}
 
 	static func testTabReordering() {
-		MockSessionSDK.reset()
-		var api = MockSessionSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
-			MockSessionSDK.emit(RI_PROFILE_READY)
-			for _ in 0..<3 { MockSessionSDK.openTab() }
+			let profile = host.openedProfiles.first!.handle
+			host.emitProfileReady(profile)
+			let h0 = host.emitPopupCreated(profile: profile, url: "")
+			let h1 = host.emitPopupCreated(profile: profile, url: "")
+			let h2 = host.emitPopupCreated(profile: profile, url: "")
 			let itemIDs = session.displayedItems.map(\.id)
 			let id0 = itemIDs[0]
 			let id1 = itemIDs[1]
 			let id2 = itemIDs[2]
-			MockSessionSDK.detached.removeAll()
+			host.resetRecordedCalls()
 			session.sidebarMoveItem(id0, before: nil)
 			session.perform(.reload())
-			precondition(MockSessionSDK.reloaded == 4 && MockSessionSDK.attached == 4 && MockSessionSDK.detached.isEmpty,
+			precondition(host.reloadedCalls.last?.tab == h2 && visibleAttachedTab(in: host) == h2 && host.detachCalls.isEmpty,
 			             "reordering must preserve the active contents without detaching it")
 			precondition(session.displayedItems.map(\.id) == [id1, id2, id0], "moving to the end must update sidebar order")
 			session.sidebarSelectItem(session.displayedItems[2].id)
-			precondition(MockSessionSDK.attached == 2, "selecting moved item at end must attach its handle")
+			precondition(visibleAttachedTab(in: host) == h0, "selecting moved item at end must attach its handle")
 			session.sidebarMoveItem(id0, before: id1)
 			precondition(session.displayedItems.map(\.id) == [id0, id1, id2], "moving upward must place the item before the requested target")
 			session.sidebarSelectItem(session.displayedItems[0].id)
-			precondition(MockSessionSDK.attached == 2, "selecting reordered first item must attach handle 2")
+			precondition(visibleAttachedTab(in: host) == h0, "selecting reordered first item must attach its handle")
 			session.sidebarMoveItem(id0, before: UUID())
 			session.sidebarMoveItem(UUID(), before: id0)
 			session.sidebarMoveItem(id0, before: id0)
 			session.sidebarCloseItem(session.displayedItems[0].id)
-			precondition(!MockSessionSDK.live.contains(2) && MockSessionSDK.attached == 3,
+			precondition(!host.liveTabs.contains(h0) && visibleAttachedTab(in: host) == h1,
 			             "closing after reorder must close the intended handle and select its neighbor")
 		}
 	}
@@ -1039,13 +1143,14 @@ struct LayoutTests {
 	}
 
 	static func testFaviconDelivery() {
-		MockSessionSDK.reset()
-		var api = MockSessionSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
-			MockSessionSDK.emit(RI_PROFILE_READY)
-			for _ in 0..<2 { MockSessionSDK.openTab() }
+			let profile = host.openedProfiles.first!.handle
+			host.emitProfileReady(profile)
+			let h0 = host.emitPopupCreated(profile: profile, url: "")
+			let h1 = host.emitPopupCreated(profile: profile, url: "")
 			let id0 = session.displayedItems[0].id
 			let id1 = session.displayedItems[1].id
 			let window = NSApp.windows.first { $0.delegate === session }!
@@ -1057,7 +1162,7 @@ struct LayoutTests {
 			let blueColor = BrowserAppearance.resolveDeviceRGB(.systemBlue)
 			for x in 0..<2 { for y in 0..<2 { bitmap.setColor(blueColor, atX: x, y: y) } }
 			var png = bitmap.representation(using: .png, properties: [:])!
-			MockSessionSDK.emitFavicon(png, tab: 2)
+			host.emitFaviconChanged(profile: profile, tab: h0, pngData: png)
 			png.resetBytes(in: 0..<png.count)
 			let image = model.todayNodes[0].favicon!
 			precondition(image.size.width == 2 && model.snapshot.locationFavicon == nil,
@@ -1066,24 +1171,23 @@ struct LayoutTests {
 			precondition(model.snapshot.locationFavicon === image,
 			             "selecting a tab must show its SDK favicon in the address capsule")
 			session.sidebarCloseItem(id0)
-			MockSessionSDK.emitFavicon(Data(), tab: 2)
+			host.emitFaviconChanged(profile: profile, tab: h0, pngData: Data())
 			precondition(model.todayNodes.count == 1 && model.todayNodes[0].id == id1 && model.todayNodes[0].favicon == nil,
 			             "late favicon events for closed handles must not change the next tab")
-			MockSessionSDK.emitFavicon(bitmap.representation(using: .png, properties: [:])!, tab: 3)
+			host.emitFaviconChanged(profile: profile, tab: h1, pngData: bitmap.representation(using: .png, properties: [:])!)
 			precondition(model.snapshot.locationFavicon != nil, "active-tab favicon updates must reach the address capsule")
-			MockSessionSDK.emitFavicon(Data(), tab: 3)
+			host.emitFaviconChanged(profile: profile, tab: h1, pngData: Data())
 			precondition(model.todayNodes[0].favicon == nil && model.snapshot.locationFavicon == nil,
 			             "clearing a favicon must update both the tab and address capsule")
 		}
 	}
 
 	static func testFaviconStore() {
-		MockFaviconSDK.reset()
-		var api = MockFaviconSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let store = FaviconStore(api: pointer, profile: 1)
 			store.open()
-			let png = MockFaviconSDK.png
+			let png = makeFaviconTestPNG(side: 2)
 			let first = store.ingest(png, pageURL: "https://a.example/page#section",
 			                         iconURL: "https://a.example/icon.png")
 			let second = store.ingest(png, pageURL: "https://b.example/",
@@ -1098,7 +1202,7 @@ struct LayoutTests {
 			             "an empty path must normalize to the repository URL form")
 			precondition(FaviconStore.canonicalURL("https://example.com:443/a") == "https://example.com/a",
 			             "a default HTTPS port must not split page identity")
-			let updated = store.ingest(MockFaviconSDK.alternatePNG,
+			let updated = store.ingest(makeFaviconTestPNG(side: 3),
 			                           pageURL: "https://a.example/page",
 			                           iconURL: "https://a.example/icon.png")
 			precondition(updated != nil && updated !== first && updated?.size.width == 3,
@@ -1117,20 +1221,22 @@ struct LayoutTests {
 	}
 
 	static func testFaviconQuery() {
-		MockFaviconSDK.reset()
-		var api = MockFaviconSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let store = FaviconStore(api: pointer, profile: 1)
 			store.open()
 			var images: [NSImage?] = []
 			store.requestImage(forPageURL: "https://history.example/page") { images.append($0) }
 			store.requestImage(forPageURL: "https://history.example/page") { images.append($0) }
-			precondition(MockFaviconSDK.queries.count == 1,
+			precondition(host.faviconQueries.count == 1,
 			             "concurrent lookups for one page must share one SDK request")
 			precondition(images.isEmpty, "a cache miss must not complete before the SDK response")
-			let request = MockFaviconSDK.queries[0].0
-			MockFaviconSDK.complete(request: request, pageURL: "https://history.example/page",
-			                        png: MockFaviconSDK.png, iconURL: "https://history.example/icon.png")
+			completeFaviconQuery(
+				on: host,
+				query: host.faviconQueries[0],
+				png: makeFaviconTestPNG(side: 2),
+				iconURL: "https://history.example/icon.png"
+			)
 			precondition(images.count == 2 && images[0] != nil && images[0] === images[1],
 			             "all callers waiting on one page must receive the shared image")
 			precondition(store.image(forPageURL: "https://history.example/page") === images[0],
@@ -1141,52 +1247,57 @@ struct LayoutTests {
 				miss = $0
 				missCompleted = true
 			}
-			precondition(MockFaviconSDK.queries.count == 2 && !missCompleted,
+			precondition(host.faviconQueries.count == 2 && !missCompleted,
 			             "a new page must issue a lookup without an immediate result")
-			MockFaviconSDK.complete(request: MockFaviconSDK.queries[1].0,
-			                        pageURL: "https://missing.example/", png: nil, iconURL: nil)
+			completeFaviconQuery(
+				on: host,
+				query: host.faviconQueries[1],
+				png: nil,
+				iconURL: nil
+			)
 			precondition(missCompleted && miss == nil, "an empty SDK result must be reported as a miss")
 			var repeatCompleted = false
 			store.requestImage(forPageURL: "https://missing.example/") {
 				precondition($0 == nil, "the negative cache must keep returning a miss")
 				repeatCompleted = true
 			}
-			precondition(repeatCompleted && MockFaviconSDK.queries.count == 2,
+			precondition(repeatCompleted && host.faviconQueries.count == 2,
 			             "a recent miss must not query Chromium again")
 			store.close()
 		}
 	}
 
 	static func testNavigationState() {
-		MockSessionSDK.reset()
-		var api = MockSessionSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
-			MockSessionSDK.emit(RI_PROFILE_READY)
+			let profile = host.openedProfiles.first!.handle
+			host.emitProfileReady(profile)
 			let window = NSApp.windows.first { $0.delegate === session }!
 			let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
 			precondition(!model.snapshot.hasActiveLiveTab && !model.snapshot.canGoBack && !model.snapshot.canGoForward)
-			for _ in 0..<2 { MockSessionSDK.openTab() }
+			let h0 = host.emitPopupCreated(profile: profile, url: "")
+			_ = host.emitPopupCreated(profile: profile, url: "")
 			let id0 = session.displayedItems[0].id
 			let id1 = session.displayedItems[1].id
-			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_BACK | RI_NAV_IS_LOADING))
+			host.emit(RI_NAV_STATE_CHANGED, profile: profile, tab: h0, code: Int32(RI_NAV_CAN_GO_BACK | RI_NAV_IS_LOADING))
 			precondition(!model.snapshot.canGoBack && !model.snapshot.isLoading,
 			             "background navigation must not change the active tab's controls")
 			session.sidebarSelectItem(id0)
 			precondition(model.snapshot.canGoBack && !model.snapshot.canGoForward && model.snapshot.isLoading,
 			             "switching tabs must restore that tab's history and loading state")
 			model.perform(.stop())
-			precondition(MockSessionSDK.stopped == 2, "the loading control must stop the active tab")
-			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_FORWARD))
+			precondition(host.stoppedTabs.last == h0, "the loading control must stop the active tab")
+			host.emit(RI_NAV_STATE_CHANGED, profile: profile, tab: h0, code: Int32(RI_NAV_CAN_GO_FORWARD))
 			precondition(!model.snapshot.canGoBack && model.snapshot.canGoForward && !model.snapshot.isLoading,
 			             "returning to the first history entry must disable Back and enable Forward")
-			MockSessionSDK.emit(RI_NAVIGATION_STARTED, tab: 2)
+			host.emit(RI_NAVIGATION_STARTED, profile: profile, tab: h0)
 			precondition(model.snapshot.isLoading)
-			MockSessionSDK.emit(RI_NAVIGATION_FINISHED, tab: 2)
+			host.emit(RI_NAVIGATION_FINISHED, profile: profile, tab: h0)
 			precondition(!model.snapshot.isLoading)
 			session.sidebarCloseItem(id0)
-			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_BACK))
+			host.emit(RI_NAV_STATE_CHANGED, profile: profile, tab: h0, code: Int32(RI_NAV_CAN_GO_BACK))
 			precondition(model.snapshot.activeItemID == id1 && model.snapshot.hasActiveLiveTab && !model.snapshot.canGoBack && !model.snapshot.canGoForward,
 			             "late events for closed tabs must not enable the surviving tab's controls")
 			session.sidebarCloseItem(id1)
@@ -1351,12 +1462,12 @@ struct LayoutTests {
 		precondition(BrowserCommand.quit.scope == .application)
 		precondition(BrowserCommand.reload().scope == .tab)
 
-		MockSessionSDK.reset()
-		var api = MockSessionSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
-			MockSessionSDK.emit(RI_PROFILE_READY)
+			let profile = host.openedProfiles.first!.handle
+			host.emitProfileReady(profile)
 
 			precondition(NSApp.mainMenu != nil, "coordinator must install NSApp.mainMenu")
 			let mainMenu = NSApp.mainMenu!
@@ -1405,7 +1516,7 @@ struct LayoutTests {
 			precondition(!validate(.reloadIgnoringCache()), "Force Reload requires an open tab")
 			precondition(!validate(.selectNextTab), "Switching tabs requires two open tabs")
 
-			MockSessionSDK.openTab()
+			let h0 = host.emitPopupCreated(profile: profile, url: "")
 			session.sidebarSelectItem(session.displayedItems[0].id)
 			precondition(validate(.closeTab()))
 			precondition(validate(.reload()))
@@ -1418,78 +1529,101 @@ struct LayoutTests {
 			precondition(window.performKeyEquivalent(with: makeEvent("l", .command, 37)))
 			precondition(!layout.commandBar.isHidden)
 			precondition(window.performKeyEquivalent(with: makeEvent("w", .command, 13)))
-			precondition(layout.commandBar.isHidden && MockSessionSDK.live == [2],
+			precondition(layout.commandBar.isHidden && host.liveTabs == [h0],
 			             "Close Tab must dismiss the open command bar and keep the current tab")
 
-			MockSessionSDK.openTab()
+			let h1 = host.emitPopupCreated(profile: profile, url: "")
 			precondition(validate(.selectNextTab))
 			precondition(validate(.selectPreviousTab))
-			layout.sidebar.model.perform(.reload(2))
-			precondition(MockSessionSDK.reloaded == 2 && MockSessionSDK.attached == 3,
+			layout.sidebar.model.perform(.reload(EngineTabHandle(rawValue: h0)))
+			precondition(host.reloadedCalls.last == TestSDKHost.ReloadCall(tab: h0, ignoreCache: false)
+			             && visibleAttachedTab(in: host) == h1,
 			             "Reloading a sidebar tab must target its row while preserving selection")
-			layout.sidebar.model.perform(.closeTab(99))
-			precondition(MockSessionSDK.live == [2, 3],
+			layout.sidebar.model.perform(.closeTab(EngineTabHandle(rawValue: h1 + 99)))
+			precondition(host.liveTabs == [h0, h1],
 			             "A stale sidebar action must not close the selected tab")
 
-			precondition(MockSessionSDK.attached == 3, "second tab selected on popup")
+			precondition(visibleAttachedTab(in: host) == h1, "second tab selected on popup")
 			session.perform(.selectNextTab)
-			precondition(MockSessionSDK.attached == 2, "cycling next wrapped to first tab")
+			precondition(visibleAttachedTab(in: host) == h0, "cycling next wrapped to first tab")
 			session.perform(.selectNextTab)
-			precondition(MockSessionSDK.attached == 3, "cycling next moved to second tab")
+			precondition(visibleAttachedTab(in: host) == h1, "cycling next moved to second tab")
 			session.perform(.selectPreviousTab)
-			precondition(MockSessionSDK.attached == 2, "cycling prev wrapped back to first tab")
+			precondition(visibleAttachedTab(in: host) == h0, "cycling prev wrapped back to first tab")
 
 			let forceReload = menuItem(.reloadIgnoringCache())
 			precondition(NSApp.sendAction(forceReload.action!, to: forceReload.target, from: forceReload))
-			precondition(MockSessionSDK.reloaded == 2 && MockSessionSDK.reloadedFlags == 1, "force reload must pass mode 1")
+			precondition(host.reloadedCalls.last == TestSDKHost.ReloadCall(tab: h0, ignoreCache: true), "force reload must pass mode 1")
 		}
 	}
 
 	static func testContextMenuHandling() {
-		MockSessionSDK.reset()
-		var api = MockSessionSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		var dismissedMenus: [TestSDKHost.ContextMenuDismissCall] = []
+		var nextNewTabOnExecute: ri_handle?
+		var executedMenus: [TestSDKHost.ContextMenuExecuteCall] = []
+		host.onTabContextMenuDismiss = { call in
+			dismissedMenus.append(call)
+			return RI_OK
+		}
+		host.onTabContextMenuExecute = { call, outTab in
+			executedMenus.append(call)
+			if call.action == RI_CONTEXT_ACTION_DYNAMIC {
+				outTab?.pointee = call.tab
+				return RI_OK
+			}
+			if call.action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB ||
+			   call.action == RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB ||
+			   call.action == RI_CONTEXT_ACTION_SEARCH_WEB,
+			   let newHandle = nextNewTabOnExecute {
+				host.registerLiveTab(newHandle)
+				outTab?.pointee = newHandle
+			}
+			return RI_OK
+		}
+		host.withAPI { pointer in
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
-			MockSessionSDK.emit(RI_PROFILE_READY)
+			let profile = host.openedProfiles.first!.handle
+			host.emitProfileReady(profile)
 
-			MockSessionSDK.emitContextMenu(tab: 99, reqID: 1001, linkURL: "https://example.com")
-			precondition(MockSessionSDK.contextMenuDismissed?.0 == 99 && MockSessionSDK.contextMenuDismissed?.1 == 1001,
+			emitContextMenu(on: host, profile: profile, tab: 99, reqID: 1001, linkURL: "https://example.com")
+			precondition(dismissedMenus.last == TestSDKHost.ContextMenuDismissCall(tab: 99, requestID: 1001),
 			             "context menu on non-active tab must be dismissed immediately")
 
-			MockSessionSDK.openTab()
+			let h0 = host.emitPopupCreated(profile: profile, url: "")
 			session.sidebarSelectItem(session.displayedItems[0].id)
 			let window = NSApp.windows.first { $0.delegate === session } as! ArcWindow
 			let layout = window.contentView as! ArcLayoutContainerView
 			session.perform(.editLocation)
 			precondition(!layout.commandBar.isHidden)
-			MockSessionSDK.emitContextMenu(tab: 2, reqID: 1002, srcURL: "https://example.com/a.png")
-			precondition(MockSessionSDK.contextMenuDismissed?.0 == 2 && MockSessionSDK.contextMenuDismissed?.1 == 1002,
+			emitContextMenu(on: host, profile: profile, tab: h0, reqID: 1002, srcURL: "https://example.com/a.png")
+			precondition(dismissedMenus.last == TestSDKHost.ContextMenuDismissCall(tab: h0, requestID: 1002),
 			             "context menu requested while command bar is open must be dismissed immediately")
 			session.perform(.closeTab())
 			precondition(layout.commandBar.isHidden)
 
-			MockSessionSDK.newTabOnExecute = 10
+			nextNewTabOnExecute = 10
 			var execOutTab: ri_handle = 0
-			let execStatus = pointer.pointee.tab_context_menu_execute?(2, 1003, RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB, 0, &execOutTab) ?? RI_FAILED
-			precondition(execStatus == RI_OK && execOutTab == 10 && MockSessionSDK.live.contains(10),
+			let execStatus = pointer.pointee.tab_context_menu_execute?(h0, 1003, RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB, 0, &execOutTab) ?? RI_FAILED
+			precondition(execStatus == RI_OK && execOutTab == 10 && host.liveTabs.contains(10),
 			             "executing OPEN_LINK_NEW_TAB must create and return new tab handle")
 
-			MockSessionSDK.newTabOnExecute = 11
+			nextNewTabOnExecute = 11
 			var imageOutTab: ri_handle = 0
-			let imageStatus = pointer.pointee.tab_context_menu_execute?(2, 1004, RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB, 0, &imageOutTab) ?? RI_FAILED
-			precondition(imageStatus == RI_OK && imageOutTab == 11 && MockSessionSDK.live.contains(11),
+			let imageStatus = pointer.pointee.tab_context_menu_execute?(h0, 1004, RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB, 0, &imageOutTab) ?? RI_FAILED
+			precondition(imageStatus == RI_OK && imageOutTab == 11 && host.liveTabs.contains(11),
 			             "executing OPEN_IMAGE_NEW_TAB must create and return new tab handle")
 
-			MockSessionSDK.newTabOnExecute = 12
+			nextNewTabOnExecute = 12
 			var searchOutTab: ri_handle = 0
-			let searchStatus = pointer.pointee.tab_context_menu_execute?(2, 1005, RI_CONTEXT_ACTION_SEARCH_WEB, 0, &searchOutTab) ?? RI_FAILED
-			precondition(searchStatus == RI_OK && searchOutTab == 12 && MockSessionSDK.live.contains(12),
+			let searchStatus = pointer.pointee.tab_context_menu_execute?(h0, 1005, RI_CONTEXT_ACTION_SEARCH_WEB, 0, &searchOutTab) ?? RI_FAILED
+			precondition(searchStatus == RI_OK && searchOutTab == 12 && host.liveTabs.contains(12),
 			             "executing SEARCH_WEB must create and return search tab handle")
 
 			var dynOutTab: ri_handle = 0
-			let dynStatus = pointer.pointee.tab_context_menu_execute?(2, 1006, RI_CONTEXT_ACTION_DYNAMIC, 9001, &dynOutTab) ?? RI_FAILED
-			precondition(dynStatus == RI_OK && MockSessionSDK.dynamicMenuExecuted?.2 == 9001,
+			let dynStatus = pointer.pointee.tab_context_menu_execute?(h0, 1006, RI_CONTEXT_ACTION_DYNAMIC, 9001, &dynOutTab) ?? RI_FAILED
+			precondition(dynStatus == RI_OK && executedMenus.last?.dynamicCommandID == 9001,
 			             "executing dynamic context menu action must forward command id")
 		}
 	}
@@ -1547,280 +1681,5 @@ struct LayoutTests {
 		handle.isHidden = true
 		precondition(!handle.isDragging && !container.presentation.interacting,
 		             "hiding sidebar resize handle mid-drag must clear drag state")
-	}
-}
-
-private enum MockSessionSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var live: Set<ri_handle> = []
-	static var nextHandle: ri_handle = 2
-	static var attached: ri_handle?
-	static var reloaded: ri_handle?
-	static var reloadedFlags: Int32 = 0
-	static var stopped: ri_handle?
-	static var detached: [ri_handle] = []
-	static var failNextClose = false
-	static var contextMenuExecuted: (ri_handle, UInt64, ri_context_menu_action)?
-	static var dynamicMenuExecuted: (ri_handle, UInt64, Int32)?
-	static var contextMenuDismissed: (ri_handle, UInt64)?
-	static var newTabOnExecute: ri_handle?
-
-	static func reset() {
-		callback = nil
-		context = nil
-		live.removeAll()
-		nextHandle = 2
-		attached = nil
-		reloaded = nil
-		reloadedFlags = 0
-		stopped = nil
-		detached.removeAll()
-		failNextClose = false
-		contextMenuExecuted = nil
-		dynamicMenuExecuted = nil
-		contextMenuDismissed = nil
-		newTabOnExecute = nil
-	}
-
-	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = type
-		event.profile = 1
-		event.tab = tab
-		event.code = code
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func emitFavicon(_ data: Data, tab: ri_handle) {
-		data.withUnsafeBytes { bytes in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_FAVICON_CHANGED
-			event.profile = 1
-			event.tab = tab
-			event.favicon_png = bytes.bindMemory(to: UInt8.self).baseAddress
-			event.favicon_png_size = bytes.count
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func openTab() {
-		let handle = nextHandle
-		nextHandle += 1
-		live.insert(handle)
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_POPUP_CREATED
-		event.profile = 1
-		event.related_tab = handle
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.set_event_callback = { callback, context in
-			MockSessionSDK.callback = callback
-			MockSessionSDK.context = context
-			return RI_OK
-		}
-		api.profile_open = { _, profile in profile?.pointee = 1; return RI_OK }
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, session in session?.pointee = 99; return RI_OK }
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.tab_create = { _, _, tab in
-			let handle = MockSessionSDK.nextHandle
-			MockSessionSDK.nextHandle += 1
-			MockSessionSDK.live.insert(handle)
-			tab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { handle in
-			precondition(MockSessionSDK.live.contains(handle), "the SDK must not close an already destroyed handle")
-			if MockSessionSDK.failNextClose {
-				MockSessionSDK.failNextClose = false
-				return RI_FAILED
-			}
-			MockSessionSDK.live.remove(handle)
-			if MockSessionSDK.attached == handle { MockSessionSDK.attached = nil }
-			return RI_OK
-		}
-		api.tab_attach = { handle, _ in
-			precondition(MockSessionSDK.live.contains(handle), "only live handles may be attached")
-			MockSessionSDK.attached = handle
-			return RI_OK
-		}
-		api.tab_detach = { handle in
-			precondition(MockSessionSDK.live.contains(handle), "destroyed handles must not be detached")
-			MockSessionSDK.detached.append(handle)
-			if MockSessionSDK.attached == handle { MockSessionSDK.attached = nil }
-			return RI_OK
-		}
-		api.tab_focus = { handle in
-			precondition(MockSessionSDK.live.contains(handle), "only live handles may be focused")
-			return RI_OK
-		}
-		api.tab_reload = { handle, flags in
-			precondition(MockSessionSDK.live.contains(handle), "commands must not target destroyed handles")
-			MockSessionSDK.reloaded = handle
-			MockSessionSDK.reloadedFlags = flags
-			return RI_OK
-		}
-		api.tab_stop = { handle in
-			precondition(MockSessionSDK.live.contains(handle), "stop must target a live handle")
-			MockSessionSDK.stopped = handle
-			return RI_OK
-		}
-		api.tab_context_menu_execute = { tab, reqID, action, dynamicID, outTab in
-			MockSessionSDK.contextMenuExecuted = (tab, reqID, action)
-			if action == RI_CONTEXT_ACTION_DYNAMIC {
-				MockSessionSDK.dynamicMenuExecuted = (tab, reqID, dynamicID)
-				outTab?.pointee = tab
-				return RI_OK
-			}
-			if action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB ||
-			   action == RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB ||
-			   action == RI_CONTEXT_ACTION_SEARCH_WEB {
-				let handle = MockSessionSDK.newTabOnExecute ?? MockSessionSDK.nextHandle
-				if MockSessionSDK.newTabOnExecute == nil {
-					MockSessionSDK.nextHandle += 1
-				}
-				MockSessionSDK.live.insert(handle)
-				outTab?.pointee = handle
-			}
-			return RI_OK
-		}
-		api.tab_context_menu_dismiss = { tab, reqID in
-			MockSessionSDK.contextMenuDismissed = (tab, reqID)
-			return RI_OK
-		}
-		api.tab_execute_edit_command = { tab, cmd in
-			return RI_OK
-		}
-		return api
-	}
-
-	static func emitContextMenu(tab: ri_handle, reqID: UInt64, x: Int32 = 100, y: Int32 = 100,
-	                            linkURL: String = "", srcURL: String = "",
-	                            selectionText: String = "", isEditable: Bool = false) {
-		linkURL.withCString { link in
-			srcURL.withCString { src in
-				selectionText.withCString { sel in
-					var data = ri_context_menu_data()
-					data.x = x
-					data.y = y
-					data.link_url = link.pointee == 0 ? nil : link
-					data.src_url = src.pointee == 0 ? nil : src
-					data.selection_text = sel.pointee == 0 ? nil : sel
-					var flags: UInt64 = 0
-					if isEditable {
-						flags |= UInt64(RI_CONTEXT_FLAG_EDITABLE | RI_CONTEXT_FLAG_CAN_UNDO |
-						                RI_CONTEXT_FLAG_CAN_REDO | RI_CONTEXT_FLAG_CAN_CUT |
-						                RI_CONTEXT_FLAG_CAN_COPY | RI_CONTEXT_FLAG_CAN_PASTE)
-					} else if !selectionText.isEmpty {
-						flags |= UInt64(RI_CONTEXT_FLAG_CAN_COPY)
-					}
-					data.flags = flags
-
-					var event = ri_event()
-					event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-					event.type = RI_CONTEXT_MENU_REQUESTED
-					event.profile = 1
-					event.tab = tab
-					event.request_id = reqID
-					withUnsafePointer(to: &data) { dataPtr in
-						event.context_menu = dataPtr
-						withUnsafePointer(to: &event) { eventPtr in
-							callback?(context, eventPtr)
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-private enum MockFaviconSDK {
-	static var callback: ri_favicon_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var queries: [(UInt64, String)] = []
-	static var closed = false
-	static let session: ri_handle = 7
-
-	static let png = makePNG(side: 2)
-	static let alternatePNG = makePNG(side: 3)
-
-	private static func makePNG(side: Int) -> Data {
-		let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
-		                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-		                              isPlanar: false, colorSpaceName: .deviceRGB,
-		                              bytesPerRow: 0, bitsPerPixel: 0)!
-		let greenColor = BrowserAppearance.resolveDeviceRGB(.systemGreen)
-		for x in 0..<side {
-			for y in 0..<side {
-				bitmap.setColor(greenColor, atX: x, y: y)
-			}
-		}
-		return bitmap.representation(using: .png, properties: [:])!
-	}
-
-	static func reset() {
-		callback = nil
-		context = nil
-		queries.removeAll()
-		closed = false
-	}
-
-	static func complete(request: UInt64, pageURL: String, png: Data?, iconURL: String?) {
-		let data = png ?? Data()
-		let icon = iconURL ?? ""
-		data.withUnsafeBytes { bytes in
-			pageURL.withCString { page in
-				icon.withCString { iconName in
-					var result = ri_favicon_result()
-					result.struct_size = UInt32(MemoryLayout<ri_favicon_result>.size)
-					result.session = session
-					result.request_id = request
-					result.page_url = page
-					result.icon_url = iconName
-					result.png = data.isEmpty ? nil : bytes.bindMemory(to: UInt8.self).baseAddress
-					result.png_size = data.count
-					result.found = data.isEmpty ? 0 : 1
-					withUnsafePointer(to: &result) { callback?(context, $0) }
-				}
-			}
-		}
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.favicon_open = { _, callback, context, session in
-			MockFaviconSDK.callback = callback
-			MockFaviconSDK.context = context
-			session?.pointee = MockFaviconSDK.session
-			return RI_OK
-		}
-		api.favicon_close = { handle in
-			guard handle == MockFaviconSDK.session else { return RI_INVALID_HANDLE }
-			MockFaviconSDK.closed = true
-			MockFaviconSDK.callback = nil
-			MockFaviconSDK.context = nil
-			return RI_OK
-		}
-		api.favicon_query = { handle, request, pageURL in
-			guard handle == MockFaviconSDK.session, let pageURL else { return RI_INVALID_HANDLE }
-			MockFaviconSDK.queries.append((request, String(cString: pageURL)))
-			return RI_OK
-		}
-		api.favicon_cancel = { handle in
-			handle == MockFaviconSDK.session ? RI_OK : RI_INVALID_HANDLE
-		}
-		return api
 	}
 }

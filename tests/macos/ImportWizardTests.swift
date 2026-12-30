@@ -74,19 +74,6 @@ enum ImportWizardTests {
 		)
 	}
 
-	private static func makeTestAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.set_event_callback = { _, _ in RI_OK }
-		api.profile_open = { _, out in out?.pointee = 1; return RI_OK }
-		api.profile_close = { _ in RI_OK }
-		api.tab_close = { _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_resign_focus = { _ in RI_OK }
-		return api
-	}
-
 	private static func makeStubDependencies(
 		browsers: [DiscoveredBrowser],
 		existingProfiles: [ProfileRecord] = [ProfileRecord(engineKey: "default", name: "Personal", sortOrder: 0)]
@@ -200,8 +187,8 @@ enum ImportWizardTests {
 			try store.createProfile(profile)
 			try store.createSpace(SpaceRecord(profileID: profile.id, name: "Main", iconName: "sparkles", theme: .default, sortOrder: 0))
 
-			var api = makeTestAPI()
-			withUnsafePointer(to: &api) { apiPtr in
+			let host = TestSDKHost()
+			host.withAPI { apiPtr in
 				let coordinator = BrowserSessionCoordinator(api: apiPtr, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let menuController = MainMenuController(coordinator: coordinator)

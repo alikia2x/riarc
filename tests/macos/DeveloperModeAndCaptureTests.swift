@@ -42,99 +42,16 @@ enum DeveloperModeAndCaptureTests {
 		return bitmap.representation(using: .png, properties: [:])!
 	}
 
-	private static func makeMockAPI() -> ri_api_v2 {
-		DevModeMockSDK.reset(capabilities: allCaptureCapabilities)
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.get_info = { info in
-			guard let info else { return RI_INVALID_ARGUMENT }
-			info.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			info.pointee.api_version = RI_API_VERSION_2
-			info.pointee.capabilities = DevModeMockSDK.capabilities
-			return RI_OK
-		}
-		api.set_event_callback = { callback, context in
-			DevModeMockSDK.eventCallback = callback
-			DevModeMockSDK.eventContext = context
-			return RI_OK
-		}
-		api.profile_open = { _, out in
-			DevModeMockSDK.nextHandle += 1
-			out?.pointee = DevModeMockSDK.nextHandle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.tab_create = { _, _, out in
-			DevModeMockSDK.nextHandle += 1
-			out?.pointee = DevModeMockSDK.nextHandle
-			return RI_OK
-		}
-		api.tab_close = { _ in RI_OK }
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { handle in
-			DevModeMockSDK.focusedTabs.append(handle)
-			return RI_OK
-		}
-		api.tab_resign_focus = { _ in RI_OK }
-		api.tab_navigate = { _, _ in RI_OK }
-		api.tab_reload = { _, _ in RI_OK }
-		api.omnibar_open = { _, _, _, out in
-			DevModeMockSDK.nextHandle += 1
-			out?.pointee = DevModeMockSDK.nextHandle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_query = { _, _, _, _, _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.omnibar_accept = { _, _, _, _, _ in RI_OK }
-		api.tab_devtools_action = { tab, action in
-			DevModeMockSDK.devtoolsActions.append((tab: tab, action: action))
-			return RI_OK
-		}
-		api.tab_capture_page = { tab, requestID, optionsPtr, callback, context in
-			guard let optionsPtr, let callback else { return RI_INVALID_ARGUMENT }
-			DevModeMockSDK.captureRequests.append((tab: tab, requestID: requestID, options: optionsPtr.pointee))
-			DevModeMockSDK.pendingCaptures.append((tab: tab, requestID: requestID, callback: callback, context: context))
-			return RI_OK
-		}
-		api.tab_get_security_info = { _, callback, context in
+	private static func makeHost(defaultSecurityState: SDKSecurityState = .secure) -> TestSDKHost {
+		let host = TestSDKHost(capabilities: allCaptureCapabilities, initialHandle: 500)
+		host.onTabGetSecurityInfo = { _, callback, context in
 			guard let callback else { return RI_INVALID_ARGUMENT }
-			var info = ri_security_info()
-			info.struct_size = UInt32(MemoryLayout<ri_security_info>.size)
-			info.state = DevModeMockSDK.securityState
-			callback(context, &info)
+			TestSDKHostMarshaling.withCSecurityInfo(SDKSecurityInfo(state: defaultSecurityState)) {
+				callback(context, $0)
+			}
 			return RI_OK
 		}
-		return api
-	}
-
-	private static func emitProfileReady(coordinator: BrowserSessionCoordinator) {
-		let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profileHandle
-		DevModeMockSDK.eventCallback?(DevModeMockSDK.eventContext, &event)
-	}
-
-	private static func completeNextCapture(pngData: Data, status: ri_status = RI_OK, width: Int32 = 24, height: Int32 = 36) {
-		let pending = DevModeMockSDK.pendingCaptures.removeFirst()
-		var bytes = [UInt8](pngData)
-		bytes.withUnsafeMutableBufferPointer { buf in
-			var result = ri_capture_result()
-			result.struct_size = UInt32(MemoryLayout<ri_capture_result>.size)
-			result.tab = pending.tab
-			result.request_id = pending.requestID
-			result.status = status
-			result.png = UnsafePointer<UInt8>(buf.baseAddress)
-			result.png_size = buf.count
-			result.pixel_width = width
-			result.pixel_height = height
-			pending.callback(pending.context, &result)
-		}
+		return host
 	}
 
 	private static func drainMainQueue() {
@@ -178,15 +95,15 @@ enum DeveloperModeAndCaptureTests {
 		)
 
 		// 2. Per-site origin scope + per-tab fallback for non-HTTP tabs.
-		var api = makeMockAPI()
+		let host = makeHost()
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1100, height: 740)
 			coordinator.layout.layoutSubtreeIfNeeded()
-			emitProfileReady(coordinator: coordinator)
+			host.emitProfileReady(coordinator.profileHandle(for: coordinator.activeProfile!.id)!)
 
 			coordinator.openHistoryURL("https://www.google.com/search?q=1")
 			let googleTab1 = coordinator.activeItem!
@@ -251,13 +168,13 @@ enum DeveloperModeAndCaptureTests {
 	}
 
 	private static func testDeveloperModeTopBarActionsAndFourWaySplits() {
-		var api = makeMockAPI()
+		let host = makeHost()
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -267,7 +184,7 @@ enum DeveloperModeAndCaptureTests {
 			defer { coordinator.stop() }
 			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
 			coordinator.layout.layoutSubtreeIfNeeded()
-			emitProfileReady(coordinator: coordinator)
+			host.emitProfileReady(coordinator.profileHandle(for: coordinator.activeProfile!.id)!)
 
 			coordinator.openHistoryURL("https://www.google.com/?utm_source=test")
 			let baseTab = coordinator.activeItem!
@@ -285,9 +202,9 @@ enum DeveloperModeAndCaptureTests {
 			topBar.onToggleConsole?()
 			topBar.onToggleNetwork?()
 			topBar.onInspectElement?()
-			precondition(DevModeMockSDK.devtoolsActions.contains { $0.tab == baseHandle && $0.action == RI_DEVTOOLS_ACTION_SHOW_CONSOLE })
-			precondition(DevModeMockSDK.devtoolsActions.contains { $0.tab == baseHandle && $0.action == RI_DEVTOOLS_ACTION_SHOW_NETWORK })
-			precondition(DevModeMockSDK.devtoolsActions.contains { $0.tab == baseHandle && $0.action == RI_DEVTOOLS_ACTION_INSPECT })
+			precondition(host.devtoolsActionCalls.contains { $0.tab == baseHandle && $0.action == RI_DEVTOOLS_ACTION_SHOW_CONSOLE })
+			precondition(host.devtoolsActionCalls.contains { $0.tab == baseHandle && $0.action == RI_DEVTOOLS_ACTION_SHOW_NETWORK })
+			precondition(host.devtoolsActionCalls.contains { $0.tab == baseHandle && $0.action == RI_DEVTOOLS_ACTION_INSPECT })
 
 			// 4-way split options: verify exact orientation and slot order for all 4 directions!
 			// 1) Add Right Split -> .horizontal, [anchor, newPane]
@@ -336,19 +253,18 @@ enum DeveloperModeAndCaptureTests {
 	}
 
 	private static func testDeveloperModeTopBarSecurityLocalhostClickActionsAndDevToolsState() {
-		var api = makeMockAPI()
+		let host = makeHost(defaultSecurityState: .local)
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1100, height: 740)
 			coordinator.layout.layoutSubtreeIfNeeded()
-			emitProfileReady(coordinator: coordinator)
+			host.emitProfileReady(coordinator.profileHandle(for: coordinator.activeProfile!.id)!)
 
 			// 1. http://localhost shows Local (doc.text, not orange warning triangle) via shared SiteSecurityPresentation.resolve.
-			DevModeMockSDK.securityState = RI_SECURITY_STATE_LOCAL
 			coordinator.openHistoryURL("http://localhost:3000/app")
 			coordinator.sidebarView.model.toggleDeveloperMode()
 			let topBar = coordinator.stageView.developerModeTopBarModel
@@ -392,20 +308,20 @@ enum DeveloperModeAndCaptureTests {
 			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
 			precondition(!topBar.isDevToolsOpen && topBar.activeDevToolsPanel == nil)
 
+			host.devToolsOpenTabs.insert(tabHandle)
 			var openState = ri_devtools_state()
 			openState.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
 			openState.is_open = 1
 			openState.is_docked = 1
 			openState.dock_side = RI_DEVTOOLS_DOCK_RIGHT
 			withUnsafePointer(to: &openState) { dtPtr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_DEVTOOLS_STATE_CHANGED
-				event.profile = profileHandle
-				event.tab = tabHandle
-				event.boolean_flag = 1
-				event.devtools = dtPtr
-				DevModeMockSDK.eventCallback?(DevModeMockSDK.eventContext, &event)
+				host.emitEvent { event in
+					event.type = RI_DEVTOOLS_STATE_CHANGED
+					event.profile = profileHandle
+					event.tab = tabHandle
+					event.boolean_flag = 1
+					event.devtools = dtPtr
+				}
 			}
 			precondition(topBar.isDevToolsOpen)
 
@@ -419,25 +335,25 @@ enum DeveloperModeAndCaptureTests {
 			precondition(topBar.isDevToolsOpen && topBar.activeDevToolsPanel == .console)
 
 			// Closing DevTools clears open state and active panel.
+			host.devToolsOpenTabs.remove(tabHandle)
 			var closedState = ri_devtools_state()
 			closedState.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
 			closedState.is_open = 0
 			withUnsafePointer(to: &closedState) { dtPtr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_DEVTOOLS_STATE_CHANGED
-				event.profile = profileHandle
-				event.tab = tabHandle
-				event.boolean_flag = 0
-				event.devtools = dtPtr
-				DevModeMockSDK.eventCallback?(DevModeMockSDK.eventContext, &event)
+				host.emitEvent { event in
+					event.type = RI_DEVTOOLS_STATE_CHANGED
+					event.profile = profileHandle
+					event.tab = tabHandle
+					event.boolean_flag = 0
+					event.devtools = dtPtr
+				}
 			}
 			precondition(!topBar.isDevToolsOpen && topBar.activeDevToolsPanel == nil)
 		}
 	}
 
 	private static func testNativeCapturePortionFullPageAndPortraitSuite() {
-		var api = makeMockAPI()
+		let host = makeHost()
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
 		let tempRoot = FileManager.default.temporaryDirectory
@@ -447,13 +363,19 @@ enum DeveloperModeAndCaptureTests {
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
 		var savedCaptures: [(data: Data, name: String)] = []
+		var nextCaptureIndex = 0
+		func completeNextCapture(pngData: Data, status: ri_status = RI_OK, width: Int32 = 24, height: Int32 = 36) {
+			let pending = host.pendingCaptureCallbacks[nextCaptureIndex]
+			nextCaptureIndex += 1
+			host.completeCapture(pending, status: status, pngData: pngData, pixelWidth: width, pixelHeight: height)
+		}
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false, clipboard: clipboard)
 			defer { coordinator.stop() }
 			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
 			coordinator.layout.layoutSubtreeIfNeeded()
-			emitProfileReady(coordinator: coordinator)
+			host.emitProfileReady(coordinator.profileHandle(for: coordinator.activeProfile!.id)!)
 
 			let controller = coordinator.developerModeCaptureController
 			controller.captureStagingDirectory = tempRoot
@@ -474,7 +396,7 @@ enum DeveloperModeAndCaptureTests {
 			precondition(coordinator.stageView.isCaptureOverlayActive)
 			precondition(coordinator.handleEscapeKey(), "Escape must cancel active portion capture overlay")
 			precondition(!coordinator.stageView.isCaptureOverlayActive)
-			precondition(DevModeMockSDK.captureRequests.isEmpty)
+			precondition(host.capturePageCalls.isEmpty)
 
 			// 2. Capture Portion drag selection converts AppKit bottom-left -> Chromium top-left DIP clipRect.
 			coordinator.perform(.capturePortion)
@@ -484,11 +406,11 @@ enum DeveloperModeAndCaptureTests {
 			overlay.updateSelection(from: NSPoint(x: 40, y: 100), to: NSPoint(x: 240, y: 220))
 			_ = overlay.commitSelection(targetViewportView: coordinator.stageView.activeWebHostView)
 			precondition(!coordinator.stageView.isCaptureOverlayActive)
-			precondition(DevModeMockSDK.captureRequests.count == 1)
-			let portionOpts = DevModeMockSDK.captureRequests.last!.options
-			precondition(portionOpts.mode == RI_CAPTURE_VIEWPORT)
-			precondition(portionOpts.clip_x == 40 && portionOpts.clip_width == 200 && portionOpts.clip_height == 120)
-			precondition(abs(portionOpts.clip_y - Double((overlayHeight - 220).rounded())) <= 1.0)
+			precondition(host.capturePageCalls.count == 1)
+			let portionCall = host.capturePageCalls.last!
+			precondition(portionCall.mode == RI_CAPTURE_VIEWPORT)
+			precondition(portionCall.clipX == 40 && portionCall.clipWidth == 200 && portionCall.clipHeight == 120)
+			precondition(abs(portionCall.clipY - Double((overlayHeight - 220).rounded())) <= 1.0)
 
 			completeNextCapture(pngData: samplePNG, width: 200, height: 120)
 			flushCaptureIO(controller)
@@ -505,8 +427,8 @@ enum DeveloperModeAndCaptureTests {
 
 			// 3. Capture Full Page via View menu item / sidebarCapturePage.
 			coordinator.mainMenuController!.captureFullPage(nil)
-			precondition(DevModeMockSDK.captureRequests.count == 2)
-			precondition(DevModeMockSDK.captureRequests.last!.options.mode == RI_CAPTURE_FULL_PAGE)
+			precondition(host.capturePageCalls.count == 2)
+			precondition(host.capturePageCalls.last!.mode == RI_CAPTURE_FULL_PAGE)
 			let fullPagePNG = makeSamplePNG(width: 64, height: 128, color: .systemIndigo)
 			completeNextCapture(pngData: fullPagePNG, width: 64, height: 128)
 			flushCaptureIO(controller)
@@ -519,7 +441,7 @@ enum DeveloperModeAndCaptureTests {
 			topBar.isPortraitPopoverPresented = true
 			topBar.onRequestPortraitPreview?()
 			precondition(topBar.isLoadingPortraitPreview)
-			precondition(DevModeMockSDK.captureRequests.last!.options.mode == RI_CAPTURE_PORTRAIT)
+			precondition(host.capturePageCalls.last!.mode == RI_CAPTURE_PORTRAIT)
 
 			let portraitRawPNG = makeSamplePNG(width: 39, height: 84, color: .systemOrange)
 			completeNextCapture(pngData: portraitRawPNG, width: 39, height: 84)
@@ -527,11 +449,11 @@ enum DeveloperModeAndCaptureTests {
 			precondition(topBar.portraitPreviewImage != nil)
 
 			// Copy composed portrait PNG with rainbow-hue gradient backdrop (uses cached preview without extra SDK call).
-			let requestCountBeforeCopy = DevModeMockSDK.captureRequests.count
+			let requestCountBeforeCopy = host.capturePageCalls.count
 			topBar.onCopyPortraitPNG?(.gradient(hue: 0.72))
 			flushCaptureIO(controller)
 			flushCaptureIO(controller)
-			precondition(DevModeMockSDK.captureRequests.count == requestCountBeforeCopy)
+			precondition(host.capturePageCalls.count == requestCountBeforeCopy)
 			precondition(clipboard.copiedPNGs.count == 3)
 			let copiedPortraitImage = NSImage(data: clipboard.pngData!)!
 			precondition(copiedPortraitImage.size.width > 39 && copiedPortraitImage.size.height > 84,
@@ -654,13 +576,13 @@ enum DeveloperModeAndCaptureTests {
 	}
 
 	private static func testContextMenuAnchorsToInspectedViewportInUndockedDeviceMode() {
-		var api = makeMockAPI()
+		let host = makeHost()
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
-			emitProfileReady(coordinator: coordinator)
+			host.emitProfileReady(coordinator.profileHandle(for: coordinator.activeProfile!.id)!)
 			coordinator.openHistoryURL("https://www.google.com/")
 
 			let tabHandle = coordinator.state.activeAttachedHandle!
@@ -771,29 +693,5 @@ enum DeveloperModeAndCaptureTests {
 		             && !stage.developerModeTopBarHostView.isHidden
 		             && abs(stage.developerModeTopBarHostView.alphaValue - 1.0) < 0.001,
 		             "exiting HTML5 fullscreen must re-attach Developer Mode bar cleanly")
-	}
-}
-
-private enum DevModeMockSDK {
-	static var capabilities: UInt64 = 0
-	static var nextHandle: ri_handle = 500
-	static var eventCallback: ri_event_callback?
-	static var eventContext: UnsafeMutableRawPointer?
-	static var securityState: ri_security_state = RI_SECURITY_STATE_SECURE
-	static var devtoolsActions: [(tab: ri_handle, action: ri_devtools_action)] = []
-	static var captureRequests: [(tab: ri_handle, requestID: UInt64, options: ri_capture_options)] = []
-	static var pendingCaptures: [(tab: ri_handle, requestID: UInt64, callback: ri_capture_callback, context: UnsafeMutableRawPointer?)] = []
-	static var focusedTabs: [ri_handle] = []
-
-	static func reset(capabilities: UInt64) {
-		self.capabilities = capabilities
-		self.nextHandle = 500
-		self.eventCallback = nil
-		self.eventContext = nil
-		self.securityState = RI_SECURITY_STATE_SECURE
-		self.devtoolsActions = []
-		self.captureRequests = []
-		self.pendingCaptures = []
-		self.focusedTabs = []
 	}
 }

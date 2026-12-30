@@ -11,311 +11,38 @@ enum InstantTabSwitchTests {
 		testWarmPoolHiddenViewResizeIsolationThumbnailAspectClampingAndFailedFlushRetention()
 	}
 
-	private final class TrackedWebView: NSView {
-		var removeFromSuperviewCount = 0
-		var setFrameSizeCount = 0
+	private static let testCapabilities: UInt64 =
+		UInt64(RI_CAP_NATIVE_VIEW)
+		| UInt64(RI_CAP_PERSISTENT_PROFILES)
+		| UInt64(RI_CAP_HISTORY)
+		| UInt64(RI_CAP_PAGE_CAPTURE)
+		| UInt64(RI_CAP_CAPTURE_RESIZE)
+		| UInt64(RI_CAP_PERMISSIONS)
+		| UInt64(RI_CAP_SECURITY_INFO)
+		| UInt64(RI_CAP_DEVTOOLS_HOSTING)
 
-		override func setFrameSize(_ newSize: NSSize) {
-			setFrameSizeCount += 1
-			super.setFrameSize(newSize)
-		}
+	private static func emitDevToolsStateChanged(
+		on host: TestSDKHost,
+		profile: ri_handle,
+		tab: ri_handle,
+		isOpen: Bool,
+		isDocked: Bool,
+		dockSide: ri_devtools_dock_side
+	) {
+		var dt = ri_devtools_state()
+		dt.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
+		dt.is_open = isOpen ? 1 : 0
+		dt.is_docked = isDocked ? 1 : 0
+		dt.dock_side = dockSide
+		host.devToolsStateByTab[tab] = dt
 
-		override func removeFromSuperview() {
-			removeFromSuperviewCount += 1
-			super.removeFromSuperview()
-		}
-	}
-
-	private enum MockSDK {
-		static var eventCallback: ri_event_callback?
-		static var eventContext: UnsafeMutableRawPointer?
-		static var nextHandle: ri_handle = 1000
-		static var capabilities: UInt64 =
-			UInt64(RI_CAP_NATIVE_VIEW)
-			| UInt64(RI_CAP_PERSISTENT_PROFILES)
-			| UInt64(RI_CAP_HISTORY)
-			| UInt64(RI_CAP_PAGE_CAPTURE)
-			| UInt64(RI_CAP_CAPTURE_RESIZE)
-			| UInt64(RI_CAP_PERMISSIONS)
-			| UInt64(RI_CAP_SECURITY_INFO)
-			| UInt64(RI_CAP_DEVTOOLS_HOSTING)
-
-		static var viewsByTab: [ri_handle: TrackedWebView] = [:]
-		static var stageOps: [String] = []
-		static var detachCalls: [ri_handle] = []
-		static var attachCalls: [ri_handle] = []
-		static var visibilityCalls: [(tab: ri_handle, visible: Bool)] = []
-		static var focusedTabs: [ri_handle] = []
-		static var closedTabs: [ri_handle] = []
-
-		static var sitePermissionQueryCount = 0
-		static var securityInfoQueryCount = 0
-		static var devToolsStateQueryCount = 0
-		static var devToolsOpenQueryCount = 0
-		static var historyQueryCount = 0
-
-		static var captureRequests: [(tab: ri_handle, requestID: UInt64, targetWidth: Int32, targetHeight: Int32)] = []
-		static var cancelledCaptures: [(tab: ri_handle, requestID: UInt64)] = []
-
-		static var devtoolsStates: [ri_handle: ri_devtools_state] = [:]
-		static var attachedDevToolsTabs: [ri_handle] = []
-		static var detachedDevToolsTabs: [ri_handle] = []
-		static var devtoolsVisibilityCalls: [(tab: ri_handle, visible: Bool)] = []
-
-		static func reset(capabilities: UInt64? = nil) {
-			eventCallback = nil
-			eventContext = nil
-			nextHandle = 1000
-			self.capabilities = capabilities ?? (
-				UInt64(RI_CAP_NATIVE_VIEW)
-				| UInt64(RI_CAP_PERSISTENT_PROFILES)
-				| UInt64(RI_CAP_HISTORY)
-				| UInt64(RI_CAP_PAGE_CAPTURE)
-				| UInt64(RI_CAP_CAPTURE_RESIZE)
-				| UInt64(RI_CAP_PERMISSIONS)
-				| UInt64(RI_CAP_SECURITY_INFO)
-				| UInt64(RI_CAP_DEVTOOLS_HOSTING)
-			)
-			viewsByTab.removeAll()
-			stageOps.removeAll()
-			detachCalls.removeAll()
-			attachCalls.removeAll()
-			visibilityCalls.removeAll()
-			focusedTabs.removeAll()
-			closedTabs.removeAll()
-			sitePermissionQueryCount = 0
-			securityInfoQueryCount = 0
-			devToolsStateQueryCount = 0
-			devToolsOpenQueryCount = 0
-			historyQueryCount = 0
-			captureRequests.removeAll()
-			cancelledCaptures.removeAll()
-			devtoolsStates.removeAll()
-			attachedDevToolsTabs.removeAll()
-			detachedDevToolsTabs.removeAll()
-			devtoolsVisibilityCalls.removeAll()
-		}
-
-		static func resetMetrics() {
-			stageOps.removeAll()
-			detachCalls.removeAll()
-			attachCalls.removeAll()
-			visibilityCalls.removeAll()
-			focusedTabs.removeAll()
-			sitePermissionQueryCount = 0
-			securityInfoQueryCount = 0
-			devToolsStateQueryCount = 0
-			devToolsOpenQueryCount = 0
-			historyQueryCount = 0
-			captureRequests.removeAll()
-			cancelledCaptures.removeAll()
-			attachedDevToolsTabs.removeAll()
-			detachedDevToolsTabs.removeAll()
-			devtoolsVisibilityCalls.removeAll()
-		}
-
-		static func makeAPI(capabilities: UInt64? = nil) -> ri_api_v2 {
-			reset(capabilities: capabilities)
-			var api = ri_api_v2()
-			api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-			api.api_version = RI_API_VERSION_2
-			api.get_info = { out in
-				guard let out else { return RI_INVALID_ARGUMENT }
-				out.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-				out.pointee.api_version = RI_API_VERSION_2
-				out.pointee.capabilities = MockSDK.capabilities
-				return RI_OK
-			}
-			api.set_event_callback = { cb, ctx in
-				MockSDK.eventCallback = cb
-				MockSDK.eventContext = ctx
-				return RI_OK
-			}
-			api.profile_open = { _, out in
-				MockSDK.nextHandle += 1
-				out?.pointee = MockSDK.nextHandle
-				return RI_OK
-			}
-			api.profile_close = { _ in RI_OK }
-			api.tab_create = { _, _, out in
-				MockSDK.nextHandle += 1
-				let handle = MockSDK.nextHandle
-				let view = TrackedWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
-				view.autoresizingMask = [.width, .height]
-				MockSDK.viewsByTab[handle] = view
-				out?.pointee = handle
-				return RI_OK
-			}
-			api.tab_close = { handle in
-				MockSDK.closedTabs.append(handle)
-				MockSDK.viewsByTab[handle]?.removeFromSuperview()
-				MockSDK.viewsByTab.removeValue(forKey: handle)
-				return RI_OK
-			}
-			// Mirror SDK warm in-place attach semantics: reuse superview when already attached.
-			api.tab_attach = { handle, parentPtr in
-				MockSDK.attachCalls.append(handle)
-				MockSDK.stageOps.append("attach:\(handle)")
-				guard let parentPtr, let view = MockSDK.viewsByTab[handle] else { return RI_OK }
-				let container = Unmanaged<NSView>.fromOpaque(parentPtr).takeUnretainedValue()
-				if view.superview !== container {
-					view.removeFromSuperview()
-					view.frame = container.bounds
-					container.addSubview(view)
-				} else {
-					if view.frame != container.bounds {
-						view.frame = container.bounds
-					}
-					container.addSubview(view, positioned: .above, relativeTo: nil)
-				}
-				view.isHidden = false
-				return RI_OK
-			}
-			api.tab_detach = { handle in
-				MockSDK.detachCalls.append(handle)
-				MockSDK.stageOps.append("detach:\(handle)")
-				MockSDK.viewsByTab[handle]?.removeFromSuperview()
-				return RI_OK
-			}
-			// Mirror SDK warm hide semantics: keep view in superview with isHidden = true.
-			api.tab_set_visible = { handle, visible in
-				let isVisible = visible != 0
-				MockSDK.visibilityCalls.append((handle, isVisible))
-				MockSDK.stageOps.append("\(isVisible ? "show" : "hide"):\(handle)")
-				if let view = MockSDK.viewsByTab[handle] {
-					view.isHidden = !isVisible
-				}
-				return RI_OK
-			}
-			api.tab_focus = { handle in
-				MockSDK.focusedTabs.append(handle)
-				return RI_OK
-			}
-			api.tab_resign_focus = { _ in RI_OK }
-			api.tab_navigate = { _, _ in RI_OK }
-			api.profile_get_site_permission = { _, _, _, out in
-				MockSDK.sitePermissionQueryCount += 1
-				out?.pointee = RI_SITE_PERMISSION_ALLOW
-				return RI_OK
-			}
-			api.profile_set_site_permission = { _, _, _, _ in RI_OK }
-			api.tab_get_security_info = { _, cb, ctx in
-				MockSDK.securityInfoQueryCount += 1
-				guard let cb else { return RI_INVALID_ARGUMENT }
-				var info = ri_security_info()
-				info.struct_size = UInt32(MemoryLayout<ri_security_info>.size)
-				info.state = RI_SECURITY_STATE_SECURE
-				"alpha.example".withCString { subject in
-					info.subject_name = subject
-					cb(ctx, &info)
-				}
-				return RI_OK
-			}
-			api.tab_get_devtools_state = { tab, out in
-				MockSDK.devToolsStateQueryCount += 1
-				guard let out, Int(out.pointee.struct_size) >= MemoryLayout<ri_devtools_state>.size else {
-					return RI_INVALID_ARGUMENT
-				}
-				if let state = MockSDK.devtoolsStates[tab] {
-					out.pointee = state
-				} else {
-					var closed = ri_devtools_state()
-					closed.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
-					out.pointee = closed
-				}
-				return RI_OK
-			}
-			api.tab_is_devtools_open = { tab, out in
-				MockSDK.devToolsOpenQueryCount += 1
-				out?.pointee = (MockSDK.devtoolsStates[tab]?.is_open ?? 0) != 0 ? 1 : 0
-				return RI_OK
-			}
-			api.tab_attach_devtools = { tab, parentPtr in
-				if parentPtr == nil {
-					MockSDK.detachedDevToolsTabs.append(tab)
-				} else {
-					MockSDK.attachedDevToolsTabs.append(tab)
-				}
-				return RI_OK
-			}
-			api.tab_set_devtools_visible = { tab, visible in
-				MockSDK.devtoolsVisibilityCalls.append((tab, visible != 0))
-				return RI_OK
-			}
-			api.tab_focus_devtools = { _ in RI_OK }
-			api.tab_devtools_set_dock_side = { _, _ in RI_OK }
-			api.tab_devtools_execute_edit_command = { _, _ in RI_OK }
-			api.tab_show_devtools = { _, _ in RI_OK }
-			api.tab_close_devtools = { tab in
-				var closed = ri_devtools_state()
-				closed.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
-				MockSDK.devtoolsStates[tab] = closed
-				return RI_OK
-			}
-			api.history_open = { _, _, _, out in
-				MockSDK.nextHandle += 1
-				out?.pointee = MockSDK.nextHandle
-				return RI_OK
-			}
-			api.history_close = { _ in RI_OK }
-			api.history_query = { _, _, _, _, _ in
-				MockSDK.historyQueryCount += 1
-				return RI_OK
-			}
-			api.tab_capture_page = { tab, reqID, optionsPtr, _, _ in
-				let targetW = optionsPtr?.pointee.target_pixel_width ?? 0
-				let targetH = optionsPtr?.pointee.target_pixel_height ?? 0
-				MockSDK.captureRequests.append((tab, reqID, targetW, targetH))
-				return RI_OK
-			}
-			api.tab_cancel_capture = { tab, reqID in
-				MockSDK.cancelledCaptures.append((tab, reqID))
-				return RI_OK
-			}
-			api.omnibar_open = { _, _, _, out in
-				MockSDK.nextHandle += 1
-				out?.pointee = MockSDK.nextHandle
-				return RI_OK
-			}
-			api.omnibar_close = { _ in RI_OK }
-			api.omnibar_query = { _, _, _, _, _ in RI_OK }
-			api.omnibar_cancel = { _ in RI_OK }
-			api.omnibar_accept = { _, _, _, _, _ in RI_OK }
-			return api
-		}
-
-		static func emitProfileReady(profile: ri_handle) {
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_PROFILE_READY
-			event.profile = profile
-			event.code = Int32(RI_OK.rawValue)
-			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-		}
-
-		static func emitDevToolsStateChanged(
-			profile: ri_handle,
-			tab: ri_handle,
-			isOpen: Bool,
-			isDocked: Bool,
-			dockSide: ri_devtools_dock_side
-		) {
-			var dt = ri_devtools_state()
-			dt.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
-			dt.is_open = isOpen ? 1 : 0
-			dt.is_docked = isDocked ? 1 : 0
-			dt.dock_side = dockSide
-			devtoolsStates[tab] = dt
-
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_DEVTOOLS_STATE_CHANGED
-			event.profile = profile
-			event.tab = tab
-			event.boolean_flag = isOpen ? 1 : 0
-			withUnsafePointer(to: &dt) { dtPtr in
+		withUnsafePointer(to: &dt) { dtPtr in
+			host.emitEvent { event in
+				event.type = RI_DEVTOOLS_STATE_CHANGED
+				event.profile = profile
+				event.tab = tab
+				event.boolean_flag = isOpen ? 1 : 0
 				event.devtools = dtPtr
-				withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
 			}
 		}
 	}
@@ -372,8 +99,8 @@ enum InstantTabSwitchTests {
 		}
 		try! store.setActiveItem(spaceID: space.id, itemID: tabs[0].id)
 
-		var api = MockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost(capabilities: testCapabilities)
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
@@ -384,7 +111,7 @@ enum InstantTabSwitchTests {
 			coordinator.state.warmWebViewPoolCapacity = 2
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			MockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			// Materialize tabs 0, 1, 2 so all three fit within capacity 3 (1 active + 2 hidden warm-pooled).
 			coordinator.activateItem(tabs[1].id)
@@ -392,9 +119,9 @@ enum InstantTabSwitchTests {
 			let handleA = coordinator.liveHandle(for: tabs[0].id)!
 			let handleB = coordinator.liveHandle(for: tabs[1].id)!
 			let handleC = coordinator.liveHandle(for: tabs[2].id)!
-			let viewA = MockSDK.viewsByTab[handleA]!
-			let viewB = MockSDK.viewsByTab[handleB]!
-			let viewC = MockSDK.viewsByTab[handleC]!
+			let viewA = host.viewsByTab[handleA]!
+			let viewB = host.viewsByTab[handleB]!
+			let viewC = host.viewsByTab[handleC]!
 			let pageHost = coordinator.layout.stage.webHostView.pageHostView
 
 			precondition(pageHost.subviews.count == 3, "All 3 live tab views must stay attached in pageHostView")
@@ -405,22 +132,36 @@ enum InstantTabSwitchTests {
 			let removeCountBeforeA = viewA.removeFromSuperviewCount
 			let removeCountBeforeB = viewB.removeFromSuperviewCount
 			let removeCountBeforeC = viewC.removeFromSuperviewCount
-			MockSDK.resetMetrics()
+			host.resetRecordedCalls()
 
 			// Switch C -> A -> B -> C via warm pool: zero tab_detach, zero removeFromSuperview, incoming shown before outgoing hidden.
+			var stageVisibilityOps: [String] = []
+			let obsA = viewA.observe(\.isHidden, options: [.new]) { _, change in
+				if let hidden = change.newValue {
+					stageVisibilityOps.append("\(hidden ? "hide" : "show"):\(handleA)")
+				}
+			}
+			let obsC = viewC.observe(\.isHidden, options: [.new]) { _, change in
+				if let hidden = change.newValue {
+					stageVisibilityOps.append("\(hidden ? "hide" : "show"):\(handleC)")
+				}
+			}
 			coordinator.activateItem(tabs[0].id)
-			precondition(MockSDK.detachCalls.isEmpty, "Warm switch C -> A must not call tab_detach")
+			obsA.invalidate()
+			obsC.invalidate()
+			precondition(host.detachCalls.isEmpty, "Warm switch C -> A must not call tab_detach")
 			precondition(!coordinator.layout.stage.showsEmptyBackdrop, "Empty backdrop must never flash during warm switch")
-			if let attachIdx = MockSDK.stageOps.firstIndex(of: "attach:\(handleA)"),
-			   let hideIdx = MockSDK.stageOps.firstIndex(of: "hide:\(handleC)") {
-				precondition(attachIdx < hideIdx, "Incoming warm view must be attached/shown BEFORE outgoing view is hidden")
+			precondition(host.attachCalls.contains(handleA), "Expected attach:\(handleA) in attachCalls")
+			if let showIdx = stageVisibilityOps.firstIndex(of: "show:\(handleA)"),
+			   let hideIdx = stageVisibilityOps.firstIndex(of: "hide:\(handleC)") {
+				precondition(showIdx < hideIdx, "Incoming warm view must be attached/shown BEFORE outgoing view is hidden")
 			} else {
-				preconditionFailure("Expected attach:\(handleA) and hide:\(handleC) in stageOps, got \(MockSDK.stageOps)")
+				preconditionFailure("Expected show:\(handleA) and hide:\(handleC) in stageVisibilityOps, got \(stageVisibilityOps)")
 			}
 
 			coordinator.activateItem(tabs[1].id)
 			coordinator.activateItem(tabs[2].id)
-			precondition(MockSDK.detachCalls.isEmpty, "Warm switches within pool capacity must perform 0 tab_detach calls")
+			precondition(host.detachCalls.isEmpty, "Warm switches within pool capacity must perform 0 tab_detach calls")
 			precondition(
 				viewA.removeFromSuperviewCount == removeCountBeforeA
 					&& viewB.removeFromSuperviewCount == removeCountBeforeB
@@ -461,26 +202,26 @@ enum InstantTabSwitchTests {
 
 			// Activate 4th live tab D -> exceeds hidden pool capacity 2, must evict LRU tail handle (A).
 			// Current warm pool MRU-first order after C -> A -> B -> C is [B, A] (B is MRU, A is LRU).
-			MockSDK.resetMetrics()
+			host.resetRecordedCalls()
 			coordinator.activateItem(tabs[3].id)
 			let handleD = coordinator.liveHandle(for: tabs[3].id)!
-			precondition(MockSDK.detachCalls == [handleA], "Exceeding pool capacity must evict LRU handle A, got \(MockSDK.detachCalls)")
+			precondition(host.detachCalls == [handleA], "Exceeding pool capacity must evict LRU handle A, got \(host.detachCalls)")
 			precondition(viewA.superview == nil, "Evicted LRU view A must be removed from pageHostView")
 			precondition(pageHost.subviews.count == 3, "Pool capacity 2 + 1 active must keep exactly 3 subviews attached (B, C hidden + D visible)")
 			precondition(coordinator.state.warmPooledHandles == [handleC, handleB], "Remaining warm pool must contain [C, B] in MRU-first order")
 
 			// Closing a warm-pooled tab (B) removes it cleanly from pool and detaches its view.
-			MockSDK.resetMetrics()
+			host.resetRecordedCalls()
 			coordinator.closeItem(tabs[1].id)
 			precondition(!coordinator.state.warmPooledHandles.contains(handleB), "Closed tab B must be removed from warm pool")
-			precondition(MockSDK.closedTabs.contains(handleB), "Closed tab B must invoke tab_close")
+			precondition(host.closedTabs.contains(handleB), "Closed tab B must invoke tab_close")
 			precondition(viewB.superview == nil, "Closed warm-pooled view B must be removed from superview")
 
 			// Stopping coordinator detaches all active and warm-pooled views.
 			coordinator.stop()
 			precondition(coordinator.state.warmPooledHandles.isEmpty, "stop() must clear warmPooledHandles")
 			precondition(pageHost.subviews.isEmpty, "stop() must detach all remaining active and warm-pooled views")
-			precondition(MockSDK.closedTabs.contains(handleC) && MockSDK.closedTabs.contains(handleD), "stop() must close remaining tabs")
+			precondition(host.closedTabs.contains(handleC) && host.closedTabs.contains(handleD), "stop() must close remaining tabs")
 		}
 	}
 
@@ -491,7 +232,7 @@ enum InstantTabSwitchTests {
 		defer { try? FileManager.default.removeItem(at: dir) }
 
 		var virtualNow = Date(timeIntervalSince1970: 1_750_000_000)
-		var api = MockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: testCapabilities)
 
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.bootstrapIfNeeded()
@@ -511,7 +252,7 @@ enum InstantTabSwitchTests {
 		try! store.setActiveItem(spaceID: space1.id, itemID: tab1.id)
 		try! store.setActiveItem(spaceID: space2.id, itemID: tabWork.id)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -519,7 +260,7 @@ enum InstantTabSwitchTests {
 				now: { virtualNow }
 			)
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			MockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			// Materialize all tabs so subsequent switches are live switches.
 			coordinator.activateItem(tab2.id)
@@ -597,7 +338,8 @@ enum InstantTabSwitchTests {
 
 		var targetTabID = UUID()
 		var targetSpaceID = UUID()
-		withUnsafePointer(to: &api) { ptr in
+		let deinitHost = TestSDKHost(capabilities: testCapabilities)
+		deinitHost.withAPI { ptr in
 			weak var weakCoordinator: BrowserSessionCoordinator?
 			autoreleasepool {
 				let deinitStore = try! WorkspaceStore(databaseURL: deinitDB)
@@ -616,7 +358,7 @@ enum InstantTabSwitchTests {
 				let coordinator = BrowserSessionCoordinator(api: ptr, store: deinitStore, showWindow: false, now: { virtualNow })
 				weakCoordinator = coordinator
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				MockSDK.emitProfileReady(profile: pHandle)
+				deinitHost.emitProfileReady(pHandle)
 				coordinator.activateItem(b.id)
 				coordinator.activateItem(a.id)
 				coordinator.flushPendingActivationPersistence()
@@ -654,22 +396,33 @@ enum InstantTabSwitchTests {
 		}
 		try! store.setActiveItem(spaceID: space.id, itemID: tabAlpha.id)
 
-		var api = MockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost(capabilities: testCapabilities)
+		host.onTabIsDevToolsOpen = { _ in
+			preconditionFailure("Normal live tab switches must perform 0 synchronous DevTools queries when DevTools is closed")
+		}
+		host.withAPI(customize: { api in
+			api.tab_get_devtools_state = { _, _ in
+				preconditionFailure("Normal live tab switches must perform 0 synchronous DevTools queries when DevTools is closed")
+			}
+		}) { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			let pHandle = coordinator.profileHandle(for: profile.id)!
-			MockSDK.emitProfileReady(profile: pHandle)
+			host.emitProfileReady(pHandle)
 
 			// Materialize all three tabs so subsequent switches are live switches.
 			coordinator.activateItem(tabBeta.id)
 			coordinator.activateItem(tabGamma.id)
 			coordinator.activateItem(tabAlpha.id)
+			host.securityInfoByTab[coordinator.liveHandle(for: tabAlpha.id)!] = SDKSecurityInfo(
+				state: .secure,
+				subjectName: "alpha.example"
+			)
 
 			// Ensure closed surfaces are closed and reset all query/rebuild counters.
 			precondition(!coordinator.layout.sidebar.model.isSiteControlsPresented)
 			precondition(!coordinator.historyViewModel.isVisible)
-			MockSDK.resetMetrics()
+			host.resetRecordedCalls()
 			let initialSnapshotUpdates = coordinator.layout.sidebar.model.snapshotUpdateCount
 			let initialSelectionUpdates = coordinator.layout.sidebar.model.activeSelectionUpdateCount
 
@@ -679,10 +432,9 @@ enum InstantTabSwitchTests {
 			coordinator.perform(.selectPreviousTab) // Gamma -> Beta
 			coordinator.activateItem(tabAlpha.id)   // Beta -> Alpha
 
-			precondition(MockSDK.sitePermissionQueryCount == 0, "Normal live tab switches must perform 0 site permission queries when Site Controls is closed")
-			precondition(MockSDK.securityInfoQueryCount == 0, "Normal live tab switches must perform 0 security info queries when Site Controls and Developer Mode are closed")
-			precondition(MockSDK.devToolsStateQueryCount == 0 && MockSDK.devToolsOpenQueryCount == 0, "Normal live tab switches must perform 0 synchronous DevTools queries when DevTools is closed")
-			precondition(MockSDK.historyQueryCount == 0, "Normal live tab switches must perform 0 history queries when History is closed")
+			precondition(host.sitePermissionQueries.isEmpty, "Normal live tab switches must perform 0 site permission queries when Site Controls is closed")
+			precondition(host.securityInfoQueries.isEmpty, "Normal live tab switches must perform 0 security info queries when Site Controls and Developer Mode are closed")
+			precondition(host.historyQueries.isEmpty, "Normal live tab switches must perform 0 history queries when History is closed")
 			precondition(
 				coordinator.layout.sidebar.model.snapshotUpdateCount == initialSnapshotUpdates,
 				"Pure live tab switches must NOT trigger full sidebar tree/menu rebuilds (expected \(initialSnapshotUpdates), got \(coordinator.layout.sidebar.model.snapshotUpdateCount))"
@@ -697,8 +449,8 @@ enum InstantTabSwitchTests {
 			// Opening Site Controls lazily fetches permissions and security info on demand.
 			coordinator.layout.sidebar.model.setSiteControlsPresented(true)
 			coordinator.sidebarRefreshSiteControls()
-			precondition(MockSDK.sitePermissionQueryCount > 0, "Opening Site Controls must lazily query site permissions")
-			precondition(MockSDK.securityInfoQueryCount > 0, "Opening Site Controls must lazily query security info")
+			precondition(!host.sitePermissionQueries.isEmpty, "Opening Site Controls must lazily query site permissions")
+			precondition(!host.securityInfoQueries.isEmpty, "Opening Site Controls must lazily query security info")
 			precondition(coordinator.layout.sidebar.model.snapshot.activeSecurityInfo?.state == .secure)
 			coordinator.layout.sidebar.model.setSiteControlsPresented(false)
 
@@ -743,19 +495,19 @@ enum InstantTabSwitchTests {
 		}
 		try! store.setActiveItem(spaceID: space.id, itemID: tabA.id)
 
-		var api = MockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost(capabilities: testCapabilities)
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			let pHandle = coordinator.profileHandle(for: profile.id)!
-			MockSDK.emitProfileReady(profile: pHandle)
+			host.emitProfileReady(pHandle)
 			coordinator.activateItem(tabB.id)
 			coordinator.activateItem(tabC.id)
 			coordinator.activateItem(tabA.id)
 			coordinator.layout.stage.frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
 			coordinator.layout.stage.layoutSubtreeIfNeeded()
 
-			MockSDK.resetMetrics()
+			host.resetRecordedCalls()
 			var hudRevealCount = 0
 			let previousHUDReveal = coordinator.tabSwitcherController.onHUDRevealed
 			coordinator.tabSwitcherController.onHUDRevealed = {
@@ -769,8 +521,8 @@ enum InstantTabSwitchTests {
 			coordinator.commitTabSwitcherSelection()
 			precondition(coordinator.state.activeItem?.id == tabC.id, "Quick Ctrl+Tab tap must switch to previous MRU tab C")
 			precondition(hudRevealCount == 0, "Quick Ctrl+Tab tap must not reveal HUD")
-			precondition(MockSDK.captureRequests.isEmpty, "Quick Ctrl+Tab tap must trigger 0 thumbnail captures")
-			precondition(MockSDK.detachCalls.isEmpty, "Quick Ctrl+Tab tap must reuse warm web-view pool with 0 tab_detach calls")
+			precondition(host.capturePageCalls.isEmpty, "Quick Ctrl+Tab tap must trigger 0 thumbnail captures")
+			precondition(host.detachCalls.isEmpty, "Quick Ctrl+Tab tap must reuse warm web-view pool with 0 tab_detach calls")
 
 			// Holding/stepping Ctrl+Tab reveals HUD and fires onHUDRevealed exactly once.
 			precondition(coordinator.beginTabSwitcher(backward: false))
@@ -784,28 +536,28 @@ enum InstantTabSwitchTests {
 			// GPU-downscaled thumbnail capture request passes targetPixelSize when RI_CAP_CAPTURE_RESIZE is set.
 			let activeHandle = coordinator.liveHandle(for: tabC.id)!
 			coordinator.captureActiveTabThumbnailIfNeeded(forceRefresh: true, requireVisibleWindow: false)
-			precondition(MockSDK.captureRequests.count == 1, "Expected 1 thumbnail capture request")
-			let req = MockSDK.captureRequests[0]
+			precondition(host.capturePageCalls.count == 1, "Expected 1 thumbnail capture request")
+			let req = host.capturePageCalls[0]
 			let expectedTarget = TabPreviewCache.captureTargetPixelSize(
 				forViewportSize: coordinator.layout.stage.activeWebHostView.activePageViewportView.bounds.size
 			)
 			precondition(req.tab == activeHandle)
 			precondition(
-				req.targetWidth == Int32(expectedTarget.width.rounded())
-					&& req.targetHeight == Int32(expectedTarget.height.rounded()),
-				"Capture request must pass GPU-downscaled target dimensions (\(expectedTarget)), got \(req.targetWidth)x\(req.targetHeight)"
+				req.targetPixelWidth == Int32(expectedTarget.width.rounded())
+					&& req.targetPixelHeight == Int32(expectedTarget.height.rounded()),
+				"Capture request must pass GPU-downscaled target dimensions (\(expectedTarget)), got \(req.targetPixelWidth)x\(req.targetPixelHeight)"
 			)
 
 			// Switching tabs while background capture is in-flight cancels the outgoing capture so it never collides.
 			coordinator.activateItem(tabA.id)
 			precondition(
-				MockSDK.cancelledCaptures.contains(where: { $0.tab == activeHandle && $0.requestID == req.requestID }),
+				host.cancelCaptureCalls.contains(where: { $0.tab == activeHandle && $0.requestID == req.requestID }),
 				"Switching away during an in-flight background thumbnail capture must cancel it immediately"
 			)
 		}
 
 		// Verify fallback to 0x0 target dimensions when RI_CAP_CAPTURE_RESIZE is NOT advertised.
-		var apiNoResize = MockSDK.makeAPI(
+		let hostNoResize = TestSDKHost(
 			capabilities: UInt64(RI_CAP_NATIVE_VIEW) | UInt64(RI_CAP_PERSISTENT_PROFILES) | UInt64(RI_CAP_PAGE_CAPTURE)
 		)
 		let store2 = try! WorkspaceStore.inMemory()
@@ -814,14 +566,14 @@ enum InstantTabSwitchTests {
 		let tabOnly = SidebarItemRecord(profileID: snap2.profiles[0].id, spaceID: snap2.spaces[0].id, section: .today, kind: .tab, title: "Only", currentURL: "https://only.example/", sortOrder: 0)
 		try! store2.insertItem(tabOnly)
 		try! store2.setActiveItem(spaceID: snap2.spaces[0].id, itemID: tabOnly.id)
-		withUnsafePointer(to: &apiNoResize) { ptr in
+		hostNoResize.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store2, showWindow: false)
 			defer { coordinator.stop() }
-			MockSDK.emitProfileReady(profile: coordinator.profileHandle(for: snap2.profiles[0].id)!)
+			hostNoResize.emitProfileReady(coordinator.profileHandle(for: snap2.profiles[0].id)!)
 			coordinator.captureActiveTabThumbnailIfNeeded(forceRefresh: true, requireVisibleWindow: false)
-			precondition(MockSDK.captureRequests.count == 1)
+			precondition(hostNoResize.capturePageCalls.count == 1)
 			precondition(
-				MockSDK.captureRequests[0].targetWidth == 0 && MockSDK.captureRequests[0].targetHeight == 0,
+				hostNoResize.capturePageCalls[0].targetPixelWidth == 0 && hostNoResize.capturePageCalls[0].targetPixelHeight == 0,
 				"Without RI_CAP_CAPTURE_RESIZE, target_pixel_width/height must stay 0"
 			)
 		}
@@ -850,12 +602,12 @@ enum InstantTabSwitchTests {
 		}
 		try! store.setActiveItem(spaceID: space.id, itemID: tabA.id)
 
-		var api = MockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost(capabilities: testCapabilities)
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			let pHandle = coordinator.profileHandle(for: profile.id)!
-			MockSDK.emitProfileReady(profile: pHandle)
+			host.emitProfileReady(pHandle)
 
 			coordinator.activateItem(tabB.id)
 			coordinator.activateItem(tabC.id)
@@ -865,7 +617,8 @@ enum InstantTabSwitchTests {
 			let handleC = coordinator.liveHandle(for: tabC.id)!
 
 			// --- DevTools + warm pool ---
-			MockSDK.emitDevToolsStateChanged(
+			emitDevToolsStateChanged(
+				on: host,
 				profile: pHandle,
 				tab: handleA,
 				isOpen: true,
@@ -879,21 +632,21 @@ enum InstantTabSwitchTests {
 			)
 
 			// Switch to live tab B: A stays warm-pooled, A's docked DevTools hides/detaches, stage resets to .closed.
-			MockSDK.resetMetrics()
+			host.resetRecordedCalls()
 			coordinator.activateItem(tabB.id)
 			precondition(coordinator.state.warmPooledHandles.contains(handleA), "Tab A web view must stay warm-pooled when switching to B")
-			precondition(MockSDK.detachCalls.isEmpty, "Warm switch away from DevTools tab must not detach its page web view")
+			precondition(host.detachCalls.isEmpty, "Warm switch away from DevTools tab must not detach its page web view")
 			precondition(!coordinator.layout.stage.webHostView.devtoolsState.isOpen, "Stage DevTools state must reset to closed on tab B")
 			precondition(
-				MockSDK.detachedDevToolsTabs.contains(handleA)
-					|| MockSDK.devtoolsVisibilityCalls.contains(where: { $0.tab == handleA && !$0.visible }),
+				host.devtoolsAttachCalls.contains(where: { $0.tab == handleA && $0.parentViewID == nil })
+					|| host.devtoolsVisibilityCalls.contains(where: { $0.tab == handleA && !$0.visible }),
 				"Tab A docked DevTools must be hidden or detached when switching to tab B"
 			)
 
 			// Switch back to tab A: warm-pooled page view reused AND docked DevTools restored.
-			MockSDK.resetMetrics()
+			host.resetRecordedCalls()
 			coordinator.activateItem(tabA.id)
-			precondition(MockSDK.detachCalls.isEmpty, "Warm switch back to tab A must reuse warm web view")
+			precondition(host.detachCalls.isEmpty, "Warm switch back to tab A must reuse warm web view")
 			precondition(
 				coordinator.layout.stage.webHostView.devtoolsState.isOpen
 					&& coordinator.layout.stage.webHostView.devtoolsState.dockSide == .right,
@@ -901,7 +654,8 @@ enum InstantTabSwitchTests {
 			)
 
 			// Close DevTools on tab A before testing Split & Peek.
-			MockSDK.emitDevToolsStateChanged(
+			emitDevToolsStateChanged(
+				on: host,
 				profile: pHandle,
 				tab: handleA,
 				isOpen: false,
@@ -936,10 +690,10 @@ enum InstantTabSwitchTests {
 			precondition(coordinator.state.activePeek != nil)
 			precondition(coordinator.layout.stage.peekModel.isPresented)
 
-			MockSDK.resetMetrics()
+			host.resetRecordedCalls()
 			coordinator.dismissPeek(restoreFocus: true)
 			precondition(coordinator.state.activePeek == nil && !coordinator.layout.stage.peekModel.isPresented, "Peek must dismiss cleanly")
-			precondition(MockSDK.focusedTabs.contains(handleC), "Dismissing Peek must restore focus to active tab C")
+			precondition(host.focusedTabs.contains(handleC), "Dismissing Peek must restore focus to active tab C")
 			precondition(!coordinator.layout.stage.showsEmptyBackdrop, "Active tab C must remain visible after Peek dismissal")
 		}
 	}
@@ -1004,19 +758,19 @@ enum InstantTabSwitchTests {
 		try! store.insertItem(tabB)
 		try! store.setActiveItem(spaceID: space.id, itemID: tabA.id)
 
-		var api = MockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost(capabilities: testCapabilities)
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			let pHandle = coordinator.profileHandle(for: profile.id)!
-			MockSDK.emitProfileReady(profile: pHandle)
+			host.emitProfileReady(pHandle)
 
 			coordinator.activateItem(tabB.id)
 			coordinator.activateItem(tabA.id)
 			let handleA = coordinator.liveHandle(for: tabA.id)!
 			let handleB = coordinator.liveHandle(for: tabB.id)!
-			let viewA = MockSDK.viewsByTab[handleA]!
-			let viewB = MockSDK.viewsByTab[handleB]!
+			let viewA = host.viewsByTab[handleA]!
+			let viewB = host.viewsByTab[handleB]!
 			let pageHost = coordinator.layout.stage.webHostView.pageHostView
 
 			precondition(!viewA.isHidden && viewB.isHidden && viewB.superview === pageHost,
@@ -1026,8 +780,28 @@ enum InstantTabSwitchTests {
 			coordinator.layout.layoutSubtreeIfNeeded()
 
 			let hiddenFrameBefore = viewB.frame
-			let hiddenResizeCountBefore = viewB.setFrameSizeCount
-			let visibleResizeCountBefore = viewA.setFrameSizeCount
+			viewA.postsFrameChangedNotifications = true
+			viewB.postsFrameChangedNotifications = true
+			var visibleResizeCount = 0
+			var hiddenResizeCount = 0
+			let obsA = NotificationCenter.default.addObserver(
+				forName: NSView.frameDidChangeNotification,
+				object: viewA,
+				queue: nil
+			) { _ in
+				visibleResizeCount += 1
+			}
+			let obsB = NotificationCenter.default.addObserver(
+				forName: NSView.frameDidChangeNotification,
+				object: viewB,
+				queue: nil
+			) { _ in
+				hiddenResizeCount += 1
+			}
+			defer {
+				NotificationCenter.default.removeObserver(obsA)
+				NotificationCenter.default.removeObserver(obsB)
+			}
 
 			// Resize both the window container and the sidebar width.
 			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1360, height: 840)
@@ -1035,9 +809,9 @@ enum InstantTabSwitchTests {
 			coordinator.layout.sidebarResize(to: 310)
 			coordinator.layout.layoutSubtreeIfNeeded()
 
-			precondition(viewA.setFrameSizeCount > visibleResizeCountBefore && viewA.frame == pageHost.bounds,
+			precondition(visibleResizeCount > 0 && viewA.frame == pageHost.bounds,
 			             "Visible active web view must resize smoothly with stage bounds")
-			precondition(viewB.setFrameSizeCount == hiddenResizeCountBefore && viewB.frame == hiddenFrameBefore,
+			precondition(hiddenResizeCount == 0 && viewB.frame == hiddenFrameBefore,
 			             "Hidden warm-pooled web views must not be synchronously resized during window or sidebar resizes")
 
 			// Close store to force activation flush failure and ensure pending updates are retained.

@@ -393,8 +393,7 @@ enum WorkspaceArchiveTests {
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
 		var virtualNow = baseDate
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -413,7 +412,7 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
 					store: store,
@@ -423,7 +422,7 @@ enum WorkspaceArchiveTests {
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				// Activate staleUnprotectedLive first so it owns a live handle, then switch to staleActive.
 				coordinator.activateItem(staleUnprotectedLive.id)
@@ -451,7 +450,7 @@ enum WorkspaceArchiveTests {
 					"sweep must archive only the two stale unprotected Today tabs, got \(archivedTitles)"
 				)
 				precondition(archived.allSatisfy { $0.reason == .autoArchived })
-				precondition(ArchiveMockSDK.closedTabs.contains(oldLiveHandle), "live stale Today tab must call tab_close")
+				precondition(host.closedTabs.contains(oldLiveHandle), "live stale Today tab must call tab_close")
 				precondition(coordinator.liveHandle(for: staleUnprotectedLive.id) == nil)
 				precondition(coordinator.activeItem?.id == staleActive.id)
 
@@ -492,8 +491,7 @@ enum WorkspaceArchiveTests {
 		// Background space 2 has a clearable live tab as its activeItemID and no protected tabs.
 		let space2Clearable = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .today, kind: .tab, title: "S2 Tab", currentURL: "https://s2.example/", sortOrder: 0)
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -506,12 +504,12 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				coordinator.activateItem(space2Clearable.id)
 				let s2Handle = coordinator.liveHandle(for: space2Clearable.id)!
@@ -533,10 +531,14 @@ enum WorkspaceArchiveTests {
 				precondition(Set(cleared.map(\.title)) == ["Clearable Live", "Clearable Dormant"],
 				             "clearing while a Today tab is active must archive only unselected clearable Today tabs")
 				precondition(cleared.allSatisfy { $0.reason == .cleared })
-				precondition(!ArchiveMockSDK.closedTabs.contains(activeTodayHandle),
+				precondition(!host.closedTabs.contains(activeTodayHandle),
 				             "active Today tab must remain open during Clear unselected Today tabs")
-				precondition(ArchiveMockSDK.closedTabs.contains(clearableLiveHandle))
-				precondition(coordinator.activeItem?.id == activeToday.id && ArchiveMockSDK.attachedHandle == activeTodayHandle)
+				precondition(host.closedTabs.contains(clearableLiveHandle))
+				precondition(
+					coordinator.activeItem?.id == activeToday.id
+						&& host.attachedTabs.contains(activeTodayHandle)
+						&& host.attachCalls.last == activeTodayHandle
+				)
 				precondition(!coordinator.canPerform(.clearTodayTabs),
 				             "Clear must become disabled once only active and protected Today tabs remain")
 
@@ -550,18 +552,18 @@ enum WorkspaceArchiveTests {
 				precondition(coordinator.canPerform(.clearTodayTabs))
 				let clearedAfterPin = coordinator.clearTodayTabs(in: space1.id)
 				precondition(clearedAfterPin.map(\.title) == ["Active Today"])
-				precondition(ArchiveMockSDK.closedTabs.contains(activeTodayHandle))
+				precondition(host.closedTabs.contains(activeTodayHandle))
 				precondition(coordinator.snapshot.items.contains(where: { $0.id == audioToday.id }))
 				precondition(!coordinator.snapshot.items.contains(where: { $0.id == activeToday.id }))
 
 				// In space 2 where space2Clearable is the sole active Today tab, Clear archives it and Undo restores it.
 				coordinator.switchToSpace(space2.id)
-				precondition(ArchiveMockSDK.attachedHandle == s2Handle)
+				precondition(host.attachedTabs.contains(s2Handle) && host.attachCalls.last == s2Handle)
 				precondition(coordinator.canPerform(.clearTodayTabs),
 				             "sole active Today tab must keep Clear Today tabs enabled")
 				let clearedS2WhileActive = coordinator.clearTodayTabs(in: space2.id)
 				precondition(clearedS2WhileActive.count == 1 && clearedS2WhileActive[0].title == "S2 Tab")
-				precondition(ArchiveMockSDK.closedTabs.contains(s2Handle))
+				precondition(host.closedTabs.contains(s2Handle))
 				precondition(coordinator.activeSpace?.activeItemID == nil)
 				precondition(!coordinator.canPerform(.clearTodayTabs),
 				             "Clear must disable once 0 Today tabs remain")
@@ -574,7 +576,7 @@ enum WorkspaceArchiveTests {
 				coordinator.switchToSpace(space1.id)
 				let clearedInactiveS2 = coordinator.clearTodayTabs(in: space2.id)
 				precondition(clearedInactiveS2.count == 1 && clearedInactiveS2[0].title == "S2 Tab")
-				precondition(ArchiveMockSDK.closedTabs.contains(s2RestoredHandle))
+				precondition(host.closedTabs.contains(s2RestoredHandle))
 				precondition(coordinator.snapshot.spaces.first(where: { $0.id == space2.id })?.activeItemID == nil)
 			}
 		} catch {
@@ -605,8 +607,7 @@ enum WorkspaceArchiveTests {
 		let host2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Billing", currentURL: "https://portal.acme.example/billing", sortOrder: 6)
 		let singleton = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Random Note", currentURL: "https://notes.unique.example/page", sortOrder: 7)
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -619,7 +620,7 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
@@ -690,8 +691,7 @@ enum WorkspaceArchiveTests {
 		let rootTabA = SidebarItemRecord(profileID: profile.id, spaceID: space1.id, section: .today, kind: .tab, title: "Root Alpha", currentURL: "https://alpha.example/", sortOrder: 1)
 		let rootTabB = SidebarItemRecord(profileID: profile.id, spaceID: space1.id, section: .today, kind: .tab, title: "Root Beta", currentURL: "https://beta.example/", sortOrder: 2)
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -704,12 +704,12 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				// Close middle tab inside folder (at sortOrder 1).
 				coordinator.closeItem(folderTab1.id)
@@ -730,8 +730,12 @@ enum WorkspaceArchiveTests {
 				precondition(restoredMiddle.parentFolderID == todayFolder.id)
 				precondition(restoredMiddle.sortOrder == 1)
 				precondition(restoredMiddle.currentURL == "https://target.example/issue")
-				precondition(coordinator.liveHandle(for: restoredMiddle.id) != nil, "restored tab must lazily open")
-				precondition(ArchiveMockSDK.attachedHandle == coordinator.liveHandle(for: restoredMiddle.id))
+				let restoredMiddleHandle = coordinator.liveHandle(for: restoredMiddle.id)
+				precondition(restoredMiddleHandle != nil, "restored tab must lazily open")
+				precondition(
+					host.attachedTabs.contains(restoredMiddleHandle!)
+						&& host.attachCalls.last == restoredMiddleHandle
+				)
 
 				let folderChildren = coordinator.snapshot.items
 					.filter { $0.parentFolderID == todayFolder.id }
@@ -821,8 +825,8 @@ enum WorkspaceArchiveTests {
 			sortOrder: 1
 		)
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
+		ArchiveOmnibarSpy.reset()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -838,12 +842,12 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI(customize: { ArchiveOmnibarSpy.install(on: &$0) }) { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let layout = window.contentView as! ArcLayoutContainerView
@@ -858,15 +862,16 @@ enum WorkspaceArchiveTests {
 				precondition(zeroQueryCount > 1)
 				commandBar.model.text = "cookbook"
 				commandBar.model.textChanged("cookbook")
-				precondition(ArchiveMockSDK.omnibarQueries.count == 2) // initial show("") + "cookbook"
-				let cookbookQueryID = ArchiveMockSDK.omnibarQueries.last!.requestID
+				precondition(host.omnibarQueries.count == 2) // initial show("") + "cookbook"
+				let cookbookQueryID = host.omnibarQueries.last!.requestID
 
 				precondition(commandBar.model.snapshot.pending,
 				             "typed query with active omnibar must stay pending instead of collapsing to archive-only rows")
 				precondition(commandBar.model.snapshot.suggestions.count == zeroQueryCount,
 				             "previous visible suggestions must be preserved until Chromium responds")
 
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: cookbookQueryID,
 					generation: 1,
@@ -881,10 +886,11 @@ enum WorkspaceArchiveTests {
 				// 2. Query matching both a normalized-duplicate URL and a unique archive URL, merged with omnibar candidates.
 				commandBar.model.text = "example"
 				commandBar.model.textChanged("example")
-				let exampleQueryID = ArchiveMockSDK.omnibarQueries.last!.requestID
+				let exampleQueryID = host.omnibarQueries.last!.requestID
 
 				// Initial partial omnibar response reveals matching archives; user explicitly selects Example Archive Notes.
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: exampleQueryID,
 					generation: 1,
@@ -899,7 +905,8 @@ enum WorkspaceArchiveTests {
 
 				// Omnibar responds with 5 candidates including canonical https://example.com/docs (duplicates tabDup) and 1 search suggestion.
 				// Total must be capped at 6: 5 omnibar + 1 non-duplicate archive = 6, skipping the duplicate archive.
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: exampleQueryID,
 					generation: 2,
@@ -926,7 +933,7 @@ enum WorkspaceArchiveTests {
 
 				// 3. Submitting the selected .archive suggestion must restore the tab without calling omnibar_accept.
 				commandBar.model.submit()
-				precondition(ArchiveMockSDK.omnibarAcceptCalls.isEmpty,
+				precondition(ArchiveOmnibarSpy.acceptCalls.isEmpty,
 				             "submitting an archive suggestion must NOT call omnibar_accept")
 				precondition(commandBar.isHidden, "submitting an archive suggestion must dismiss command bar")
 				precondition(coordinator.activeSpace?.id == space2.id,
@@ -942,8 +949,9 @@ enum WorkspaceArchiveTests {
 				coordinator.perform(.newTab)
 				commandBar.model.text = "one"
 				commandBar.model.textChanged("one")
-				let oneQueryID = ArchiveMockSDK.omnibarQueries.last!.requestID
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				let oneQueryID = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: oneQueryID,
 					generation: 1,
@@ -954,8 +962,8 @@ enum WorkspaceArchiveTests {
 				)
 				commandBar.model.select(0)
 				commandBar.model.submit()
-				precondition(ArchiveMockSDK.omnibarAcceptCalls.count == 1)
-				precondition(ArchiveMockSDK.omnibarAcceptCalls[0].candidateID == 42)
+				precondition(ArchiveOmnibarSpy.acceptCalls.count == 1)
+				precondition(ArchiveOmnibarSpy.acceptCalls[0].candidateID == 42)
 				precondition(commandBar.isHidden)
 			}
 		} catch {
@@ -1003,8 +1011,8 @@ enum WorkspaceArchiveTests {
 			sortOrder: 0
 		)
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
+		ArchiveOmnibarSpy.reset()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1020,10 +1028,10 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI(customize: { ArchiveOmnibarSpy.install(on: &$0) }) { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				let profileAHandle = coordinator.profileHandle(for: profileA.id)!
-				ArchiveMockSDK.emitProfileReady(profile: profileAHandle)
+				host.emitProfileReady(profileAHandle)
 
 				// Initial recentArchives reflects only active profile A.
 				let initialIDs = Set(coordinator.sidebarView.model.snapshot.recentArchives.map(\.id))
@@ -1048,7 +1056,7 @@ enum WorkspaceArchiveTests {
 				// Switching to profile B shows profile B's archive.
 				coordinator.switchToSpace(spaceB.id)
 				let profileBHandle = coordinator.profileHandle(for: profileB.id)!
-				ArchiveMockSDK.emitProfileReady(profile: profileBHandle)
+				host.emitProfileReady(profileBHandle)
 				precondition(coordinator.sidebarView.model.snapshot.recentArchives.map(\.id) == [archiveB1.id])
 
 				// Deleting profile B while Command Bar is active cancels omnibar and resets Command Bar state.
@@ -1060,9 +1068,9 @@ enum WorkspaceArchiveTests {
 				commandBar.model.textChanged("beta")
 				precondition(!commandBar.isHidden && !commandBar.model.snapshot.suggestions.isEmpty)
 
-				let cancelCountBefore = ArchiveMockSDK.omnibarCancelCount
+				let cancelCountBefore = ArchiveOmnibarSpy.cancelCount
 				try coordinator.deleteProfile(profileB.id)
-				precondition(ArchiveMockSDK.omnibarCancelCount == cancelCountBefore + 1,
+				precondition(ArchiveOmnibarSpy.cancelCount == cancelCountBefore + 1,
 				             "deleteProfile must cancel active omnibar before closing handle")
 				precondition(commandBar.isHidden, "deleteProfile must dismiss active command bar")
 				precondition(commandBar.model.snapshot.suggestions.isEmpty && commandBar.model.text.isEmpty,
@@ -1110,8 +1118,8 @@ enum WorkspaceArchiveTests {
 			sortOrder: 1
 		)
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
+		ArchiveOmnibarSpy.reset()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1126,12 +1134,12 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI(customize: { ArchiveOmnibarSpy.install(on: &$0) }) { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let layout = window.contentView as! ArcLayoutContainerView
@@ -1142,7 +1150,7 @@ enum WorkspaceArchiveTests {
 				coordinator.perform(.newTab)
 				commandBar.model.text = "cookbook"
 				commandBar.model.textChanged("cookbook")
-				let q1 = ArchiveMockSDK.omnibarQueries.last!.requestID
+				let q1 = host.omnibarQueries.last!.requestID
 				precondition(commandBar.model.snapshot.pending)
 				precondition(!commandBar.hasExplicitSelection)
 
@@ -1151,10 +1159,11 @@ enum WorkspaceArchiveTests {
 				             "pre-omnibar Return without explicit selection must wait for omnibar snapshot")
 				precondition(coordinator.displayedItems.isEmpty,
 				             "pre-omnibar Return must not restore archive prematurely")
-				precondition(ArchiveMockSDK.omnibarAcceptCalls.isEmpty)
+				precondition(ArchiveOmnibarSpy.acceptCalls.isEmpty)
 
 				// Empty done=0 intermediate snapshot must keep waiting.
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: q1,
 					generation: 1,
@@ -1164,7 +1173,8 @@ enum WorkspaceArchiveTests {
 				precondition(!commandBar.isHidden && coordinator.displayedItems.isEmpty)
 
 				// Omnibar responds with default candidate -> pendingSubmit submits omnibar candidate, not archive.
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: q1,
 					generation: 2,
@@ -1174,8 +1184,8 @@ enum WorkspaceArchiveTests {
 					done: true
 				)
 				precondition(commandBar.isHidden)
-				precondition(ArchiveMockSDK.omnibarAcceptCalls.count == 1)
-				precondition(ArchiveMockSDK.omnibarAcceptCalls[0].candidateID == 77)
+				precondition(ArchiveOmnibarSpy.acceptCalls.count == 1)
+				precondition(ArchiveOmnibarSpy.acceptCalls[0].candidateID == 77)
 				precondition(coordinator.searchArchives(query: "cookbook", limit: 10).count == 1,
 				             "archive must remain unconsumed when pendingSubmit resolves to omnibar candidate")
 
@@ -1183,8 +1193,9 @@ enum WorkspaceArchiveTests {
 				coordinator.perform(.newTab)
 				commandBar.model.text = "cookbook"
 				commandBar.model.textChanged("cookbook")
-				let q2 = ArchiveMockSDK.omnibarQueries.last!.requestID
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				let q2 = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: q2,
 					generation: 1,
@@ -1199,7 +1210,7 @@ enum WorkspaceArchiveTests {
 				commandBar.model.submit()
 
 				precondition(commandBar.isHidden, "explicit selection on archive must submit immediately")
-				precondition(ArchiveMockSDK.omnibarAcceptCalls.count == 1,
+				precondition(ArchiveOmnibarSpy.acceptCalls.count == 1,
 				             "restoring explicitly selected archive must not call omnibar_accept")
 				precondition(coordinator.activeItem?.title == "Cookbook Notes")
 				precondition(coordinator.searchArchives(query: "cookbook", limit: 10).isEmpty)
@@ -1208,11 +1219,12 @@ enum WorkspaceArchiveTests {
 				coordinator.perform(.newTab)
 				commandBar.model.text = "zero"
 				commandBar.model.textChanged("zero")
-				let q3 = ArchiveMockSDK.omnibarQueries.last!.requestID
+				let q3 = host.omnibarQueries.last!.requestID
 				commandBar.model.submit()
 				precondition(!commandBar.isHidden && coordinator.activeItem?.title != "Zero Result Archive")
 
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: q3,
 					generation: 1,
@@ -1256,8 +1268,8 @@ enum WorkspaceArchiveTests {
 			sortOrder: 1
 		)
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
+		ArchiveOmnibarSpy.reset()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1272,12 +1284,12 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI(customize: { ArchiveOmnibarSpy.install(on: &$0) }) { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let layout = window.contentView as! ArcLayoutContainerView
@@ -1288,8 +1300,9 @@ enum WorkspaceArchiveTests {
 				coordinator.perform(.newTab)
 				commandBar.model.text = "archive"
 				commandBar.model.textChanged("archive")
-				let q1 = ArchiveMockSDK.omnibarQueries.last!.requestID
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				let q1 = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: q1,
 					generation: 1,
@@ -1310,7 +1323,8 @@ enum WorkspaceArchiveTests {
 					(5, "https://five.example/", "five.example", "Five", "https://five.example/", false, false),
 					(6, "https://six.example/", "six.example", "Six", "https://six.example/", false, false)
 				]
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: q1,
 					generation: 2,
@@ -1326,7 +1340,7 @@ enum WorkspaceArchiveTests {
 
 				// Submitting restores Beta Archive without calling omnibar_accept.
 				commandBar.model.submit()
-				precondition(ArchiveMockSDK.omnibarAcceptCalls.isEmpty)
+				precondition(ArchiveOmnibarSpy.acceptCalls.isEmpty)
 				precondition(coordinator.activeItem?.title == "Beta Archive")
 
 				// 2. Explicitly select Alpha Archive, then receive an omnibar candidate with the SAME canonical URL (deduplicating Alpha Archive out).
@@ -1334,8 +1348,9 @@ enum WorkspaceArchiveTests {
 				coordinator.perform(.newTab)
 				commandBar.model.text = "alpha"
 				commandBar.model.textChanged("alpha")
-				let q2 = ArchiveMockSDK.omnibarQueries.last!.requestID
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				let q2 = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: q2,
 					generation: 1,
@@ -1348,7 +1363,8 @@ enum WorkspaceArchiveTests {
 				commandBar.model.select(alphaIdx)
 				precondition(commandBar.hasExplicitSelection)
 
-				ArchiveMockSDK.emitOmnibarSnapshot(
+				emitOmnibarSnapshot(
+					host: host,
 					session: omnibarSession,
 					requestID: q2,
 					generation: 2,
@@ -1464,8 +1480,7 @@ enum WorkspaceArchiveTests {
 		space1.activeItemID = s1TodayTab.id
 		space2.activeItemID = s2TodayTab.id
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
 		let prefSuite = "riarc.test.library.\(UUID().uuidString)"
 		let testDefaults = UserDefaults(suiteName: prefSuite)!
 		defer { testDefaults.removePersistentDomain(forName: prefSuite) }
@@ -1482,7 +1497,7 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
 					store: store,
@@ -1796,8 +1811,7 @@ enum WorkspaceArchiveTests {
 		let sp3Pinned = SidebarItemRecord(profileID: profile.id, spaceID: sp3.id, section: .pinned, kind: .tab, title: "Space3 Pin", anchorURL: "https://sp3-pin.example/", sortOrder: 0)
 		let sp3Today = SidebarItemRecord(profileID: profile.id, spaceID: sp3.id, section: .today, kind: .tab, title: "Space3 Today", currentURL: "https://sp3-today.example/", sortOrder: 0)
 
-		ArchiveMockSDK.reset()
-		var api = ArchiveMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1810,10 +1824,11 @@ enum WorkspaceArchiveTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				ArchiveMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				// 4a. Cross-space move from Space 1 -> Space 2 updates allSpaceCardPreviews.
 				coordinator.sidebarView.model.moveItem(movableTab.id, toSpace: sp2.id, section: .today, parentFolderID: nil)
@@ -1880,72 +1895,23 @@ enum WorkspaceArchiveTests {
 			preconditionFailure("testLibrarySpacesBoardGeometryCrossSpaceMoveArchiveVisibilityAndFilterParity failed: \(error)")
 		}
 	}
-}
-
-private enum ArchiveMockSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 100
-	static var attachedHandle: ri_handle?
-	static var closedTabs: [ri_handle] = []
-	static var liveTabs: Set<ri_handle> = []
-	static var openProfileHandles: Set<ri_handle> = []
-	static var tabProfiles: [ri_handle: ri_handle] = [:]
-	static var omnibarProfiles: [ri_handle: ri_handle] = [:]
-	static var omnibarCallbacks: [ri_handle: (ri_omnibar_callback, UnsafeMutableRawPointer?)] = [:]
-	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
-	static var omnibarCancelCount = 0
-	static var omnibarAcceptCalls: [(session: ri_handle, generation: UInt64, candidateID: UInt64)] = []
-	static var faviconProfiles: [ri_handle: ri_handle] = [:]
-
-	static func reset() {
-		callback = nil
-		context = nil
-		nextHandle = 100
-		attachedHandle = nil
-		closedTabs.removeAll()
-		liveTabs.removeAll()
-		openProfileHandles.removeAll()
-		tabProfiles.removeAll()
-		omnibarProfiles.removeAll()
-		omnibarCallbacks.removeAll()
-		omnibarQueries.removeAll()
-		omnibarCancelCount = 0
-		omnibarAcceptCalls.removeAll()
-		faviconProfiles.removeAll()
-	}
-
-	static func emitProfileReady(profile: ri_handle, code: Int32 = Int32(RI_OK.rawValue)) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = code
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func emitOmnibarSnapshot(
+	private static func emitOmnibarSnapshot(
+		host: TestSDKHost,
 		session: ri_handle,
 		requestID: UInt64,
 		generation: UInt64,
 		candidates: [(id: UInt64, url: String, contents: String, description: String, fillIntoEdit: String, isDefault: Bool, isSearch: Bool)],
 		done: Bool
 	) {
-		guard let (cb, ctx) = omnibarCallbacks[session] else { return }
-		var cStrings: [UnsafeMutablePointer<CChar>] = []
-		defer { cStrings.forEach { free($0) } }
-		func dup(_ s: String) -> UnsafePointer<CChar> {
-			let ptr = strdup(s)!
-			cStrings.append(ptr)
-			return UnsafePointer(ptr)
-		}
+		guard let (cb, ctx) = host.omnibarCallbacks[session] else { return }
+		let arena = TestCStringArena()
 		let rawCandidates = candidates.map { item -> ri_omnibar_candidate in
 			var c = ri_omnibar_candidate()
 			c.candidate_id = item.id
-			c.url = dup(item.url)
-			c.contents = dup(item.contents)
-			c.description = dup(item.description)
-			c.fill_into_edit = dup(item.fillIntoEdit)
+			c.url = arena.copy(item.url)
+			c.contents = arena.copy(item.contents)
+			c.description = arena.copy(item.description)
+			c.fill_into_edit = arena.copy(item.fillIntoEdit)
 			c.is_default = item.isDefault ? 1 : 0
 			c.is_search = item.isSearch ? 1 : 0
 			return c
@@ -1965,109 +1931,31 @@ private enum ArchiveMockSDK {
 			}
 		}
 	}
+}
 
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
+private enum ArchiveOmnibarSpy {
+	static var baseAccept: (@convention(c) (ri_handle, UInt64, UInt64, ri_handle, UnsafeMutablePointer<ri_handle>?) -> ri_status)?
+	static var baseCancel: (@convention(c) (ri_handle) -> ri_status)?
+	static var cancelCount = 0
+	static var acceptCalls: [(session: ri_handle, generation: UInt64, candidateID: UInt64)] = []
 
-		api.set_event_callback = { callback, context in
-			ArchiveMockSDK.callback = callback
-			ArchiveMockSDK.context = context
-			return RI_OK
-		}
-		api.profile_open = { _, outProfile in
-			let handle = ArchiveMockSDK.nextHandle
-			ArchiveMockSDK.nextHandle += 1
-			ArchiveMockSDK.openProfileHandles.insert(handle)
-			outProfile?.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { handle in
-			ArchiveMockSDK.openProfileHandles.remove(handle)
-			return RI_OK
-		}
-		api.omnibar_open = { profile, callback, context, outSession in
-			let handle = ArchiveMockSDK.nextHandle
-			ArchiveMockSDK.nextHandle += 1
-			ArchiveMockSDK.omnibarProfiles[handle] = profile
-			if let callback {
-				ArchiveMockSDK.omnibarCallbacks[handle] = (callback, context)
-			}
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_close = { handle in
-			ArchiveMockSDK.omnibarProfiles.removeValue(forKey: handle)
-			ArchiveMockSDK.omnibarCallbacks.removeValue(forKey: handle)
-			return RI_OK
-		}
-		api.omnibar_query = { session, requestID, text, _, _ in
-			let query = text.map { String(cString: $0) } ?? ""
-			ArchiveMockSDK.omnibarQueries.append((session: session, requestID: requestID, text: query))
-			return RI_OK
-		}
-		api.omnibar_cancel = { _ in
-			ArchiveMockSDK.omnibarCancelCount += 1
-			return RI_OK
-		}
+	static func reset() {
+		baseAccept = nil
+		baseCancel = nil
+		cancelCount = 0
+		acceptCalls.removeAll()
+	}
+
+	static func install(on api: inout ri_api_v2) {
+		baseAccept = api.omnibar_accept
+		baseCancel = api.omnibar_cancel
 		api.omnibar_accept = { session, generation, candidateID, targetTab, outTab in
-			ArchiveMockSDK.omnibarAcceptCalls.append((session: session, generation: generation, candidateID: candidateID))
-			if targetTab != 0 {
-				outTab?.pointee = targetTab
-				return RI_OK
-			}
-			let handle = ArchiveMockSDK.nextHandle
-			ArchiveMockSDK.nextHandle += 1
-			ArchiveMockSDK.liveTabs.insert(handle)
-			ArchiveMockSDK.tabProfiles[handle] = ArchiveMockSDK.omnibarProfiles[session]
-			outTab?.pointee = handle
-			return RI_OK
+			ArchiveOmnibarSpy.acceptCalls.append((session: session, generation: generation, candidateID: candidateID))
+			return ArchiveOmnibarSpy.baseAccept?(session, generation, candidateID, targetTab, outTab) ?? RI_OK
 		}
-		api.favicon_open = { profile, _, _, outSession in
-			let handle = ArchiveMockSDK.nextHandle
-			ArchiveMockSDK.nextHandle += 1
-			ArchiveMockSDK.faviconProfiles[handle] = profile
-			outSession?.pointee = handle
-			return RI_OK
+		api.omnibar_cancel = { session in
+			ArchiveOmnibarSpy.cancelCount += 1
+			return ArchiveOmnibarSpy.baseCancel?(session) ?? RI_OK
 		}
-		api.favicon_close = { handle in
-			ArchiveMockSDK.faviconProfiles.removeValue(forKey: handle)
-			return RI_OK
-		}
-		api.favicon_query = { _, _, _ in RI_OK }
-		api.favicon_cancel = { _ in RI_OK }
-		api.tab_create = { profile, _, outTab in
-			let handle = ArchiveMockSDK.nextHandle
-			ArchiveMockSDK.nextHandle += 1
-			ArchiveMockSDK.liveTabs.insert(handle)
-			ArchiveMockSDK.tabProfiles[handle] = profile
-			outTab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { handle in
-			precondition(ArchiveMockSDK.liveTabs.contains(handle), "must not close non-live tab \(handle)")
-			ArchiveMockSDK.liveTabs.remove(handle)
-			ArchiveMockSDK.tabProfiles.removeValue(forKey: handle)
-			ArchiveMockSDK.closedTabs.append(handle)
-			if ArchiveMockSDK.attachedHandle == handle {
-				ArchiveMockSDK.attachedHandle = nil
-			}
-			return RI_OK
-		}
-		api.tab_attach = { handle, _ in
-			precondition(ArchiveMockSDK.liveTabs.contains(handle), "must not attach non-live tab \(handle)")
-			ArchiveMockSDK.attachedHandle = handle
-			return RI_OK
-		}
-		api.tab_detach = { handle in
-			precondition(ArchiveMockSDK.liveTabs.contains(handle), "must not detach non-live tab \(handle)")
-			if ArchiveMockSDK.attachedHandle == handle {
-				ArchiveMockSDK.attachedHandle = nil
-			}
-			return RI_OK
-		}
-		api.tab_focus = { _ in RI_OK }
-		return api
 	}
 }

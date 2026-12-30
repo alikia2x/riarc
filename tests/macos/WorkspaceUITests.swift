@@ -111,8 +111,7 @@ enum WorkspaceUITests {
 		var seededWorkSpaceA = workSpaceA
 		seededWorkSpaceA.activeItemID = pinD.id
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
 			try seedStore.applyImport(
@@ -124,7 +123,7 @@ enum WorkspaceUITests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
@@ -133,7 +132,7 @@ enum WorkspaceUITests {
 				let model = layout.sidebar.model
 
 				let workHandle = coordinator.profileHandle(for: workProfile.id)!
-				UIMockSDK.emitProfileReady(profile: workHandle)
+				host.emitProfileReady(workHandle)
 
 				// Shared Profile Favorites across Spaces
 				precondition(model.favorites.map(\.id) == [workFav.id])
@@ -167,7 +166,7 @@ enum WorkspaceUITests {
 
 				// Away-from-anchor flag projection and reset
 				let pinDHandle = coordinator.liveHandle(for: pinD.id)!
-				UIMockSDK.emitNavigation(RI_NAVIGATION_FINISHED, profile: workHandle, tab: pinDHandle, url: "https://ci.example/runs/99")
+				host.emit(RI_NAVIGATION_FINISHED, profile: workHandle, tab: pinDHandle, url: "https://ci.example/runs/99")
 				precondition(model.node(for: pinD.id)?.isAwayFromAnchor == true)
 				precondition(model.node(for: pinD.id)?.isLive == true)
 				model.resetToAnchor(pinD.id)
@@ -206,8 +205,7 @@ enum WorkspaceUITests {
 		let today1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Today1", currentURL: "https://today1.example/", sortOrder: 0)
 		let today2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Today2", currentURL: "https://today2.example/", sortOrder: 1)
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
 			try seedStore.applyImport(
@@ -219,7 +217,7 @@ enum WorkspaceUITests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
@@ -318,18 +316,17 @@ enum WorkspaceUITests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
 		do {
 			let store = try WorkspaceStore(databaseURL: dbURL)
 			try store.bootstrapIfNeeded()
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let p1 = coordinator.activeProfile!
 				let pHandle = coordinator.profileHandle(for: p1.id)!
-				UIMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				let s1 = coordinator.activeSpace!
 				let s2 = try coordinator.createSpace(profileID: p1.id, name: "Work", iconName: "briefcase", theme: .slate)
@@ -404,7 +401,7 @@ enum WorkspaceUITests {
 				precondition(coordinator.activeSpace?.id == s3.id, "selectPreviousSpace must wrap to last Space")
 
 				// Cmd+D pin/unpin toggle + Reset Pinned Tab + New Folder + Import
-				let tabHandle = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://anchor.example/")
+				let tabHandle = host.emitPopupCreated(profile: pHandle, sourceTab: 0, url: "https://anchor.example/")
 				let tabID = coordinator.activeItem!.id
 				precondition(coordinator.activeItem?.section == .today)
 				precondition(coordinator.validateMenuItem(clearTodayItem),
@@ -413,7 +410,7 @@ enum WorkspaceUITests {
 				precondition(coordinator.activeItem?.id == tabID && coordinator.activeItem?.section == .pinned)
 				precondition(!coordinator.validateMenuItem(clearTodayItem))
 
-				UIMockSDK.emitNavigation(RI_NAVIGATION_FINISHED, profile: pHandle, tab: tabHandle, url: "https://anchor.example/other")
+				host.emit(RI_NAVIGATION_FINISHED, profile: pHandle, tab: tabHandle, url: "https://anchor.example/other")
 				precondition(coordinator.activeItem?.isAwayFromAnchor == true)
 				precondition(coordinator.validateMenuItem(findMenuItem(command: .resetPinnedTab)!))
 				coordinator.perform(.resetPinnedTab)
@@ -423,14 +420,14 @@ enum WorkspaceUITests {
 				precondition(coordinator.activeItem?.section == .today)
 
 				// Cmd+1..9 tab selection across Favorites + Pinned + Today
-				_ = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://fav.example/")
+				_ = host.emitPopupCreated(profile: pHandle, sourceTab: 0, url: "https://fav.example/")
 				let favID = coordinator.activeItem!.id
 				coordinator.promoteToFavorite(favID)
-				_ = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://pin.example/")
+				_ = host.emitPopupCreated(profile: pHandle, sourceTab: 0, url: "https://pin.example/")
 				let pinID = coordinator.activeItem!.id
 				coordinator.pinItem(pinID)
 				for idx in 1...8 {
-					_ = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://today\(idx).example/")
+					_ = host.emitPopupCreated(profile: pHandle, sourceTab: 0, url: "https://today\(idx).example/")
 				}
 				let orderedTabs = coordinator.displayedItems
 				precondition(orderedTabs.count == 11)
@@ -601,8 +598,7 @@ enum WorkspaceUITests {
 			sortOrder: 0
 		)
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
 			try seedStore.applyImport(
@@ -614,12 +610,12 @@ enum WorkspaceUITests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				UIMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let model = coordinator.sidebarView.model
@@ -888,8 +884,7 @@ enum WorkspaceUITests {
 		)
 		workSpace.activeItemID = favActive.id
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
 			try seedStore.applyImport(
@@ -901,12 +896,12 @@ enum WorkspaceUITests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				UIMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let layout = window.contentView as! ArcLayoutContainerView
@@ -994,8 +989,8 @@ enum WorkspaceUITests {
 		)
 		space.activeItemID = tab.id
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost()
+		WorkspaceUIOmnibarAcceptSpy.acceptedTargetTab = nil
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1003,12 +998,18 @@ enum WorkspaceUITests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI(customize: { api in
+				WorkspaceUIOmnibarAcceptSpy.originalAccept = api.omnibar_accept
+				api.omnibar_accept = { session, generation, candidateID, targetTab, outTab in
+					WorkspaceUIOmnibarAcceptSpy.acceptedTargetTab = targetTab
+					return WorkspaceUIOmnibarAcceptSpy.originalAccept?(session, generation, candidateID, targetTab, outTab) ?? RI_OK
+				}
+			}) { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				UIMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 				let tabHandle = coordinator.liveHandle(for: tab.id)!
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
@@ -1037,7 +1038,7 @@ enum WorkspaceUITests {
 				layout.inlineURLBar.model.text = "docs.swift.org"
 				layout.inlineURLBar.model.textChanged("docs.swift.org")
 				let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
-				if let (cb, ctx) = UIMockSDK.omnibarCallback {
+				if let (cb, ctx) = host.omnibarCallbacks[omnibarSession] {
 					"https://docs.swift.org/".withCString { cURL in
 						"docs.swift.org".withCString { cContents in
 							"Swift Docs".withCString { cDesc in
@@ -1052,7 +1053,7 @@ enum WorkspaceUITests {
 								withUnsafePointer(to: &candidate) { ptr in
 									var snap = ri_omnibar_snapshot()
 									snap.session = omnibarSession
-									snap.request_id = UIMockSDK.queriedRequestID
+									snap.request_id = host.omnibarQueries.last!.requestID
 									snap.generation = 1
 									snap.candidates = ptr
 									snap.count = 1
@@ -1067,7 +1068,7 @@ enum WorkspaceUITests {
 				}
 				precondition(layout.inlineURLBar.model.snapshot.suggestions.count == 1)
 				layout.inlineURLBar.model.submit()
-				precondition(UIMockSDK.acceptedTargetTab == tabHandle, "inline URL bar submit must navigate the active tab")
+				precondition(WorkspaceUIOmnibarAcceptSpy.acceptedTargetTab == tabHandle, "inline URL bar submit must navigate the active tab")
 				precondition(layout.inlineURLBar.isHidden)
 
 				// Opening Cmd+T while inline URL bar is open hides inline URL bar cleanly
@@ -1202,8 +1203,7 @@ enum WorkspaceUITests {
 		)
 		spaceA.activeItemID = pinnedTab.id
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
 			try seedStore.applyImport(
@@ -1215,11 +1215,11 @@ enum WorkspaceUITests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				UIMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				let model = coordinator.sidebarView.model
 				let headerA = SidebarSpaceHeaderView.display(for: model.snapshot)!
@@ -1228,7 +1228,8 @@ enum WorkspaceUITests {
 				// Live pinned tab unload with download association; dormant removePinnedItem deletes it and clears download link
 				precondition(model.node(for: pinnedTab.id)?.isLive == true)
 				let pinHandle = coordinator.liveHandle(for: pinnedTab.id)!
-				UIMockSDK.emitDownload(
+				emitDownload(
+					on: host,
 					profile: pHandle,
 					tab: pinHandle,
 					downloadID: 777,
@@ -1248,11 +1249,11 @@ enum WorkspaceUITests {
 				// Live pin removePinnedItem must abort cleanly when tab_close fails without deleting SQLite row
 				coordinator.activateItem(livePin2.id)
 				let livePin2Handle = coordinator.liveHandle(for: livePin2.id)!
-				UIMockSDK.failNextClose = true
+				host.failNextTabClose = true
 				model.removePinnedItem(livePin2.id)
 				precondition(coordinator.liveHandle(for: livePin2.id) == livePin2Handle,
 				             "failed tab_close must not orphan live handle")
-				precondition(UIMockSDK.liveTabs.contains(livePin2Handle))
+				precondition(host.liveTabs.contains(livePin2Handle))
 				precondition(model.node(for: livePin2.id) != nil)
 				let hasLivePin2AfterFail = try store.loadSnapshot().items.contains(where: { $0.id == livePin2.id })
 				precondition(hasLivePin2AfterFail,
@@ -1273,9 +1274,9 @@ enum WorkspaceUITests {
 				precondition(coordinator.recoveryState(for: dormantPin.id) == .healthy,
 				             "removing dormant pin must clear recovery state")
 				let secondHandle = coordinator.profileHandle(for: secondProfile.id)!
-				let liveCountBeforeReady = UIMockSDK.liveTabs.count
-				UIMockSDK.emitProfileReady(profile: secondHandle)
-				precondition(coordinator.liveHandle(for: dormantPin.id) == nil && UIMockSDK.liveTabs.count == liveCountBeforeReady,
+				let liveCountBeforeReady = host.liveTabs.count
+				host.emitProfileReady(secondHandle)
+				precondition(coordinator.liveHandle(for: dormantPin.id) == nil && host.liveTabs.count == liveCountBeforeReady,
 				             "removing dormant pin must clear pendingActivationItemIDs before profile ready")
 
 				// Switching Spaces mid-rename resets rename state and guards against stale Space commit
@@ -1334,41 +1335,34 @@ enum WorkspaceUITests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
 		do {
 			let store = try WorkspaceStore(databaseURL: dbURL)
 			try store.bootstrapIfNeeded()
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let pHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
-				UIMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let layout = window.contentView as! ArcLayoutContainerView
 				let model = layout.sidebar.model
 
 				// Bezel loading progress pill synced from tab loading events
-				let tabHandle = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://loading.example/")
-				var navStart = ri_event()
-				navStart.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				navStart.type = RI_NAVIGATION_STARTED
-				navStart.profile = pHandle
-				navStart.tab = tabHandle
-				withUnsafePointer(to: &navStart) { UIMockSDK.callback?(UIMockSDK.context, $0) }
+				let tabHandle = host.emitPopupCreated(profile: pHandle, sourceTab: 0, url: "https://loading.example/")
+				host.emit(RI_NAVIGATION_STARTED, profile: pHandle, tab: tabHandle)
 				precondition(layout.isBezelProgressActive && !layout.bezelProgressView.isHidden)
 
-				var progressEvt = ri_event()
-				progressEvt.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				progressEvt.type = RI_LOAD_PROGRESS_CHANGED
-				progressEvt.profile = pHandle
-				progressEvt.tab = tabHandle
-				progressEvt.progress = 0.6
-				withUnsafePointer(to: &progressEvt) { UIMockSDK.callback?(UIMockSDK.context, $0) }
+				host.emitEvent { event in
+					event.type = RI_LOAD_PROGRESS_CHANGED
+					event.profile = pHandle
+					event.tab = tabHandle
+					event.progress = 0.6
+				}
 				precondition(abs(layout.bezelProgressFraction - 0.6) < 0.01)
 
-				UIMockSDK.emitNavigation(RI_NAVIGATION_FINISHED, profile: pHandle, tab: tabHandle, url: "https://loading.example/")
+				host.emit(RI_NAVIGATION_FINISHED, profile: pHandle, tab: tabHandle, url: "https://loading.example/")
 				precondition(!layout.isBezelProgressActive)
 
 				// Full-sidebar Create a Space flow + live theme preview + cancel revert + create with new profile
@@ -1417,8 +1411,7 @@ enum WorkspaceUITests {
 		let pin1 = SidebarItemRecord(profileID: profile.id, spaceID: spaceA.id, section: .pinned, kind: .tab, title: "Docs", anchorURL: "https://docs.example/", sortOrder: 0)
 		let today1 = SidebarItemRecord(profileID: profile.id, spaceID: spaceA.id, section: .today, kind: .tab, title: "Today", currentURL: "https://today.example/", sortOrder: 0)
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
 			try seedStore.applyImport(
@@ -1431,11 +1424,11 @@ enum WorkspaceUITests {
 
 			do {
 				let store = try WorkspaceStore(databaseURL: dbURL)
-				withUnsafePointer(to: &api) { pointer in
+				host.withAPI { pointer in
 					let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 					defer { coordinator.stop() }
 					let pHandle = coordinator.profileHandle(for: profile.id)!
-					UIMockSDK.emitProfileReady(profile: pHandle)
+					host.emitProfileReady(pHandle)
 
 					let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 					let model = coordinator.sidebarView.model
@@ -1496,8 +1489,7 @@ enum WorkspaceUITests {
 			sortOrder: 0
 		)
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost()
 		do {
 			let seed = try WorkspaceStore(databaseURL: dbURL)
 			try seed.applyImport(
@@ -1509,10 +1501,10 @@ enum WorkspaceUITests {
 			seed.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
-				UIMockSDK.emitProfileReady(profile: coordinator.profileHandle(for: profile.id)!)
+				host.emitProfileReady(coordinator.profileHandle(for: profile.id)!)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let layout = window.contentView as! ArcLayoutContainerView
@@ -1606,8 +1598,7 @@ enum WorkspaceUITests {
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let space = SpaceRecord(profileID: profile.id, name: "Work", iconName: "sparkles", theme: .ocean, sortOrder: 0)
 
-		UIMockSDK.reset()
-		var api = UIMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seed = try WorkspaceStore(databaseURL: dbURL)
@@ -1615,7 +1606,7 @@ enum WorkspaceUITests {
 			seed.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
@@ -1635,24 +1626,24 @@ enum WorkspaceUITests {
 				precondition(layout.commandBar.isHidden, "second Cmd+T in .newTab mode must toggle Command Bar closed")
 
 				// Pre-profile-ready RI_OPEN_URL_REQUESTED queues URL until RI_PROFILE_READY.
-				UIMockSDK.emitOpenURL("https://queued.example/")
-				precondition(UIMockSDK.createdURLs.isEmpty, "URL requested before profile ready must wait in pending queue")
-				UIMockSDK.emitProfileReady(profile: coordinator.profileHandle(for: profile.id)!)
-				precondition(UIMockSDK.createdURLs.contains("https://queued.example/"),
+				host.emit(RI_OPEN_URL_REQUESTED, url: "https://queued.example/")
+				precondition(host.createdTabs.isEmpty, "URL requested before profile ready must wait in pending queue")
+				host.emitProfileReady(coordinator.profileHandle(for: profile.id)!)
+				precondition(host.createdTabs.map(\.url).contains("https://queued.example/"),
 				             "RI_PROFILE_READY must drain queued RI_OPEN_URL_REQUESTED URLs")
 				precondition(coordinator.activeItem?.effectiveURL == "https://queued.example/")
 
 				// Opening Command Bar while a web tab is attached resigns web view focus.
-				let resignBefore = UIMockSDK.resignedFocusCount
+				let resignBefore = host.resignedFocusTabs.count
 				coordinator.perform(.editLocation)
 				precondition(!layout.commandBar.isHidden)
-				precondition(UIMockSDK.resignedFocusCount == resignBefore + 1,
+				precondition(host.resignedFocusTabs.count == resignBefore + 1,
 				             "opening Command Bar must resign focus from active web tab")
 				coordinator.commandBarDismiss()
 
 				// Post-profile-ready RI_OPEN_URL_REQUESTED opens immediately.
-				UIMockSDK.emitOpenURL("https://immediate.example/")
-				precondition(UIMockSDK.createdURLs.contains("https://immediate.example/"))
+				host.emit(RI_OPEN_URL_REQUESTED, url: "https://immediate.example/")
+				precondition(host.createdTabs.map(\.url).contains("https://immediate.example/"))
 				precondition(coordinator.activeItem?.effectiveURL == "https://immediate.example/")
 			}
 		} catch {
@@ -1665,7 +1656,7 @@ enum WorkspaceUITests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
-		UIMockSDK.reset()
+		let host = TestSDKHost()
 		let mintTheme = SpaceTheme(
 			style: .solid,
 			colors: [ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56)],
@@ -1689,8 +1680,7 @@ enum WorkspaceUITests {
 			let initial = try store.loadSnapshot()
 			let profile = initial.profiles[0]
 
-			var api = UIMockSDK.makeAPI()
-			try withUnsafePointer(to: &api) { apiPtr in
+			try host.withAPI { apiPtr in
 				let coordinator = BrowserSessionCoordinator(api: apiPtr, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let layout = coordinator.layout
@@ -1698,7 +1688,7 @@ enum WorkspaceUITests {
 				layout.layoutSubtreeIfNeeded()
 
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				UIMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				let mintSpace = try coordinator.createSpace(
 					profileID: profile.id,
@@ -1739,7 +1729,7 @@ enum WorkspaceUITests {
 				)
 
 				// Opening a real tab attaches a live web view and restores normal stage behavior.
-				UIMockSDK.emitOpenURL("https://example.com/")
+				host.emit(RI_OPEN_URL_REQUESTED, url: "https://example.com/")
 				let realTab = coordinator.activeItem
 				precondition(realTab != nil)
 				precondition(!layout.stage.showsEmptyBackdrop, "attached live tab must hide empty backdrop")
@@ -1764,85 +1754,9 @@ enum WorkspaceUITests {
 			preconditionFailure("testEmptyStageAndSplitPaneSpaceThemedBackdrop failed: \(error)")
 		}
 	}
-}
 
-private enum UIMockSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 100
-	static var liveTabs: Set<ri_handle> = []
-	static var attachedHandle: ri_handle?
-	static var omnibarCallback: (ri_omnibar_callback, UnsafeMutableRawPointer?)?
-	static var queriedRequestID: UInt64 = 0
-	static var acceptedTargetTab: ri_handle?
-	static var failNextClose = false
-	static var resignedFocusCount = 0
-	static var createdURLs: [String] = []
-
-	static func reset() {
-		callback = nil
-		context = nil
-		nextHandle = 100
-		liveTabs.removeAll()
-		attachedHandle = nil
-		omnibarCallback = nil
-		queriedRequestID = 0
-		acceptedTargetTab = nil
-		failNextClose = false
-		resignedFocusCount = 0
-		createdURLs.removeAll()
-	}
-
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = Int32(RI_OK.rawValue)
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func emitOpenURL(_ url: String) {
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_OPEN_URL_REQUESTED
-			event.url = cURL
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func emitNavigation(_ type: ri_event_type, profile: ri_handle, tab: ri_handle, url: String) {
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = type
-			event.profile = profile
-			event.tab = tab
-			event.url = cURL
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	@discardableResult
-	static func emitPopup(profile: ri_handle, sourceTab: ri_handle, url: String) -> ri_handle {
-		let handle = nextHandle
-		nextHandle += 1
-		liveTabs.insert(handle)
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_POPUP_CREATED
-			event.profile = profile
-			event.tab = sourceTab
-			event.related_tab = handle
-			event.url = cURL
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-		return handle
-	}
-
-	static func emitDownload(
+	private static func emitDownload(
+		on host: TestSDKHost,
 		profile: ri_handle,
 		tab: ri_handle,
 		downloadID: UInt64,
@@ -1863,98 +1777,21 @@ private enum UIMockSDK {
 						file_name: cName
 					)
 					withUnsafePointer(to: &dl) { dlPtr in
-						var event = ri_event()
-						event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-						event.type = RI_DOWNLOAD_UPDATED
-						event.profile = profile
-						event.tab = tab
-						event.url = cURL
-						event.download = dlPtr
-						withUnsafePointer(to: &event) { callback?(context, $0) }
+						host.emitEvent { event in
+							event.type = RI_DOWNLOAD_UPDATED
+							event.profile = profile
+							event.tab = tab
+							event.url = cURL
+							event.download = dlPtr
+						}
 					}
 				}
 			}
 		}
 	}
+}
 
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.set_event_callback = { callback, context in
-			UIMockSDK.callback = callback
-			UIMockSDK.context = context
-			return RI_OK
-		}
-		api.profile_open = { _, outProfile in
-			let handle = UIMockSDK.nextHandle
-			UIMockSDK.nextHandle += 1
-			outProfile?.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, cb, ctx, outSession in
-			let handle = UIMockSDK.nextHandle
-			UIMockSDK.nextHandle += 1
-			if let cb {
-				UIMockSDK.omnibarCallback = (cb, ctx)
-			}
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_query = { _, reqID, _, _, _ in
-			UIMockSDK.queriedRequestID = reqID
-			return RI_OK
-		}
-		api.omnibar_accept = { _, _, _, targetTab, outTab in
-			UIMockSDK.acceptedTargetTab = targetTab
-			outTab?.pointee = targetTab
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.favicon_open = { _, _, _, outSession in
-			let handle = UIMockSDK.nextHandle
-			UIMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.favicon_close = { _ in RI_OK }
-		api.favicon_cancel = { _ in RI_OK }
-		api.favicon_query = { _, _, _ in RI_OK }
-		api.tab_create = { _, rawURL, outTab in
-			if let rawURL {
-				UIMockSDK.createdURLs.append(String(cString: rawURL))
-			}
-			let handle = UIMockSDK.nextHandle
-			UIMockSDK.nextHandle += 1
-			UIMockSDK.liveTabs.insert(handle)
-			outTab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { handle in
-			if UIMockSDK.failNextClose {
-				UIMockSDK.failNextClose = false
-				return RI_FAILED
-			}
-			UIMockSDK.liveTabs.remove(handle)
-			if UIMockSDK.attachedHandle == handle { UIMockSDK.attachedHandle = nil }
-			return RI_OK
-		}
-		api.tab_attach = { handle, _ in
-			UIMockSDK.attachedHandle = handle
-			return RI_OK
-		}
-		api.tab_detach = { handle in
-			if UIMockSDK.attachedHandle == handle { UIMockSDK.attachedHandle = nil }
-			return RI_OK
-		}
-		api.tab_focus = { _ in RI_OK }
-		api.tab_resign_focus = { _ in
-			UIMockSDK.resignedFocusCount += 1
-			return RI_OK
-		}
-		api.tab_navigate = { _, _ in RI_OK }
-		return api
-	}
+private enum WorkspaceUIOmnibarAcceptSpy {
+	static var acceptedTargetTab: ri_handle?
+	static var originalAccept: (@convention(c) (ri_handle, UInt64, UInt64, ri_handle, UnsafeMutablePointer<ri_handle>?) -> ri_status)?
 }

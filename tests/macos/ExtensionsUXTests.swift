@@ -1,184 +1,13 @@
 import AppKit
 import Foundation
 
-// MARK: - Wave 3 Mock Extensions SDK
+// MARK: - Wave 3 Extensions UX Test Suite
 
-private final class MockExtensionRecord {
-	var id: String
-	var name: String
-	var shortName: String
-	var version: String
-	var description: String
-	var homepageURL: String
-	var actionTitle: String
-	var badgeText: String
-	var badgeTextColor: UInt32
-	var badgeBackgroundColor: UInt32
-	var flags: UInt32
-	var pinnedIndex: Int32
-	var siteAccess: ri_extension_site_access
-	var iconPNG: Data
+enum ExtensionsUXTests {
+	private static let samplePNG: Data = makePNG(color: .systemIndigo)
+	private static let altPNG: Data = makePNG(color: .systemOrange)
 
-	init(
-		id: String,
-		name: String,
-		shortName: String = "",
-		version: String = "1.0.0",
-		description: String = "Test extension",
-		homepageURL: String = "https://example.com",
-		actionTitle: String = "",
-		badgeText: String = "",
-		badgeTextColor: UInt32 = 0xFFFFFFFF,
-		badgeBackgroundColor: UInt32 = 0xFF3366FF,
-		flags: UInt32 = UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED | RI_EXTENSION_FLAG_CAN_UNINSTALL),
-		pinnedIndex: Int32 = -1,
-		siteAccess: ri_extension_site_access = RI_EXTENSION_SITE_ACCESS_ON_CLICK,
-		iconPNG: Data = Data()
-	) {
-		self.id = id
-		self.name = name
-		self.shortName = shortName.isEmpty ? name : shortName
-		self.version = version
-		self.description = description
-		self.homepageURL = homepageURL
-		self.actionTitle = actionTitle.isEmpty ? name : actionTitle
-		self.badgeText = badgeText
-		self.badgeTextColor = badgeTextColor
-		self.badgeBackgroundColor = badgeBackgroundColor
-		self.flags = flags
-		self.pinnedIndex = pinnedIndex
-		self.siteAccess = siteAccess
-		self.iconPNG = iconPNG
-	}
-}
-
-private struct MockExtensionCommandRecord {
-	var extensionID: String
-	var commandName: String
-	var description: String
-	var shortcut: String
-	var isActive: Bool
-	var isGlobal: Bool
-	var isActionCommand: Bool
-	var keyCode: Int32
-	var modifiers: UInt32
-}
-
-private enum Wave3MockSDK {
-	static var capabilities: UInt64 = 0
-	static var eventCallback: ri_event_callback?
-	static var eventContext: UnsafeMutableRawPointer?
-	static var omnibarCallbacks: [ri_handle: (cb: ri_omnibar_callback, ctx: UnsafeMutableRawPointer?)] = [:]
-	static var lastOmnibarRequestID: UInt64 = 0
-
-	static var nextProfileHandle: ri_handle = 100
-	static var nextTabHandle: ri_handle = 1000
-	static var nextWindowHandle: ri_handle = 5000
-	static var nextOmnibarHandle: ri_handle = 7000
-
-	static var extensionsByProfile: [ri_handle: [MockExtensionRecord]] = [:]
-	static var extensionsByTabOverride: [ri_handle: [MockExtensionRecord]] = [:]
-	static var commandsByProfile: [ri_handle: [MockExtensionCommandRecord]] = [:]
-
-	static var pinCalls: [(profile: ri_handle, extID: String, pinned: Bool)] = []
-	static var movePinnedCalls: [(profile: ri_handle, extID: String, targetIndex: Int)] = []
-	static var enableCalls: [(profile: ri_handle, extID: String, enabled: Bool)] = []
-	static var uninstallCalls: [(profile: ri_handle, extID: String, showPrompt: Bool)] = []
-	static var unpackedInstallCalls: [(profile: ri_handle, path: String)] = []
-	static var crxInstallCalls: [(profile: ri_handle, path: String)] = []
-	static var invokeActionCalls: [(tab: ri_handle, extID: String)] = []
-	static var dispatchCommandCalls: [(profile: ri_handle, window: ri_handle, extID: String, commandName: String)] = []
-	static var dispatchAcceleratorCalls: [(profile: ri_handle, window: ri_handle, keyCode: Int32, modifiers: UInt32)] = []
-	static var actionMenuQueryCalls: [(tab: ri_handle, extID: String)] = []
-	static var actionMenuExecuteCalls: [(requestID: UInt64, commandID: Int32)] = []
-	static var actionMenuDismissCalls: [UInt64] = []
-	static var popupAttachCalls: [ri_handle] = []
-	static var popupDetachCalls: [ri_handle] = []
-	static var popupFocusCalls: [ri_handle] = []
-	static var popupCloseCalls: [ri_handle] = []
-	static var popupInspectCalls: [ri_handle] = []
-	static var promptResolveCalls: [(requestID: UInt64, decision: ri_extension_prompt_decision)] = []
-	static var reloadedTabs: [(tab: ri_handle, ignoreCache: Bool)] = []
-	static var navigatedTabs: [(tab: ri_handle, url: String)] = []
-	static var closedTabs: [ri_handle] = []
-	static var detachedTabs: [ri_handle] = []
-	static var permissionRespondCalls: [(requestID: UInt64, decision: ri_permission_decision)] = []
-	static var profileCloseOrder: [String] = []
-	static var failNextProfileClose = false
-	static var listExtensionsItemStructSizeOverride: UInt32? = nil
-	static var listCommandsItemStructSizeOverride: UInt32? = nil
-	static var nextHistoryHandle: ri_handle = 8000
-	static var omnibarAcceptCalls: [(session: ri_handle, generation: UInt64, candidateID: UInt64, targetTab: ri_handle)] = []
-	static var nextActionMenuRequestID: UInt64 = 900
-	static var invokeActionStatus: ri_status = RI_OK
-
-	static let samplePNG: Data = makePNG(color: .systemIndigo)
-	static let altPNG: Data = makePNG(color: .systemOrange)
-
-	static func reset(withExtensionCapabilities: Bool = true) {
-		var caps: UInt64 = UInt64(RI_CAP_FAVICON)
-			| UInt64(RI_CAP_DEVTOOLS)
-			| UInt64(RI_CAP_DEVTOOLS_HOSTING)
-			| UInt64(RI_CAP_SITE_DATA)
-			| UInt64(RI_CAP_HISTORY)
-			| UInt64(RI_CAP_WINDOW_HOST)
-			| UInt64(RI_CAP_DOWNLOADS)
-			| UInt64(RI_CAP_PERMISSIONS)
-			| UInt64(RI_CAP_PERMISSION_DISMISS)
-			| UInt64(RI_CAP_OMNIBAR_METADATA)
-			| SDKBridge.capabilityNavigationLifecycle
-			| SDKBridge.capabilityEditableState
-		if withExtensionCapabilities {
-			caps |= SDKBridge.capabilityExtensions
-			caps |= SDKBridge.capabilityExtensionCommands
-			caps |= SDKBridge.capabilityExtensionOmnibox
-		}
-		capabilities = caps
-		eventCallback = nil
-		eventContext = nil
-		omnibarCallbacks.removeAll()
-		lastOmnibarRequestID = 0
-		nextProfileHandle = 100
-		nextTabHandle = 1000
-		nextWindowHandle = 5000
-		nextOmnibarHandle = 7000
-		extensionsByProfile.removeAll()
-		extensionsByTabOverride.removeAll()
-		commandsByProfile.removeAll()
-		pinCalls.removeAll()
-		movePinnedCalls.removeAll()
-		enableCalls.removeAll()
-		uninstallCalls.removeAll()
-		unpackedInstallCalls.removeAll()
-		crxInstallCalls.removeAll()
-		invokeActionCalls.removeAll()
-		dispatchCommandCalls.removeAll()
-		dispatchAcceleratorCalls.removeAll()
-		actionMenuQueryCalls.removeAll()
-		actionMenuExecuteCalls.removeAll()
-		actionMenuDismissCalls.removeAll()
-		popupAttachCalls.removeAll()
-		popupDetachCalls.removeAll()
-		popupFocusCalls.removeAll()
-		popupCloseCalls.removeAll()
-		popupInspectCalls.removeAll()
-		promptResolveCalls.removeAll()
-		reloadedTabs.removeAll()
-		navigatedTabs.removeAll()
-		closedTabs.removeAll()
-		detachedTabs.removeAll()
-		permissionRespondCalls.removeAll()
-		profileCloseOrder.removeAll()
-		failNextProfileClose = false
-		listExtensionsItemStructSizeOverride = nil
-		listCommandsItemStructSizeOverride = nil
-		nextHistoryHandle = 8000
-		omnibarAcceptCalls.removeAll()
-		nextActionMenuRequestID = 900
-		invokeActionStatus = RI_OK
-	}
-
-	static func makePNG(color: NSColor) -> Data {
+	private static func makePNG(color: NSColor) -> Data {
 		let bitmap = NSBitmapImageRep(
 			bitmapDataPlanes: nil,
 			pixelsWide: 16,
@@ -200,455 +29,56 @@ private enum Wave3MockSDK {
 		return bitmap.representation(using: .png, properties: [:])!
 	}
 
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.get_info = { info in
-			guard let info else { return RI_INVALID_ARGUMENT }
-			info.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			info.pointee.api_version = RI_API_VERSION_2
-			info.pointee.capabilities = Wave3MockSDK.capabilities
-			return RI_OK
+	private static func makeHost(withExtensionCapabilities: Bool = true) -> TestSDKHost {
+		var caps: UInt64 = UInt64(RI_CAP_FAVICON)
+			| UInt64(RI_CAP_DEVTOOLS)
+			| UInt64(RI_CAP_DEVTOOLS_HOSTING)
+			| UInt64(RI_CAP_SITE_DATA)
+			| UInt64(RI_CAP_HISTORY)
+			| UInt64(RI_CAP_WINDOW_HOST)
+			| UInt64(RI_CAP_DOWNLOADS)
+			| UInt64(RI_CAP_PERMISSIONS)
+			| UInt64(RI_CAP_PERMISSION_DISMISS)
+			| UInt64(RI_CAP_OMNIBAR_METADATA)
+			| SDKBridge.capabilityNavigationLifecycle
+			| SDKBridge.capabilityEditableState
+		if withExtensionCapabilities {
+			caps |= SDKBridge.capabilityExtensions
+			caps |= SDKBridge.capabilityExtensionCommands
+			caps |= SDKBridge.capabilityExtensionOmnibox
 		}
-		api.set_event_callback = { cb, ctx in
-			Wave3MockSDK.eventCallback = cb
-			Wave3MockSDK.eventContext = ctx
-			return RI_OK
-		}
-		api.profile_open = { _, outHandle in
-			Wave3MockSDK.nextProfileHandle += 1
-			outHandle?.pointee = Wave3MockSDK.nextProfileHandle
-			return RI_OK
-		}
-		api.profile_close = { profile in
-			Wave3MockSDK.profileCloseOrder.append("profile:\(profile)")
-			if Wave3MockSDK.failNextProfileClose {
-				Wave3MockSDK.failNextProfileClose = false
-				return RI_BUSY
-			}
-			return RI_OK
-		}
-		api.history_open = { _, _, _, outSession in
-			Wave3MockSDK.nextHistoryHandle += 1
-			outSession?.pointee = Wave3MockSDK.nextHistoryHandle
-			return RI_OK
-		}
-		api.history_query = { _, _, _, _, _ in RI_OK }
-		api.history_cancel = { _ in RI_OK }
-		api.history_close = { session in
-			Wave3MockSDK.profileCloseOrder.append("history:\(session)")
-			return RI_OK
-		}
-		api.window_register = { _, _, outWindow in
-			Wave3MockSDK.nextWindowHandle += 1
-			outWindow?.pointee = Wave3MockSDK.nextWindowHandle
-			return RI_OK
-		}
-		api.window_unregister = { _ in RI_OK }
-		api.window_set_active = { _, _ in RI_OK }
-		api.window_sync_tabs = { _, _, _, _ in RI_OK }
-		api.tab_create = { _, urlPtr, outTab in
-			Wave3MockSDK.nextTabHandle += 1
-			let tab = Wave3MockSDK.nextTabHandle
-			if let urlPtr {
-				Wave3MockSDK.navigatedTabs.append((tab, String(cString: urlPtr)))
-			}
-			outTab?.pointee = tab
-			return RI_OK
-		}
-		api.tab_close = { tab in
-			Wave3MockSDK.closedTabs.append(tab)
-			Wave3MockSDK.profileCloseOrder.append("tab:\(tab)")
-			return RI_OK
-		}
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { tab in
-			Wave3MockSDK.detachedTabs.append(tab)
-			return RI_OK
-		}
-		api.tab_respond_permission = { reqID, decision in
-			Wave3MockSDK.permissionRespondCalls.append((reqID, decision))
-			return RI_OK
-		}
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_resign_focus = { _ in RI_OK }
-		api.tab_navigate = { tab, urlPtr in
-			if let urlPtr {
-				Wave3MockSDK.navigatedTabs.append((tab, String(cString: urlPtr)))
-			}
-			return RI_OK
-		}
-		api.tab_reload = { tab, ignoreCache in
-			Wave3MockSDK.reloadedTabs.append((tab, ignoreCache != 0))
-			return RI_OK
-		}
-		api.omnibar_open = { _, cb, ctx, outSession in
-			Wave3MockSDK.nextOmnibarHandle += 1
-			let handle = Wave3MockSDK.nextOmnibarHandle
-			if let cb {
-				Wave3MockSDK.omnibarCallbacks[handle] = (cb, ctx)
-			}
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_close = { session in
-			Wave3MockSDK.omnibarCallbacks.removeValue(forKey: session)
-			return RI_OK
-		}
-		api.omnibar_query = { _, requestID, _, _, _ in
-			Wave3MockSDK.lastOmnibarRequestID = requestID
-			return RI_OK
-		}
-		api.omnibar_cancel = { _ in RI_OK }
-		api.omnibar_accept = { session, generation, candidateID, targetTab, outTab in
-			Wave3MockSDK.omnibarAcceptCalls.append((session, generation, candidateID, targetTab))
-			if targetTab == 0 {
-				Wave3MockSDK.nextTabHandle += 1
-				outTab?.pointee = Wave3MockSDK.nextTabHandle
-			} else {
-				outTab?.pointee = targetTab
-			}
-			return RI_OK
-		}
-
-		// Extension C ABI v2 functions
-		api.profile_list_extensions = { profile, tab, callback, context in
-			guard let callback else { return RI_INVALID_ARGUMENT }
-			let records: [MockExtensionRecord]
-			if tab != 0, let tabOverride = Wave3MockSDK.extensionsByTabOverride[tab] {
-				records = tabOverride
-			} else {
-				records = Wave3MockSDK.extensionsByProfile[profile] ?? []
-			}
-			Wave3MockSDK.deliverExtensionList(records: records, callback: callback, context: context)
-			return RI_OK
-		}
-		api.profile_set_extension_pinned = { profile, extIDPtr, pinned in
-			guard let extIDPtr else { return RI_INVALID_ARGUMENT }
-			let extID = String(cString: extIDPtr)
-			Wave3MockSDK.pinCalls.append((profile, extID, pinned != 0))
-			if let record = Wave3MockSDK.extensionsByProfile[profile]?.first(where: { $0.id == extID }) {
-				if pinned != 0 {
-					record.flags |= UInt32(RI_EXTENSION_FLAG_PINNED)
-					if record.pinnedIndex < 0 { record.pinnedIndex = 0 }
-				} else {
-					record.flags &= ~UInt32(RI_EXTENSION_FLAG_PINNED)
-					record.pinnedIndex = -1
-				}
-			}
-			return RI_OK
-		}
-		api.profile_move_pinned_extension = { profile, extIDPtr, targetIndex in
-			guard let extIDPtr else { return RI_INVALID_ARGUMENT }
-			let extID = String(cString: extIDPtr)
-			Wave3MockSDK.movePinnedCalls.append((profile, extID, targetIndex))
-			return RI_OK
-		}
-		api.profile_set_extension_enabled = { profile, extIDPtr, enabled in
-			guard let extIDPtr else { return RI_INVALID_ARGUMENT }
-			let extID = String(cString: extIDPtr)
-			Wave3MockSDK.enableCalls.append((profile, extID, enabled != 0))
-			if let record = Wave3MockSDK.extensionsByProfile[profile]?.first(where: { $0.id == extID }) {
-				if enabled != 0 {
-					record.flags |= UInt32(RI_EXTENSION_FLAG_ENABLED)
-				} else {
-					record.flags &= ~UInt32(RI_EXTENSION_FLAG_ENABLED)
-				}
-			}
-			return RI_OK
-		}
-		api.profile_uninstall_extension = { profile, extIDPtr, showPrompt in
-			guard let extIDPtr else { return RI_INVALID_ARGUMENT }
-			let extID = String(cString: extIDPtr)
-			Wave3MockSDK.uninstallCalls.append((profile, extID, showPrompt != 0))
-			return RI_OK
-		}
-		api.profile_install_unpacked_extension = { profile, dirPtr in
-			guard let dirPtr else { return RI_INVALID_ARGUMENT }
-			Wave3MockSDK.unpackedInstallCalls.append((profile, String(cString: dirPtr)))
-			return RI_OK
-		}
-		api.profile_install_crx_extension = { profile, crxPtr in
-			guard let crxPtr else { return RI_INVALID_ARGUMENT }
-			Wave3MockSDK.crxInstallCalls.append((profile, String(cString: crxPtr)))
-			return RI_OK
-		}
-		api.tab_invoke_extension_action = { tab, extIDPtr, outPopup in
-			guard let extIDPtr else { return RI_INVALID_ARGUMENT }
-			Wave3MockSDK.invokeActionCalls.append((tab, String(cString: extIDPtr)))
-			outPopup?.pointee = 0
-			return Wave3MockSDK.invokeActionStatus
-		}
-		api.tab_query_extension_action_menu = { tab, extIDPtr, callback, context in
-			guard let extIDPtr, let callback else { return RI_INVALID_ARGUMENT }
-			let extID = String(cString: extIDPtr)
-			Wave3MockSDK.actionMenuQueryCalls.append((tab, extID))
-			Wave3MockSDK.nextActionMenuRequestID += 1
-			let reqID = Wave3MockSDK.nextActionMenuRequestID
-			Wave3MockSDK.deliverSampleActionMenu(
-				requestID: reqID,
-				extensionID: extID,
-				callback: callback,
-				context: context
-			)
-			return RI_OK
-		}
-		api.extension_action_menu_execute = { reqID, commandID in
-			Wave3MockSDK.actionMenuExecuteCalls.append((reqID, commandID))
-			return RI_OK
-		}
-		api.extension_action_menu_dismiss = { reqID in
-			Wave3MockSDK.actionMenuDismissCalls.append(reqID)
-			return RI_OK
-		}
-		api.extension_popup_attach = { popup, _ in
-			Wave3MockSDK.popupAttachCalls.append(popup)
-			return RI_OK
-		}
-		api.extension_popup_detach = { popup in
-			Wave3MockSDK.popupDetachCalls.append(popup)
-			return RI_OK
-		}
-		api.extension_popup_focus = { popup in
-			Wave3MockSDK.popupFocusCalls.append(popup)
-			return RI_OK
-		}
-		api.extension_popup_close = { popup in
-			Wave3MockSDK.popupCloseCalls.append(popup)
-			return RI_OK
-		}
-		api.extension_popup_inspect = { popup in
-			Wave3MockSDK.popupInspectCalls.append(popup)
-			return RI_OK
-		}
-		api.extension_respond_prompt = { reqID, decision in
-			Wave3MockSDK.promptResolveCalls.append((reqID, decision))
-			return RI_OK
-		}
-		api.profile_list_extension_commands = { profile, callback, context in
-			guard let callback else { return RI_INVALID_ARGUMENT }
-			let cmds = Wave3MockSDK.commandsByProfile[profile] ?? []
-			Wave3MockSDK.deliverCommandList(commands: cmds, callback: callback, context: context)
-			return RI_OK
-		}
-		api.profile_dispatch_extension_command = { profile, window, extIDPtr, cmdNamePtr in
-			guard let extIDPtr, let cmdNamePtr else { return RI_INVALID_ARGUMENT }
-			Wave3MockSDK.dispatchCommandCalls.append((profile, window, String(cString: extIDPtr), String(cString: cmdNamePtr)))
-			return RI_OK
-		}
-		api.profile_dispatch_extension_accelerator = { profile, window, keyCode, modifiers, outHandled in
-			Wave3MockSDK.dispatchAcceleratorCalls.append((profile, window, keyCode, modifiers))
-			let cmds = Wave3MockSDK.commandsByProfile[profile] ?? []
-			let matched = cmds.contains { $0.isActive && $0.keyCode == keyCode && $0.modifiers == modifiers }
-			outHandled?.pointee = matched ? 1 : 0
-			return RI_OK
-		}
-		return api
+		return TestSDKHost(capabilities: caps, initialHandle: 100)
 	}
 
-	private static func deliverExtensionList(
-		records: [MockExtensionRecord],
-		callback: ri_extension_list_callback,
-		context: UnsafeMutableRawPointer?
-	) {
-		var cStrings: [UnsafeMutablePointer<CChar>] = []
-		var pngBuffers: [UnsafeMutablePointer<UInt8>] = []
-		defer {
-			for ptr in cStrings { free(ptr) }
-			for ptr in pngBuffers { ptr.deallocate() }
-		}
-		func dup(_ s: String) -> UnsafePointer<CChar> {
-			let ptr = strdup(s)!
-			cStrings.append(ptr)
-			return UnsafePointer(ptr)
-		}
-		var items: [ri_extension_info] = []
-		items.reserveCapacity(records.count)
-		for rec in records {
-			var info = ri_extension_info()
-			info.struct_size = UInt32(MemoryLayout<ri_extension_info>.size)
-			info.extension_id = dup(rec.id)
-			info.name = dup(rec.name)
-			info.short_name = dup(rec.shortName)
-			info.version = dup(rec.version)
-			info.description = dup(rec.description)
-			info.homepage_url = dup(rec.homepageURL)
-			info.action_title = dup(rec.actionTitle)
-			info.badge_text = dup(rec.badgeText)
-			info.badge_text_color = rec.badgeTextColor
-			info.badge_background_color = rec.badgeBackgroundColor
-			info.flags = rec.flags
-			info.pinned_index = rec.pinnedIndex
-			info.site_access = rec.siteAccess
-			if !rec.iconPNG.isEmpty {
-				let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: rec.iconPNG.count)
-				rec.iconPNG.copyBytes(to: buf, count: rec.iconPNG.count)
-				pngBuffers.append(buf)
-				info.icon_png = UnsafePointer(buf)
-				info.icon_png_size = rec.iconPNG.count
-			}
-			items.append(info)
-		}
-		items.withUnsafeBufferPointer { buf in
-			var list = ri_extension_list()
-			list.struct_size = UInt32(MemoryLayout<ri_extension_list>.size)
-			list.item_struct_size = Wave3MockSDK.listExtensionsItemStructSizeOverride
-				?? UInt32(MemoryLayout<ri_extension_info>.size)
-			list.items = buf.baseAddress
-			list.count = buf.count
-			withUnsafePointer(to: &list) { listPtr in
-				callback(context, listPtr)
-			}
-		}
+	private static func makeSampleActionMenu(requestID: UInt64, extensionID: String) -> SDKExtensionActionMenuSnapshot {
+		SDKExtensionActionMenuSnapshot(
+			requestID: requestID,
+			extensionID: extensionID,
+			items: [
+				SDKDynamicMenuItem(commandID: 101, type: .command, label: "Options", enabled: true, iconPNGData: samplePNG),
+				SDKDynamicMenuItem(commandID: 0, type: .separator),
+				SDKDynamicMenuItem(
+					commandID: 200,
+					type: .submenu,
+					label: "This Can Read and Change Site Data",
+					enabled: true,
+					children: [
+						SDKDynamicMenuItem(commandID: 301, type: .radio, label: "When you click the extension", enabled: true, checked: true),
+						SDKDynamicMenuItem(commandID: 302, type: .radio, label: "On all sites", enabled: true, checked: false)
+					]
+				),
+				SDKDynamicMenuItem(commandID: 102, type: .check, label: "Pin to Toolbar", enabled: true, checked: true),
+				SDKDynamicMenuItem(commandID: 103, type: .command, label: "Inspect Popup", enabled: true)
+			]
+		)
 	}
 
-	private static func deliverCommandList(
-		commands: [MockExtensionCommandRecord],
-		callback: ri_extension_command_list_callback,
-		context: UnsafeMutableRawPointer?
-	) {
-		var cStrings: [UnsafeMutablePointer<CChar>] = []
-		defer { for ptr in cStrings { free(ptr) } }
-		func dup(_ s: String) -> UnsafePointer<CChar> {
-			let ptr = strdup(s)!
-			cStrings.append(ptr)
-			return UnsafePointer(ptr)
-		}
-		var items: [ri_extension_command] = []
-		for cmd in commands {
-			var cCmd = ri_extension_command()
-			cCmd.struct_size = UInt32(MemoryLayout<ri_extension_command>.size)
-			cCmd.extension_id = dup(cmd.extensionID)
-			cCmd.command_name = dup(cmd.commandName)
-			cCmd.description = dup(cmd.description)
-			cCmd.shortcut = dup(cmd.shortcut)
-			cCmd.is_active = cmd.isActive ? 1 : 0
-			cCmd.is_global = cmd.isGlobal ? 1 : 0
-			cCmd.is_action_command = cmd.isActionCommand ? 1 : 0
-			cCmd.key_code = cmd.keyCode
-			cCmd.modifiers = cmd.modifiers
-			items.append(cCmd)
-		}
-		items.withUnsafeBufferPointer { buf in
-			var list = ri_extension_command_list()
-			list.struct_size = UInt32(MemoryLayout<ri_extension_command_list>.size)
-			list.item_struct_size = Wave3MockSDK.listCommandsItemStructSizeOverride
-				?? UInt32(MemoryLayout<ri_extension_command>.size)
-			list.items = buf.baseAddress
-			list.count = buf.count
-			withUnsafePointer(to: &list) { listPtr in
-				callback(context, listPtr)
-			}
-		}
+	private static func emitExtensionsChanged(on host: TestSDKHost, profile: ri_handle, tab: ri_handle = 0) {
+		host.emit(RI_EXTENSIONS_CHANGED, profile: profile, tab: tab)
 	}
 
-	private static func deliverSampleActionMenu(
-		requestID: UInt64,
-		extensionID: String,
-		callback: ri_extension_action_menu_callback,
-		context: UnsafeMutableRawPointer?
-	) {
-		var cStrings: [UnsafeMutablePointer<CChar>] = []
-		var pngBuf: UnsafeMutablePointer<UInt8>?
-		defer {
-			for ptr in cStrings { free(ptr) }
-			pngBuf?.deallocate()
-		}
-		func dup(_ s: String) -> UnsafePointer<CChar> {
-			let ptr = strdup(s)!
-			cStrings.append(ptr)
-			return UnsafePointer(ptr)
-		}
-		let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: samplePNG.count)
-		samplePNG.copyBytes(to: buf, count: samplePNG.count)
-		pngBuf = buf
-
-		var sub1 = ri_context_menu_item()
-		sub1.command_id = 301
-		sub1.type = RI_CONTEXT_ITEM_RADIO
-		sub1.label = dup("When you click the extension")
-		sub1.enabled = 1
-		sub1.checked = 1
-
-		var sub2 = ri_context_menu_item()
-		sub2.command_id = 302
-		sub2.type = RI_CONTEXT_ITEM_RADIO
-		sub2.label = dup("On all sites")
-		sub2.enabled = 1
-		sub2.checked = 0
-
-		let subItems = [sub1, sub2]
-		subItems.withUnsafeBufferPointer { subBuf in
-			var item1 = ri_context_menu_item()
-			item1.command_id = 101
-			item1.type = RI_CONTEXT_ITEM_COMMAND
-			item1.label = dup("Options")
-			item1.enabled = 1
-			item1.icon_png = UnsafePointer(buf)
-			item1.icon_png_size = samplePNG.count
-
-			var sep = ri_context_menu_item()
-			sep.command_id = 0
-			sep.type = RI_CONTEXT_ITEM_SEPARATOR
-
-			var subMenu = ri_context_menu_item()
-			subMenu.command_id = 200
-			subMenu.type = RI_CONTEXT_ITEM_SUBMENU
-			subMenu.label = dup("This Can Read and Change Site Data")
-			subMenu.enabled = 1
-			subMenu.children = subBuf.baseAddress
-			subMenu.child_count = subBuf.count
-
-			var itemPin = ri_context_menu_item()
-			itemPin.command_id = 102
-			itemPin.type = RI_CONTEXT_ITEM_CHECK
-			itemPin.label = dup("Pin to Toolbar")
-			itemPin.enabled = 1
-			itemPin.checked = 1
-
-			var itemInspect = ri_context_menu_item()
-			itemInspect.command_id = 103
-			itemInspect.type = RI_CONTEXT_ITEM_COMMAND
-			itemInspect.label = dup("Inspect Popup")
-			itemInspect.enabled = 1
-
-			let root = [item1, sep, subMenu, itemPin, itemInspect]
-			root.withUnsafeBufferPointer { rootBuf in
-				var menu = ri_extension_action_menu()
-				menu.struct_size = UInt32(MemoryLayout<ri_extension_action_menu>.size)
-				menu.request_id = requestID
-				menu.extension_id = dup(extensionID)
-				menu.items = rootBuf.baseAddress
-				menu.item_count = rootBuf.count
-				withUnsafePointer(to: &menu) { menuPtr in
-					callback(context, menuPtr)
-				}
-			}
-		}
-	}
-
-	// MARK: - Event Emitters
-
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-	}
-
-	static func emitExtensionsChanged(profile: ri_handle, tab: ri_handle = 0) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_EXTENSIONS_CHANGED
-		event.profile = profile
-		event.tab = tab
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-	}
-
-	static func emitPopupEvent(
+	private static func emitPopupEvent(
+		on host: TestSDKHost,
 		type: ri_event_type,
 		profile: ri_handle,
 		tab: ri_handle,
@@ -665,19 +95,19 @@ private enum Wave3MockSDK {
 			data.width = width
 			data.height = height
 			withUnsafePointer(to: &data) { dataPtr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = type
-				event.profile = profile
-				event.tab = tab
-				event.related_tab = popupHandle
-				event.extension_popup = dataPtr
-				withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
+				host.emitEvent { event in
+					event.type = type
+					event.profile = profile
+					event.tab = tab
+					event.related_tab = popupHandle
+					event.extension_popup = dataPtr
+				}
 			}
 		}
 	}
 
-	static func emitPromptRequested(
+	private static func emitPromptRequested(
+		on host: TestSDKHost,
 		profile: ri_handle,
 		tab: ri_handle = 0,
 		requestID: UInt64,
@@ -691,179 +121,87 @@ private enum Wave3MockSDK {
 		cancelLabel: String = "",
 		checkboxLabel: String = ""
 	) {
-		var cStrings: [UnsafeMutablePointer<CChar>] = []
-		defer { for ptr in cStrings { free(ptr) } }
-		func dup(_ s: String) -> UnsafePointer<CChar> {
-			let ptr = strdup(s)!
-			cStrings.append(ptr)
-			return UnsafePointer(ptr)
-		}
-		var permPtrs: [UnsafePointer<CChar>?] = permissions.map { dup($0) }
-		permPtrs.withUnsafeMutableBufferPointer { permBuf in
-			samplePNG.withUnsafeBytes { pngBytes in
-				var prompt = ri_extension_prompt_data()
-				prompt.struct_size = UInt32(MemoryLayout<ri_extension_prompt_data>.size)
-				prompt.kind = kind
-				prompt.extension_id = dup(extensionID)
-				prompt.extension_name = dup(extensionName)
-				prompt.title = dup(title)
-				prompt.message = dup(message)
-				prompt.accept_label = dup(acceptLabel)
-				prompt.cancel_label = dup(cancelLabel)
-				prompt.show_checkbox = checkboxLabel.isEmpty ? 0 : 1
-				prompt.checkbox_label = checkboxLabel.isEmpty ? nil : dup(checkboxLabel)
-				prompt.permission_warnings = permBuf.count > 0 ? UnsafePointer(permBuf.baseAddress) : nil
-				prompt.permission_warning_count = permBuf.count
-				prompt.icon_png = pngBytes.bindMemory(to: UInt8.self).baseAddress
-				prompt.icon_png_size = samplePNG.count
-				withUnsafePointer(to: &prompt) { promptPtr in
-					var event = ri_event()
-					event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-					event.type = RI_EXTENSION_PROMPT_REQUESTED
-					event.profile = profile
-					event.tab = tab
-					event.request_id = requestID
-					event.extension_prompt = promptPtr
-					withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-				}
-			}
-		}
-	}
-
-	static func emitPromptCancelled(profile: ri_handle, requestID: UInt64) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_EXTENSION_PROMPT_CANCELLED
-		event.profile = profile
-		event.request_id = requestID
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-	}
-
-	static func emitInstallCompleted(profile: ri_handle, extensionID: String, extensionName: String) {
-		extensionID.withCString { cID in
-			extensionName.withCString { cName in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_EXTENSION_INSTALL_COMPLETED
+		let arena = TestCStringArena()
+		let permPtrs: [UnsafePointer<CChar>?] = permissions.map { arena.copy($0) }
+		let (permBufPtr, permCount) = arena.copyArray(permPtrs)
+		let (pngPtr, pngSize) = arena.copyBytes(samplePNG)
+		var prompt = ri_extension_prompt_data()
+		prompt.struct_size = UInt32(MemoryLayout<ri_extension_prompt_data>.size)
+		prompt.kind = kind
+		prompt.extension_id = arena.copy(extensionID)
+		prompt.extension_name = arena.copy(extensionName)
+		prompt.title = arena.copy(title)
+		prompt.message = arena.copy(message)
+		prompt.accept_label = arena.copy(acceptLabel)
+		prompt.cancel_label = arena.copy(cancelLabel)
+		prompt.show_checkbox = checkboxLabel.isEmpty ? 0 : 1
+		prompt.checkbox_label = checkboxLabel.isEmpty ? nil : arena.copy(checkboxLabel)
+		prompt.permission_warnings = permBufPtr
+		prompt.permission_warning_count = permCount
+		prompt.icon_png = pngPtr
+		prompt.icon_png_size = pngSize
+		withUnsafePointer(to: &prompt) { promptPtr in
+			host.emitEvent { event in
+				event.type = RI_EXTENSION_PROMPT_REQUESTED
 				event.profile = profile
-				event.text = cID
-				event.url = cName
-				withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
+				event.tab = tab
+				event.request_id = requestID
+				event.extension_prompt = promptPtr
 			}
 		}
 	}
 
-	static func emitPopupCreated(
+	private static func emitPromptCancelled(on host: TestSDKHost, profile: ri_handle, requestID: UInt64) {
+		host.emit(RI_EXTENSION_PROMPT_CANCELLED, profile: profile, requestID: requestID)
+	}
+
+	private static func emitInstallCompleted(on host: TestSDKHost, profile: ri_handle, extensionID: String, extensionName: String) {
+		host.emit(RI_EXTENSION_INSTALL_COMPLETED, profile: profile, url: extensionName, text: extensionID)
+	}
+
+	private static func emitPopupCreated(
+		on host: TestSDKHost,
 		profile: ri_handle,
 		sourceTab: ri_handle,
 		newTab: ri_handle,
 		url: String,
 		dispositionCode: Int32
 	) {
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_POPUP_CREATED
-			event.profile = profile
-			event.tab = sourceTab
-			event.related_tab = newTab
-			event.url = cURL
-			event.code = dispositionCode
-			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-		}
+		host.registerLiveTab(newTab, profile: profile)
+		host.emit(
+			RI_POPUP_CREATED,
+			profile: profile,
+			tab: sourceTab,
+			relatedTab: newTab,
+			code: dispositionCode,
+			url: url
+		)
 	}
 
-	static func emitTitleChanged(profile: ri_handle, tab: ri_handle, title: String) {
-		title.withCString { cTitle in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_TITLE_CHANGED
-			event.profile = profile
-			event.tab = tab
-			event.text = cTitle
-			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-		}
-	}
-
-	static func emitNavigationCommitted(profile: ri_handle, tab: ri_handle, url: String) {
-		url.withCString { cURL in
-			var nav = ri_navigation_data()
-			nav.struct_size = UInt32(MemoryLayout<ri_navigation_data>.size)
-			nav.document_epoch = 1
-			withUnsafePointer(to: &nav) { navPtr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_NAVIGATION_COMMITTED
-				event.profile = profile
-				event.tab = tab
-				event.url = cURL
-				event.navigation = navPtr
-				withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-			}
-		}
-	}
-
-	static func emitCloseRequested(profile: ri_handle, tab: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_CLOSE_REQUESTED
-		event.profile = profile
-		event.tab = tab
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-	}
-
-	static func emitRendererTerminated(profile: ri_handle, tab: ri_handle, code: Int32 = 1) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_RENDERER_TERMINATED
-		event.profile = profile
-		event.tab = tab
-		event.code = code
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-	}
-
-	static func emitPermissionRequested(
+	private static func emitPermissionRequested(
+		on host: TestSDKHost,
 		profile: ri_handle,
 		tab: ri_handle,
 		requestID: UInt64,
 		permissionType: ri_permission_type,
 		origin: String
 	) {
-		origin.withCString { cOrigin in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_PERMISSION_REQUESTED
-			event.profile = profile
-			event.tab = tab
-			event.request_id = requestID
-			event.code = Int32(permissionType.rawValue)
-			event.url = cOrigin
-			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-		}
+		host.emit(
+			RI_PERMISSION_REQUESTED,
+			profile: profile,
+			tab: tab,
+			code: Int32(permissionType.rawValue),
+			requestID: requestID,
+			url: origin
+		)
 	}
 
-	static func emitPermissionCancelled(profile: ri_handle, tab: ri_handle, requestID: UInt64) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PERMISSION_CANCELLED
-		event.profile = profile
-		event.tab = tab
-		event.request_id = requestID
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
+	private static func emitPermissionCancelled(on host: TestSDKHost, profile: ri_handle, tab: ri_handle, requestID: UInt64) {
+		host.emit(RI_PERMISSION_CANCELLED, profile: profile, tab: tab, requestID: requestID)
 	}
 
-	static func emitOpenURLRequested(profile: ri_handle, url: String) {
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_OPEN_URL_REQUESTED
-			event.profile = profile
-			event.url = cURL
-			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-		}
-	}
-
-	static func emitOmnibarSnapshot(
+	private static func emitOmnibarSnapshot(
+		on host: TestSDKHost,
 		session: ri_handle,
 		requestID: UInt64,
 		generation: UInt64,
@@ -873,7 +211,7 @@ private enum Wave3MockSDK {
 		destinationURL: String,
 		isSearch: Bool
 	) {
-		guard let entry = omnibarCallbacks[session] else { return }
+		guard let entry = host.omnibarCallbacks[session] else { return }
 		contents.withCString { cContents in
 			description.withCString { cDesc in
 				destinationURL.withCString { cURL in
@@ -897,17 +235,24 @@ private enum Wave3MockSDK {
 						snap.done = 1
 						snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
 						snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
-						withUnsafePointer(to: &snap) { entry.cb(entry.ctx, $0) }
+						withUnsafePointer(to: &snap) { entry.0(entry.1, $0) }
 					}
 				}
 			}
 		}
 	}
-}
 
-// MARK: - Wave 3 Extensions UX Test Suite
+	private enum OmnibarAcceptHook {
+		static var base: (@convention(c) (ri_handle, UInt64, UInt64, ri_handle, UnsafeMutablePointer<ri_handle>?) -> ri_status)?
+		static var calls: [(session: ri_handle, generation: UInt64, candidateID: UInt64, targetTab: ri_handle)] = []
+	}
 
-enum ExtensionsUXTests {
+	private enum ProfileCloseOrderHook {
+		static var baseTabClose: (@convention(c) (ri_handle) -> ri_status)?
+		static var baseProfileClose: (@convention(c) (ri_handle) -> ri_status)?
+		static var order: [String] = []
+		static var failNextProfileClose = false
+	}
 	static func runAll() {
 		testSDKBridgeExtensionMarshalingCapabilitiesAndKeyMapper()
 		testDecoupledReactiveStateMultiProfileSwitchingAndSingleSourceOfTruth()
@@ -1004,9 +349,8 @@ enum ExtensionsUXTests {
 
 	private static func testSDKBridgeExtensionMarshalingCapabilitiesAndKeyMapper() {
 		// Verify graceful RI_UNSUPPORTED when extension capabilities are absent.
-		Wave3MockSDK.reset(withExtensionCapabilities: false)
-		var unsupportedAPI = Wave3MockSDK.makeAPI()
-		withUnsafePointer(to: &unsupportedAPI) { ptr in
+		let unsupportedHost = makeHost(withExtensionCapabilities: false)
+		unsupportedHost.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			precondition(!bridge.hasExtensionsAPI)
 			precondition(!bridge.hasExtensionCommandsAPI)
@@ -1019,25 +363,26 @@ enum ExtensionsUXTests {
 		}
 
 		// Verify full C ABI v2 marshaling when capabilities are present.
-		Wave3MockSDK.reset(withExtensionCapabilities: true)
-		Wave3MockSDK.extensionsByProfile[101] = [
-			MockExtensionRecord(
+		let host = makeHost(withExtensionCapabilities: true)
+		host.registerLiveTab(1001)
+		host.extensionsByProfile[101] = [
+			SDKExtensionInfo(
 				id: "abcdefghijklmnopabcdefghijklmnop",
 				name: "1Password",
 				shortName: "1P",
 				version: "2.30.0",
 				actionTitle: "Unlock 1Password",
 				badgeText: "3",
-				badgeTextColor: 0xFFFFFFFF,
-				badgeBackgroundColor: 0xFF1A73E8,
-				flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_PINNED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_HAS_POPUP | RI_EXTENSION_FLAG_ACTION_ENABLED | RI_EXTENSION_FLAG_CAN_UNINSTALL),
+				badgeTextColorARGB: 0xFFFFFFFF,
+				badgeBackgroundColorARGB: 0xFF1A73E8,
+				flags: [.enabled, .pinned, .canPin, .hasPopup, .actionEnabled, .canUninstall],
 				pinnedIndex: 0,
-				siteAccess: RI_EXTENSION_SITE_ACCESS_ON_ALL_SITES,
-				iconPNG: Wave3MockSDK.samplePNG
+				siteAccess: .onAllSites,
+				iconPNGData: samplePNG
 			)
 		]
-		Wave3MockSDK.commandsByProfile[101] = [
-			MockExtensionCommandRecord(
+		host.extensionCommandsByProfile[101] = [
+			SDKExtensionCommand(
 				extensionID: "abcdefghijklmnopabcdefghijklmnop",
 				commandName: "_execute_action",
 				description: "Activate 1Password",
@@ -1049,9 +394,12 @@ enum ExtensionsUXTests {
 				modifiers: UInt32(RI_KEY_MOD_COMMAND | RI_KEY_MOD_SHIFT)
 			)
 		]
+		host.extensionActionMenus["abcdefghijklmnopabcdefghijklmnop"] = makeSampleActionMenu(
+			requestID: 901,
+			extensionID: "abcdefghijklmnopabcdefghijklmnop"
+		)
 
-		var api = Wave3MockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			precondition(bridge.hasExtensionsAPI)
 			precondition(bridge.hasExtensionCommandsAPI)
@@ -1067,7 +415,7 @@ enum ExtensionsUXTests {
 			precondition(ext.badgeBackgroundColor != nil)
 			precondition(ext.isEnabled && ext.isPinned && ext.hasPopup && ext.isActionEnabled)
 			precondition(ext.siteAccess == .onAllSites)
-			precondition(ext.iconPNGData == Wave3MockSDK.samplePNG)
+			precondition(ext.iconPNGData == samplePNG)
 
 			let cmdList = bridge.listExtensionCommands(profile: 101)
 			precondition(cmdList.status == RI_OK && cmdList.commands.count == 1)
@@ -1083,8 +431,8 @@ enum ExtensionsUXTests {
 			precondition(bridge.installUnpackedExtension(profile: 101, directoryPath: "/tmp/ext") == RI_OK)
 			precondition(bridge.installCrxExtension(profile: 101, crxPath: "/tmp/ext.crx") == RI_OK)
 			precondition(bridge.uninstallExtension(profile: 101, extensionID: ext.id, showPrompt: true) == RI_OK)
-			precondition(Wave3MockSDK.movePinnedCalls.last?.targetIndex == 1)
-			precondition(Wave3MockSDK.uninstallCalls.last?.showPrompt == true)
+			precondition(host.movePinnedExtensionCalls.last?.targetIndex == 1)
+			precondition(host.uninstallExtensionCalls.last?.showPrompt == true)
 
 			let menuResult = bridge.queryExtensionActionMenu(tab: 1001, extensionID: ext.id)
 			precondition(menuResult.status == RI_OK)
@@ -1106,33 +454,67 @@ enum ExtensionsUXTests {
 	// MARK: - 2. Decoupled Reactive State, Multi-Profile Switching & Single Source of Truth
 
 	private static func testDecoupledReactiveStateMultiProfileSwitchingAndSingleSourceOfTruth() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
+		var pinCalls: [TestSDKHost.SetExtensionPinnedCall] = []
+		host.onSetExtensionPinned = { call in
+			pinCalls.append(call)
+			if var list = host.extensionsByProfile[call.profile],
+			   let idx = list.firstIndex(where: { $0.id == call.extensionID }) {
+				let old = list[idx]
+				var nextFlags = old.flags
+				let nextPinnedIndex: Int
+				if call.pinned {
+					nextFlags.insert(.pinned)
+					nextPinnedIndex = old.pinnedIndex < 0 ? 0 : old.pinnedIndex
+				} else {
+					nextFlags.remove(.pinned)
+					nextPinnedIndex = -1
+				}
+				list[idx] = SDKExtensionInfo(
+					id: old.id,
+					name: old.name,
+					shortName: old.shortName,
+					version: old.version,
+					description: old.description,
+					homepageURL: old.homepageURL,
+					actionTitle: old.actionTitle,
+					badgeText: old.badgeText,
+					badgeTextColorARGB: old.badgeTextColorARGB,
+					badgeBackgroundColorARGB: old.badgeBackgroundColorARGB,
+					flags: nextFlags,
+					pinnedIndex: nextPinnedIndex,
+					siteAccess: old.siteAccess,
+					iconPNGData: old.iconPNGData
+				)
+				host.extensionsByProfile[call.profile] = list
+			}
+			return RI_OK
+		}
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.extensionsByProfile[p1Handle] = [
-				MockExtensionRecord(
+			host.extensionsByProfile[p1Handle] = [
+				SDKExtensionInfo(
 					id: "ext_personal_1",
 					name: "Bitwarden",
 					badgeText: "2",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_PINNED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .pinned, .canPin, .actionEnabled],
 					pinnedIndex: 0,
-					iconPNG: Wave3MockSDK.samplePNG
+					iconPNGData: samplePNG
 				),
-				MockExtensionRecord(
+				SDKExtensionInfo(
 					id: "ext_personal_2",
 					name: "React DevTools",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .canPin, .actionEnabled],
 					pinnedIndex: -1,
-					iconPNG: Wave3MockSDK.altPNG
+					iconPNGData: altPNG
 				)
 			]
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 
 			precondition(coordinator.extensionsController.viewState.activeProfileID == fixture.p1.id)
 			precondition(coordinator.extensionsController.viewState.extensions.count == 2)
@@ -1145,8 +527,15 @@ enum ExtensionsUXTests {
 			let extRevBefore = coordinator.extensionsController.viewState.updateRevision
 
 			// Tick badge count in Chromium Profile and fire RI_EXTENSIONS_CHANGED.
-			Wave3MockSDK.extensionsByProfile[p1Handle]![0].badgeText = "9"
-			Wave3MockSDK.emitExtensionsChanged(profile: p1Handle)
+			host.extensionsByProfile[p1Handle]![0] = SDKExtensionInfo(
+				id: "ext_personal_1",
+				name: "Bitwarden",
+				badgeText: "9",
+				flags: [.enabled, .pinned, .canPin, .actionEnabled],
+				pinnedIndex: 0,
+				iconPNGData: samplePNG
+			)
+			emitExtensionsChanged(on: host, profile: p1Handle)
 
 			precondition(coordinator.extensionsController.viewState.updateRevision == extRevBefore + 1)
 			precondition(coordinator.extensionsController.viewState.pinnedExtensions.first?.badgeText == "9")
@@ -1162,23 +551,23 @@ enum ExtensionsUXTests {
 
 			// Verify pin toggle mutates Chromium Profile directly as single source of truth.
 			precondition(coordinator.extensionsController.setPinned(true, extensionID: "ext_personal_2") == RI_OK)
-			precondition(Wave3MockSDK.pinCalls.last?.extID == "ext_personal_2")
-			precondition(Wave3MockSDK.pinCalls.last?.pinned == true)
+			precondition(pinCalls.last?.extensionID == "ext_personal_2")
+			precondition(pinCalls.last?.pinned == true)
 			precondition(coordinator.extensionsController.viewState.pinnedExtensions.map(\.id) == ["ext_personal_1", "ext_personal_2"])
 
 			// Switch Space across Profiles -> immediately updates extension surfaces to Work profile.
 			coordinator.switchToSpace(fixture.s2.id)
 			let p2Handle = coordinator.profileHandle(for: fixture.p2.id)!
-			Wave3MockSDK.extensionsByProfile[p2Handle] = [
-				MockExtensionRecord(
+			host.extensionsByProfile[p2Handle] = [
+				SDKExtensionInfo(
 					id: "ext_work_okta",
 					name: "Okta Verify",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_PINNED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .pinned, .canPin, .actionEnabled],
 					pinnedIndex: 0,
-					iconPNG: Wave3MockSDK.altPNG
+					iconPNGData: altPNG
 				)
 			]
-			Wave3MockSDK.emitProfileReady(profile: p2Handle)
+			host.emitProfileReady(p2Handle)
 			precondition(coordinator.extensionsController.viewState.activeProfileID == fixture.p2.id)
 			precondition(coordinator.extensionsController.viewState.extensions.map(\.id) == ["ext_work_okta"])
 			precondition(coordinator.extensionsController.viewState.pinnedExtensions.map(\.id) == ["ext_work_okta"])
@@ -1222,15 +611,21 @@ enum ExtensionsUXTests {
 		precondition(ExtensionURLBarLayout.shouldShowPinnedExtensions(isBlankURL: false, isCommandBarOpen: false, pinnedCount: 2))
 
 		// Split View per-tab extension badge/state isolation.
-		Wave3MockSDK.reset()
+		let host = makeHost()
+		var extensionsByTabOverride: [ri_handle: [SDKExtensionInfo]] = [:]
+		host.onListExtensions = { call in
+			if call.tab != 0, let tabOverride = extensionsByTabOverride[call.tab] {
+				return (tabOverride, RI_OK)
+			}
+			return (host.extensionsByProfile[call.profile] ?? [], RI_OK)
+		}
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 
 			coordinator.activateItem(fixture.tab1.id)
 			let group = coordinator.splitItems([fixture.tab1.id, fixture.tab2.id])
@@ -1240,25 +635,25 @@ enum ExtensionsUXTests {
 			let tab2Handle = coordinator.state.tabRuntime.handle(forItemID: fixture.tab2.id)!
 			precondition(tab1Handle != 0 && tab2Handle != 0 && tab1Handle != tab2Handle)
 
-			Wave3MockSDK.extensionsByTabOverride[tab1Handle] = [
-				MockExtensionRecord(
+			extensionsByTabOverride[tab1Handle] = [
+				SDKExtensionInfo(
 					id: "ext_ublock",
 					name: "uBlock",
 					badgeText: "12",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_PINNED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .pinned, .canPin, .actionEnabled],
 					pinnedIndex: 0
 				)
 			]
-			Wave3MockSDK.extensionsByTabOverride[tab2Handle] = [
-				MockExtensionRecord(
+			extensionsByTabOverride[tab2Handle] = [
+				SDKExtensionInfo(
 					id: "ext_ublock",
 					name: "uBlock",
 					badgeText: "0",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_PINNED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .pinned, .canPin, .actionEnabled],
 					pinnedIndex: 0
 				)
 			]
-			Wave3MockSDK.emitExtensionsChanged(profile: p1Handle, tab: tab1Handle)
+			emitExtensionsChanged(on: host, profile: p1Handle, tab: tab1Handle)
 
 			let leftExts = coordinator.extensionsController.viewState.pinnedExtensions(forTabHandle: EngineTabHandle(rawValue: tab1Handle))
 			let rightExts = coordinator.extensionsController.viewState.pinnedExtensions(forTabHandle: EngineTabHandle(rawValue: tab2Handle))
@@ -1270,15 +665,19 @@ enum ExtensionsUXTests {
 	// MARK: - 4. Site Controls Overflow & Native Action Context Menu
 
 	private static func testSiteControlsOverflowAndNativeActionContextMenu() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
+		var nextActionMenuRequestID: UInt64 = 900
+		host.onQueryExtensionActionMenu = { call in
+			nextActionMenuRequestID += 1
+			return (makeSampleActionMenu(requestID: nextActionMenuRequestID, extensionID: call.extensionID), RI_OK)
+		}
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 			coordinator.activateItem(fixture.tab1.id)
 			let activeTab = coordinator.state.activeAttachedHandle!
 
@@ -1314,9 +713,9 @@ enum ExtensionsUXTests {
 				anchorView: anchorView,
 				event: nil
 			)
-			precondition(Wave3MockSDK.actionMenuExecuteCalls.count == 1)
-			precondition(Wave3MockSDK.actionMenuExecuteCalls[0].commandID == 302)
-			precondition(Wave3MockSDK.actionMenuDismissCalls.isEmpty)
+			precondition(host.extensionActionMenuExecuteCalls.count == 1)
+			precondition(host.extensionActionMenuExecuteCalls[0].commandID == 302)
+			precondition(host.extensionActionMenuDismissCalls.isEmpty)
 
 			// Verify cancelling menu (nil selection) dismisses request in SDK without executing.
 			coordinator.extensionsController.actionMenuPresenterOverride = { _, _ in nil }
@@ -1326,49 +725,48 @@ enum ExtensionsUXTests {
 				anchorView: anchorView,
 				event: nil
 			)
-			precondition(Wave3MockSDK.actionMenuExecuteCalls.count == 1)
-			precondition(Wave3MockSDK.actionMenuDismissCalls.count == 1)
+			precondition(host.extensionActionMenuExecuteCalls.count == 1)
+			precondition(host.extensionActionMenuDismissCalls.count == 1)
 		}
 	}
 
 	// MARK: - 5. Top Menu Bar Extensions Menu & Load Unpacked
 
 	private static func testTopExtensionsMenuLiveEnumerationShortcutsAndLoadUnpacked() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
 		let prefs = BrowserPreferences(userDefaults: UserDefaults(suiteName: "com.riarc.tests.ext.menu.\(UUID().uuidString)")!)
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false, preferences: prefs)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
 
-			Wave3MockSDK.extensionsByProfile[p1Handle] = [
-				MockExtensionRecord(
+			host.extensionsByProfile[p1Handle] = [
+				SDKExtensionInfo(
 					id: "ext_alpha",
 					name: "Alpha Clipper",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_PINNED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .pinned, .canPin, .actionEnabled],
 					pinnedIndex: 0,
-					iconPNG: Wave3MockSDK.samplePNG
+					iconPNGData: samplePNG
 				),
-				MockExtensionRecord(
+				SDKExtensionInfo(
 					id: "ext_beta",
 					name: "Beta Reader",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .canPin, .actionEnabled],
 					pinnedIndex: -1,
-					iconPNG: Wave3MockSDK.altPNG
+					iconPNGData: altPNG
 				),
-				MockExtensionRecord(
+				SDKExtensionInfo(
 					id: "ext_disabled",
 					name: "Disabled Ext",
-					flags: UInt32(RI_EXTENSION_FLAG_CAN_PIN),
+					flags: [.canPin],
 					pinnedIndex: -1
 				)
 			]
-			Wave3MockSDK.commandsByProfile[p1Handle] = [
+			host.extensionCommandsByProfile[p1Handle] = [
 				// Non-colliding shortcut: Control+Option+K
-				MockExtensionCommandRecord(
+				SDKExtensionCommand(
 					extensionID: "ext_alpha",
 					commandName: "_execute_action",
 					description: "Open Alpha",
@@ -1380,7 +778,7 @@ enum ExtensionsUXTests {
 					modifiers: UInt32(RI_KEY_MOD_CONTROL | RI_KEY_MOD_ALT)
 				),
 				// Colliding shortcut with RiArc New Tab (Command+T) -> must be suppressed on menu item
-				MockExtensionCommandRecord(
+				SDKExtensionCommand(
 					extensionID: "ext_beta",
 					commandName: "_execute_action",
 					description: "Open Beta",
@@ -1392,7 +790,7 @@ enum ExtensionsUXTests {
 					modifiers: UInt32(RI_KEY_MOD_COMMAND)
 				)
 			]
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 			coordinator.activateItem(fixture.tab1.id)
 			let activeTab = coordinator.state.activeAttachedHandle!
 
@@ -1417,8 +815,8 @@ enum ExtensionsUXTests {
 
 			// Simulate menu click -> invokes SDK extension action on active tab.
 			_ = alphaItem.target?.perform(alphaItem.action, with: alphaItem)
-			precondition(Wave3MockSDK.invokeActionCalls.last?.tab == activeTab)
-			precondition(Wave3MockSDK.invokeActionCalls.last?.extID == "ext_alpha")
+			precondition(host.invokeExtensionActionCalls.last?.tab == activeTab)
+			precondition(host.invokeExtensionActionCalls.last?.extensionID == "ext_alpha")
 
 			// Verify Load Unpacked menu item is wired to loadUnpackedExtension(_:).
 			let unpackedItem = menuController.extensionsMenu.items.first { $0.title == "Load Unpacked Extension…" }!
@@ -1427,8 +825,8 @@ enum ExtensionsUXTests {
 
 			// Verify coordinator.installUnpackedExtension forwards directory to SDK.
 			precondition(coordinator.installUnpackedExtension(at: "/tmp/my-unpacked-ext") == RI_OK)
-			precondition(Wave3MockSDK.unpackedInstallCalls.count == 1)
-			precondition(Wave3MockSDK.unpackedInstallCalls[0].path == "/tmp/my-unpacked-ext")
+			precondition(host.installUnpackedExtensionCalls.count == 1)
+			precondition(host.installUnpackedExtensionCalls[0].path == "/tmp/my-unpacked-ext")
 		}
 	}
 
@@ -1473,20 +871,20 @@ enum ExtensionsUXTests {
 		precondition(abs(resized.maxY - frameBelow.maxY) <= 1.0)
 
 		// End-to-end popup controller & coordinator lifecycle.
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 			coordinator.activateItem(fixture.tab1.id)
 			let tab1Handle = coordinator.state.activeAttachedHandle!
 
 			// Open popup #1 via SDK event.
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -1498,11 +896,12 @@ enum ExtensionsUXTests {
 			precondition(coordinator.extensionPopupController.isPresented)
 			precondition(coordinator.extensionPopupController.activePopupHandle == 8801)
 			precondition(coordinator.extensionsController.viewState.activePopupExtensionID == "ext_popup_a")
-			precondition(Wave3MockSDK.popupAttachCalls == [8801])
-			precondition(Wave3MockSDK.popupFocusCalls == [8801])
+			precondition(host.extensionPopupAttachCalls.map(\.popup) == [8801])
+			precondition(host.extensionPopupFocusCalls == [8801])
 
 			// Auto-resize via RI_EXTENSION_POPUP_RESIZED.
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_RESIZED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -1514,7 +913,8 @@ enum ExtensionsUXTests {
 			precondition(coordinator.extensionPopupController.currentContentSize == NSSize(width: 500, height: 440))
 
 			// DevTools inspection keeps popup open across outside clicks and resign-key.
-			Wave3MockSDK.emitPopupCreated(
+			emitPopupCreated(
+				on: host,
 				profile: p1Handle,
 				sourceTab: tab1Handle,
 				newTab: 9101,
@@ -1535,11 +935,12 @@ enum ExtensionsUXTests {
 			let escEvent = makeKeyEvent(characters: "\u{1B}", modifiers: [], keyCode: 53)
 			precondition(coordinator.extensionPopupController.panel?.performKeyEquivalent(with: escEvent) == true)
 			precondition(!coordinator.extensionPopupController.isPresented)
-			precondition(Wave3MockSDK.popupDetachCalls.contains(8801))
-			precondition(Wave3MockSDK.popupCloseCalls.contains(8801))
+			precondition(host.extensionPopupDetachCalls.contains(8801))
+			precondition(host.extensionPopupCloseCalls.contains(8801))
 
 			// Re-open popup #2, then clicking the SAME extension icon toggles it closed without calling SDK invoke again.
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -1548,13 +949,14 @@ enum ExtensionsUXTests {
 				width: 300,
 				height: 260
 			)
-			let invokeCountBefore = Wave3MockSDK.invokeActionCalls.count
+			let invokeCountBefore = host.invokeExtensionActionCalls.count
 			_ = coordinator.extensionsController.invokeAction(extensionID: "ext_popup_a", tabHandle: EngineTabHandle(rawValue: tab1Handle))
 			precondition(!coordinator.extensionPopupController.isPresented)
-			precondition(Wave3MockSDK.invokeActionCalls.count == invokeCountBefore)
+			precondition(host.invokeExtensionActionCalls.count == invokeCountBefore)
 
 			// Open popup #3, then open popup #4 -> one popup per window dismisses #3.
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -1563,7 +965,8 @@ enum ExtensionsUXTests {
 				width: 300,
 				height: 260
 			)
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -1573,11 +976,12 @@ enum ExtensionsUXTests {
 				height: 280
 			)
 			precondition(coordinator.extensionPopupController.activePopupHandle == 8804)
-			precondition(Wave3MockSDK.popupCloseCalls.contains(8803))
+			precondition(host.extensionPopupCloseCalls.contains(8803))
 
 			// SDK-initiated close (window.close()) dismisses without echoing extension_popup_close.
-			let closeCallsBefore = Wave3MockSDK.popupCloseCalls.count
-			Wave3MockSDK.emitPopupEvent(
+			let closeCallsBefore = host.extensionPopupCloseCalls.count
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_CLOSED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -1587,10 +991,11 @@ enum ExtensionsUXTests {
 				height: 0
 			)
 			precondition(!coordinator.extensionPopupController.isPresented)
-			precondition(Wave3MockSDK.popupCloseCalls.count == closeCallsBefore)
+			precondition(host.extensionPopupCloseCalls.count == closeCallsBefore)
 
 			// Tab switch dismisses an open popup.
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -1604,7 +1009,8 @@ enum ExtensionsUXTests {
 
 			// Space switch dismisses an open popup.
 			let tab2Handle = coordinator.state.activeAttachedHandle!
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab2Handle,
@@ -1621,20 +1027,20 @@ enum ExtensionsUXTests {
 	// MARK: - 7. Standalone Native Floating Popup Windows & Extension Tab Routing
 
 	private static func testStandaloneFloatingPopupWindowsAndExtensionTabRouting() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 			coordinator.activateItem(fixture.tab1.id)
 			let tabCountBefore = coordinator.snapshot.items.count
 
 			// chrome.windows.create({type: 'popup'}) arrives with code == 2 (NEW_POPUP).
-			Wave3MockSDK.emitPopupCreated(
+			emitPopupCreated(
+				on: host,
 				profile: p1Handle,
 				sourceTab: 0,
 				newTab: 9201,
@@ -1646,19 +1052,20 @@ enum ExtensionsUXTests {
 			precondition(popupController != nil)
 			precondition(!popupController!.isDevToolsInspector)
 
-			Wave3MockSDK.emitTitleChanged(profile: p1Handle, tab: 9201, title: "Sign in with Extension")
+			host.emitTitleChanged(profile: p1Handle, tab: 9201, title: "Sign in with Extension")
 			precondition(popupController!.window?.title == "Sign in with Extension")
-			Wave3MockSDK.emitNavigationCommitted(profile: p1Handle, tab: 9201, url: "https://auth.example/callback")
+			host.emitNavigationCommitted(profile: p1Handle, tab: 9201, url: "https://auth.example/callback")
 			precondition(popupController!.currentURL == "https://auth.example/callback")
 
 			// Closing via RI_CLOSE_REQUESTED cleans up standalone window and closes SDK tab.
-			Wave3MockSDK.emitCloseRequested(profile: p1Handle, tab: 9201)
+			host.emit(RI_CLOSE_REQUESTED, profile: p1Handle, tab: 9201)
 			precondition(coordinator.standalonePopupWindows[9201] == nil)
-			precondition(Wave3MockSDK.closedTabs.contains(9201))
+			precondition(host.closedTabs.contains(9201))
 
 			// Extension-initiated options/onboarding tab (sourceTab == 0, code == 0 foreground)
 			// opens as a normal RiArc Today tab (not Peek).
-			Wave3MockSDK.emitPopupCreated(
+			emitPopupCreated(
+				on: host,
 				profile: p1Handle,
 				sourceTab: 0,
 				newTab: 9202,
@@ -1670,7 +1077,8 @@ enum ExtensionsUXTests {
 
 			// Background extension tab (code == 1) does not steal active selection.
 			let activeBeforeBg = coordinator.state.activeItem?.id
-			Wave3MockSDK.emitPopupCreated(
+			emitPopupCreated(
+				on: host,
 				profile: p1Handle,
 				sourceTab: 0,
 				newTab: 9203,
@@ -1694,20 +1102,20 @@ enum ExtensionsUXTests {
 		let noDelayGuard = ExtensionPromptDelayGuard(requiresDelay: false, delay: 0.5, autoStart: false)
 		precondition(noDelayGuard.isAcceptEnabled)
 
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 			coordinator.activateItem(fixture.tab1.id)
 			let activeTab = coordinator.state.activeAttachedHandle!
 
 			// Queue three prompts: #501 install (with 500ms anti-clickjacking delay), #502 uninstall, #503 blocked.
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p1Handle,
 				requestID: 501,
 				kind: RI_EXTENSION_PROMPT_INSTALL,
@@ -1717,7 +1125,8 @@ enum ExtensionsUXTests {
 				acceptLabel: "Add Extension",
 				cancelLabel: "Cancel"
 			)
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p1Handle,
 				requestID: 502,
 				kind: RI_EXTENSION_PROMPT_UNINSTALL,
@@ -1725,7 +1134,8 @@ enum ExtensionsUXTests {
 				extensionName: "Old Helper",
 				checkboxLabel: "Report abuse"
 			)
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p1Handle,
 				requestID: 503,
 				kind: RI_EXTENSION_PROMPT_BLOCKED,
@@ -1743,7 +1153,7 @@ enum ExtensionsUXTests {
 			if let overlay = ArcModalPresenter.activeOverlay(in: coordinator.window) {
 				overlay.keyDown(with: returnEvent)
 			}
-			precondition(Wave3MockSDK.promptResolveCalls.isEmpty, "Return during 500ms lock must not accept")
+			precondition(host.extensionPromptResponses.isEmpty, "Return during 500ms lock must not accept")
 			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 501)
 
 			// Unlock the anti-clickjacking guard, then Return confirms #501 and automatically advances to #502.
@@ -1751,43 +1161,50 @@ enum ExtensionsUXTests {
 			if let overlay = ArcModalPresenter.activeOverlay(in: coordinator.window) {
 				overlay.keyDown(with: returnEvent)
 			}
-			precondition(Wave3MockSDK.promptResolveCalls.count == 1)
-			precondition(Wave3MockSDK.promptResolveCalls[0].requestID == 501)
-			precondition(Wave3MockSDK.promptResolveCalls[0].decision == RI_EXTENSION_PROMPT_ACCEPT)
+			precondition(host.extensionPromptResponses.count == 1)
+			precondition(host.extensionPromptResponses[0].requestID == 501)
+			precondition(host.extensionPromptResponses[0].decision == RI_EXTENSION_PROMPT_ACCEPT)
 
 			// #502 uninstall prompt is now presented; resolve with abuse report checked.
 			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 502)
 			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .extensionPrompt(502))
 			coordinator.extensionsController.resolvePrompt(requestID: 502, decision: .acceptWithOption)
-			precondition(Wave3MockSDK.promptResolveCalls.count == 2)
-			precondition(Wave3MockSDK.promptResolveCalls[1].decision == RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION)
+			precondition(host.extensionPromptResponses.count == 2)
+			precondition(host.extensionPromptResponses[1].decision == RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION)
 
 			// #503 blocked notice is now presented; SDK cancellation dismisses it cleanly.
 			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 503)
-			Wave3MockSDK.emitPromptCancelled(profile: p1Handle, requestID: 503)
+			emitPromptCancelled(on: host, profile: p1Handle, requestID: 503)
 			precondition(coordinator.extensionsController.presentedPrompt == nil)
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 
 			// Changing siteAccess across browsing / RI_EXTENSIONS_CHANGED must NOT trigger
 			// any heuristic reload modal now that the SDK delivers authoritative reload prompts.
-			Wave3MockSDK.extensionsByProfile[p1Handle] = [
-				MockExtensionRecord(
+			host.extensionsByProfile[p1Handle] = [
+				SDKExtensionInfo(
 					id: "ext_site_perm",
 					name: "Dark Reader",
-					siteAccess: RI_EXTENSION_SITE_ACCESS_ON_CLICK
+					siteAccess: .onClick
 				)
 			]
-			Wave3MockSDK.emitExtensionsChanged(profile: p1Handle, tab: activeTab)
+			emitExtensionsChanged(on: host, profile: p1Handle, tab: activeTab)
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 
-			Wave3MockSDK.extensionsByProfile[p1Handle]![0].siteAccess = RI_EXTENSION_SITE_ACCESS_ON_SITE
-			Wave3MockSDK.emitExtensionsChanged(profile: p1Handle, tab: activeTab)
+			host.extensionsByProfile[p1Handle] = [
+				SDKExtensionInfo(
+					id: "ext_site_perm",
+					name: "Dark Reader",
+					siteAccess: .onSite
+				)
+			]
+			emitExtensionsChanged(on: host, profile: p1Handle, tab: activeTab)
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window),
 			             "siteAccess changes alone must not trigger false-positive heuristic reload modals")
 
 			// Authoritative SDK RI_EXTENSION_PROMPT_RELOAD_PAGE presents native reload-page modal
 			// and resolves through extension_respond_prompt.
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p1Handle,
 				tab: activeTab,
 				requestID: 504,
@@ -1801,8 +1218,8 @@ enum ExtensionsUXTests {
 			if let overlay = ArcModalPresenter.activeOverlay(in: coordinator.window) {
 				overlay.keyDown(with: returnEvent)
 			}
-			precondition(Wave3MockSDK.promptResolveCalls.last?.requestID == 504)
-			precondition(Wave3MockSDK.promptResolveCalls.last?.decision == RI_EXTENSION_PROMPT_ACCEPT)
+			precondition(host.extensionPromptResponses.last?.requestID == 504)
+			precondition(host.extensionPromptResponses.last?.decision == RI_EXTENSION_PROMPT_ACCEPT)
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 		}
 	}
@@ -1821,47 +1238,46 @@ enum ExtensionsUXTests {
 		reloadedPrefs.resetAllPreferences()
 		precondition(reloadedPrefs.pinNewExtensionsToToolbar == true)
 
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false, preferences: reloadedPrefs)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 
 			// Install #1 with pinNewExtensionsToToolbar == true -> auto-pins via SDK.
-			Wave3MockSDK.extensionsByProfile[p1Handle] = [
-				MockExtensionRecord(
+			host.extensionsByProfile[p1Handle] = [
+				SDKExtensionInfo(
 					id: "ext_new_1",
 					name: "New Ext 1",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .canPin, .actionEnabled],
 					pinnedIndex: -1
 				)
 			]
-			Wave3MockSDK.emitInstallCompleted(profile: p1Handle, extensionID: "ext_new_1", extensionName: "New Ext 1")
-			precondition(Wave3MockSDK.pinCalls.contains { $0.extID == "ext_new_1" && $0.pinned == true })
+			emitInstallCompleted(on: host, profile: p1Handle, extensionID: "ext_new_1", extensionName: "New Ext 1")
+			precondition(host.setExtensionPinnedCalls.contains { $0.extensionID == "ext_new_1" && $0.pinned == true })
 
 			// Install #2 with pinNewExtensionsToToolbar == false -> does NOT auto-pin.
 			reloadedPrefs.pinNewExtensionsToToolbar = false
-			Wave3MockSDK.extensionsByProfile[p1Handle]?.append(
-				MockExtensionRecord(
+			host.extensionsByProfile[p1Handle]?.append(
+				SDKExtensionInfo(
 					id: "ext_new_2",
 					name: "New Ext 2",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .canPin, .actionEnabled],
 					pinnedIndex: -1
 				)
 			)
-			Wave3MockSDK.emitInstallCompleted(profile: p1Handle, extensionID: "ext_new_2", extensionName: "New Ext 2")
-			precondition(!Wave3MockSDK.pinCalls.contains { $0.extID == "ext_new_2" })
+			emitInstallCompleted(on: host, profile: p1Handle, extensionID: "ext_new_2", extensionName: "New Ext 2")
+			precondition(!host.setExtensionPinnedCalls.contains { $0.extensionID == "ext_new_2" })
 
 			// Direct .crx installation and file:// .crx URL routing.
 			precondition(coordinator.installCrxExtension(at: "/tmp/direct.crx") == RI_OK)
-			precondition(Wave3MockSDK.crxInstallCalls.last?.path == "/tmp/direct.crx")
+			precondition(host.installCrxExtensionCalls.last?.path == "/tmp/direct.crx")
 
-			Wave3MockSDK.emitOpenURLRequested(profile: p1Handle, url: "file:///tmp/downloaded-plugin.crx")
-			precondition(Wave3MockSDK.crxInstallCalls.last?.path == "/tmp/downloaded-plugin.crx")
+			host.emit(RI_OPEN_URL_REQUESTED, profile: p1Handle, url: "file:///tmp/downloaded-plugin.crx")
+			precondition(host.installCrxExtensionCalls.last?.path == "/tmp/downloaded-plugin.crx")
 			precondition(BrowserSessionCoordinator.localCrxFilePath(from: "https://example.com/plugin.crx") == nil)
 		}
 	}
@@ -1875,26 +1291,37 @@ enum ExtensionsUXTests {
 		// Configure custom search engine (DuckDuckGo) to prove chrome.omnibox bypasses custom search URL hijacking.
 		prefs.searchEnginePreset = .duckDuckGo
 
-		Wave3MockSDK.reset()
+		let host = makeHost()
+		host.defaultAcceleratorHandled = true
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
+		OmnibarAcceptHook.calls.removeAll()
+		defer {
+			OmnibarAcceptHook.base = nil
+			OmnibarAcceptHook.calls.removeAll()
+		}
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI(customize: { api in
+			OmnibarAcceptHook.base = api.omnibar_accept
+			api.omnibar_accept = { session, generation, candidateID, targetTab, outTab in
+				OmnibarAcceptHook.calls.append((session, generation, candidateID, targetTab))
+				return OmnibarAcceptHook.base?(session, generation, candidateID, targetTab, outTab) ?? RI_OK
+			}
+		}) { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false, preferences: prefs)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
 
-			Wave3MockSDK.extensionsByProfile[p1Handle] = [
-				MockExtensionRecord(
+			host.extensionsByProfile[p1Handle] = [
+				SDKExtensionInfo(
 					id: "ext_cmd_1",
 					name: "Quick Search",
 					shortName: "QuickSearch",
-					flags: UInt32(RI_EXTENSION_FLAG_ENABLED | RI_EXTENSION_FLAG_PINNED | RI_EXTENSION_FLAG_CAN_PIN | RI_EXTENSION_FLAG_ACTION_ENABLED),
+					flags: [.enabled, .pinned, .canPin, .actionEnabled],
 					pinnedIndex: 0
 				)
 			]
-			Wave3MockSDK.commandsByProfile[p1Handle] = [
-				MockExtensionCommandRecord(
+			host.extensionCommandsByProfile[p1Handle] = [
+				SDKExtensionCommand(
 					extensionID: "ext_cmd_1",
 					commandName: "toggle-sidebar-note",
 					description: "Toggle Note",
@@ -1906,14 +1333,14 @@ enum ExtensionsUXTests {
 					modifiers: UInt32(RI_KEY_MOD_CONTROL | RI_KEY_MOD_ALT)
 				)
 			]
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 			coordinator.activateItem(fixture.tab1.id)
 
 			// 1. Non-colliding chrome.commands shortcut dispatches through SDK accelerator routing.
 			let ctrlOptJ = makeKeyEvent(characters: "j", modifiers: [.control, .option], keyCode: 38)
 			precondition(coordinator.handleExtensionShortcutEvent(ctrlOptJ) == true)
-			precondition(Wave3MockSDK.dispatchAcceleratorCalls.count == 1)
-			precondition(Wave3MockSDK.dispatchAcceleratorCalls[0].keyCode == 0x4A)
+			precondition(host.dispatchExtensionAcceleratorCalls.count == 1)
+			precondition(host.dispatchExtensionAcceleratorCalls[0].keyCode == 0x4A)
 
 			// 2. User customizes a RiArc shortcut to Control+Option+J -> extension command MUST yield.
 			prefs.setCustomShortcut(
@@ -1921,16 +1348,17 @@ enum ExtensionsUXTests {
 				for: "newTab"
 			)
 			precondition(coordinator.handleExtensionShortcutEvent(ctrlOptJ) == false)
-			precondition(Wave3MockSDK.dispatchAcceleratorCalls.count == 1, "Extension command must not override user-customized RiArc shortcut")
+			precondition(host.dispatchExtensionAcceleratorCalls.count == 1, "Extension command must not override user-customized RiArc shortcut")
 
 			// 3. chrome.omnibox keyword suggestion displays extension name badge and accepts via omnibar_accept.
 			coordinator.perform(.newTab)
-			let omnibarSession = Wave3MockSDK.omnibarCallbacks.keys.sorted().last!
+			let omnibarSession = host.omnibarCallbacks.keys.sorted().last!
 			coordinator.layout.commandBar.model.text = "qs hello"
 			coordinator.layout.commandBar.model.textChanged("qs hello")
-			Wave3MockSDK.emitOmnibarSnapshot(
+			emitOmnibarSnapshot(
+				on: host,
 				session: omnibarSession,
-				requestID: Wave3MockSDK.lastOmnibarRequestID,
+				requestID: host.omnibarQueries.last!.requestID,
 				generation: 1,
 				candidateID: 42,
 				contents: "hello",
@@ -1950,36 +1378,38 @@ enum ExtensionsUXTests {
 
 			// Accepting the chrome.omnibox candidate must invoke SDK omnibar_accept directly
 			// rather than redirecting to DuckDuckGo.
-			let navCountBefore = Wave3MockSDK.navigatedTabs.count
+			let createdBefore = host.createdTabs.count
+			let navBefore = host.navigatedCalls.count
 			coordinator.commandBarSubmit("qs hello", newTab: true)
-			precondition(Wave3MockSDK.omnibarAcceptCalls.count == 1)
-			precondition(Wave3MockSDK.omnibarAcceptCalls[0].candidateID == 42)
-			precondition(Wave3MockSDK.navigatedTabs.count == navCountBefore)
+			precondition(OmnibarAcceptHook.calls.count == 1)
+			precondition(OmnibarAcceptHook.calls[0].candidateID == 42)
+			precondition(host.createdTabs.count == createdBefore && host.navigatedCalls.count == navBefore)
 		}
 	}
 
 	// MARK: - 11. Modal Replacement Cancels Active Extension Prompt & Resumes Queue
 
 	private static func testModalReplacementCancelsExtensionPromptAndResumesQueue() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 
 			// Queue two extension prompts (#601 active, #602 queued).
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p1Handle,
 				requestID: 601,
 				kind: RI_EXTENSION_PROMPT_INSTALL,
 				extensionID: "ext_displaced_1",
 				extensionName: "Displaced One"
 			)
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p1Handle,
 				requestID: 602,
 				kind: RI_EXTENSION_PROMPT_INSTALL,
@@ -1994,13 +1424,14 @@ enum ExtensionsUXTests {
 			coordinator.presentQuitConfirmationModal()
 			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation,
 			             "Replacing modal must remain active rather than being clobbered by queued prompts")
-			precondition(Wave3MockSDK.promptResolveCalls.count == 1)
-			precondition(Wave3MockSDK.promptResolveCalls[0].requestID == 601)
-			precondition(Wave3MockSDK.promptResolveCalls[0].decision == RI_EXTENSION_PROMPT_CANCEL)
+			precondition(host.extensionPromptResponses.count == 1)
+			precondition(host.extensionPromptResponses[0].requestID == 601)
+			precondition(host.extensionPromptResponses[0].decision == RI_EXTENSION_PROMPT_CANCEL)
 			precondition(coordinator.extensionsController.presentedPrompt == nil)
 
 			// A third prompt arriving while Quit Confirmation is open queues cleanly without stealing focus.
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p1Handle,
 				requestID: 603,
 				kind: RI_EXTENSION_PROMPT_BLOCKED,
@@ -2024,25 +1455,48 @@ enum ExtensionsUXTests {
 	// MARK: - 12. Profile Removal Purges Prompts, Closes Standalone Popups & Recovers on profile_close Failure
 
 	private static func testProfileRemovalPurgesPromptsAndPreservesStateOnCloseFailure() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
+		ProfileCloseOrderHook.order.removeAll()
+		ProfileCloseOrderHook.failNextProfileClose = false
+		defer {
+			ProfileCloseOrderHook.baseTabClose = nil
+			ProfileCloseOrderHook.baseProfileClose = nil
+			ProfileCloseOrderHook.order.removeAll()
+			ProfileCloseOrderHook.failNextProfileClose = false
+		}
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI(customize: { api in
+			ProfileCloseOrderHook.baseTabClose = api.tab_close
+			ProfileCloseOrderHook.baseProfileClose = api.profile_close
+			api.tab_close = { tab in
+				ProfileCloseOrderHook.order.append("tab:\(tab)")
+				return ProfileCloseOrderHook.baseTabClose?(tab) ?? RI_OK
+			}
+			api.profile_close = { profile in
+				ProfileCloseOrderHook.order.append("profile:\(profile)")
+				if ProfileCloseOrderHook.failNextProfileClose {
+					ProfileCloseOrderHook.failNextProfileClose = false
+					return RI_BUSY
+				}
+				return ProfileCloseOrderHook.baseProfileClose?(profile) ?? RI_OK
+			}
+		}) { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 
 			coordinator.openProfileIfNeeded(fixture.p2.id)
 			let p2Handle = coordinator.profileHandle(for: fixture.p2.id)!
-			Wave3MockSDK.extensionsByProfile[p2Handle] = [
-				MockExtensionRecord(id: "ext_work_1", name: "Work Ext", pinnedIndex: 0)
+			host.extensionsByProfile[p2Handle] = [
+				SDKExtensionInfo(id: "ext_work_1", name: "Work Ext", pinnedIndex: 0)
 			]
-			Wave3MockSDK.emitProfileReady(profile: p2Handle)
+			host.emitProfileReady(p2Handle)
 
 			// Open a standalone popup on p2 and queue prompts belonging to p2 (active + queued) and p1 (queued).
-			Wave3MockSDK.emitPopupCreated(
+			emitPopupCreated(
+				on: host,
 				profile: p2Handle,
 				sourceTab: 0,
 				newTab: 9401,
@@ -2051,21 +1505,24 @@ enum ExtensionsUXTests {
 			)
 			precondition(coordinator.standalonePopupWindows[9401] != nil)
 
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p2Handle,
 				requestID: 701,
 				kind: RI_EXTENSION_PROMPT_INSTALL,
 				extensionID: "ext_p2_active",
 				extensionName: "P2 Active"
 			)
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p2Handle,
 				requestID: 702,
 				kind: RI_EXTENSION_PROMPT_PERMISSIONS,
 				extensionID: "ext_p2_queued",
 				extensionName: "P2 Queued"
 			)
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: host,
 				profile: p1Handle,
 				requestID: 703,
 				kind: RI_EXTENSION_PROMPT_INSTALL,
@@ -2076,8 +1533,8 @@ enum ExtensionsUXTests {
 
 			// First, simulate profile_close returning RI_BUSY -> deleteProfile must throw,
 			// preserve SQLite profile, keep extension cache intact, and restore runtime subsystems.
-			Wave3MockSDK.failNextProfileClose = true
-			Wave3MockSDK.profileCloseOrder.removeAll()
+			ProfileCloseOrderHook.failNextProfileClose = true
+			ProfileCloseOrderHook.order.removeAll()
 			var didThrow = false
 			do {
 				try coordinator.deleteProfile(fixture.p2.id)
@@ -2087,14 +1544,14 @@ enum ExtensionsUXTests {
 			precondition(didThrow, "deleteProfile must throw when profile_close returns RI_BUSY")
 			precondition(coordinator.snapshot.profiles.contains { $0.id == fixture.p2.id })
 			// Standalone popup was closed BEFORE profile_close attempt.
-			let tabCloseIdx = Wave3MockSDK.profileCloseOrder.firstIndex(of: "tab:9401")
-			let profileCloseIdx = Wave3MockSDK.profileCloseOrder.firstIndex(of: "profile:\(p2Handle)")
+			let tabCloseIdx = ProfileCloseOrderHook.order.firstIndex(of: "tab:9401")
+			let profileCloseIdx = ProfileCloseOrderHook.order.firstIndex(of: "profile:\(p2Handle)")
 			precondition(tabCloseIdx != nil && profileCloseIdx != nil && tabCloseIdx! < profileCloseIdx!,
 			             "Standalone popup must be closed before profile_close")
 			precondition(coordinator.standalonePopupWindows[9401] == nil)
 			// p2 prompts (#701 active and #702 queued) were purged/cancelled, and p1's #703 advanced cleanly.
-			precondition(Wave3MockSDK.promptResolveCalls.contains { $0.requestID == 701 && $0.decision == RI_EXTENSION_PROMPT_CANCEL })
-			precondition(Wave3MockSDK.promptResolveCalls.contains { $0.requestID == 702 && $0.decision == RI_EXTENSION_PROMPT_CANCEL })
+			precondition(host.extensionPromptResponses.contains { $0.requestID == 701 && $0.decision == RI_EXTENSION_PROMPT_CANCEL })
+			precondition(host.extensionPromptResponses.contains { $0.requestID == 702 && $0.decision == RI_EXTENSION_PROMPT_CANCEL })
 			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 703,
 			             "Unrelated profile p1 prompt #703 must advance after p2 prompts are purged")
 			// Profile p2 runtime subsystems must NOT be left half-destroyed after failed profile_close.
@@ -2110,17 +1567,18 @@ enum ExtensionsUXTests {
 			             "extension cache must not be wiped when profile_close fails")
 
 			// Now succeed deleting p2 with another standalone popup open -> closes popup before profile_close and removes cache.
-			Wave3MockSDK.emitPopupCreated(
+			emitPopupCreated(
+				on: host,
 				profile: p2Handle,
 				sourceTab: 0,
 				newTab: 9402,
 				url: "chrome-extension://extwork/auth2.html",
 				dispositionCode: 2
 			)
-			Wave3MockSDK.profileCloseOrder.removeAll()
+			ProfileCloseOrderHook.order.removeAll()
 			try! coordinator.deleteProfile(fixture.p2.id)
-			let tab2Idx = Wave3MockSDK.profileCloseOrder.firstIndex(of: "tab:9402")
-			let prof2Idx = Wave3MockSDK.profileCloseOrder.firstIndex(of: "profile:\(p2Handle)")
+			let tab2Idx = ProfileCloseOrderHook.order.firstIndex(of: "tab:9402")
+			let prof2Idx = ProfileCloseOrderHook.order.firstIndex(of: "profile:\(p2Handle)")
 			precondition(tab2Idx != nil && prof2Idx != nil && tab2Idx! < prof2Idx!)
 			precondition(!coordinator.snapshot.profiles.contains { $0.id == fixture.p2.id })
 			precondition(coordinator.extensionsController.cachedExtensions(forProfileID: fixture.p2.id).isEmpty)
@@ -2130,15 +1588,14 @@ enum ExtensionsUXTests {
 	// MARK: - 13. Toolbar mouseDown+mouseUp Click-to-Toggle & Split View Per-Tab Popup Scoping/Observation
 
 	private static func testToolbarClickToToggleAndSplitViewPerTabScopingObservation() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 			coordinator.activateItem(fixture.tab1.id)
 			let group = coordinator.splitItems([fixture.tab1.id, fixture.tab2.id])
 			precondition(group != nil)
@@ -2170,7 +1627,8 @@ enum ExtensionsUXTests {
 			defer { hostContainer.removeFromSuperview() }
 
 			// Open popup for (ext_toggle, tab1Handle).
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -2233,14 +1691,14 @@ enum ExtensionsUXTests {
 				clickCount: 1,
 				pressure: 0.0
 			)!
-			let invokeCountBeforeToggle = Wave3MockSDK.invokeActionCalls.count
+			let invokeCountBeforeToggle = host.invokeExtensionActionCalls.count
 			_ = coordinator.extensionPopupController.handleLocalMouseEvent(mouseDownPane1)
 			triggerPane1.mouseDown(with: mouseDownPane1)
 			triggerPane1.mouseUp(with: mouseUpPane1)
 
 			precondition(!coordinator.extensionPopupController.isPresented,
 			             "Clicking open extension toolbar icon must toggle popup closed")
-			precondition(Wave3MockSDK.invokeActionCalls.count == invokeCountBeforeToggle,
+			precondition(host.invokeExtensionActionCalls.count == invokeCountBeforeToggle,
 			             "mouseUp after outside-click mouseDown dismiss must NOT re-open the same popup")
 
 			// After popup closes with hover away, Pane 1's cluster immediately hides.
@@ -2250,12 +1708,13 @@ enum ExtensionsUXTests {
 			// A subsequent click on triggerPane1 now invokes the action normally.
 			triggerPane1.mouseDown(with: mouseDownPane1)
 			triggerPane1.mouseUp(with: mouseUpPane1)
-			precondition(Wave3MockSDK.invokeActionCalls.count == invokeCountBeforeToggle + 1)
-			precondition(Wave3MockSDK.invokeActionCalls.last?.tab == tab1Handle)
+			precondition(host.invokeExtensionActionCalls.count == invokeCountBeforeToggle + 1)
+			precondition(host.invokeExtensionActionCalls.last?.tab == tab1Handle)
 
 			// Re-open popup on Pane 1, then click the SAME extension on Pane 2 (different tabHandle):
 			// MUST dismiss Pane 1's popup AND invoke ext_toggle on Pane 2!
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -2287,17 +1746,18 @@ enum ExtensionsUXTests {
 				clickCount: 1,
 				pressure: 0.0
 			)!
-			let invokeBeforePane2 = Wave3MockSDK.invokeActionCalls.count
+			let invokeBeforePane2 = host.invokeExtensionActionCalls.count
 			_ = coordinator.extensionPopupController.handleLocalMouseEvent(mouseDownPane2)
 			triggerPane2.mouseDown(with: mouseDownPane2)
 			triggerPane2.mouseUp(with: mouseUpPane2)
-			precondition(Wave3MockSDK.invokeActionCalls.count == invokeBeforePane2 + 1,
+			precondition(host.invokeExtensionActionCalls.count == invokeBeforePane2 + 1,
 			             "Clicking same extension on a different Split View pane must invoke for that pane")
-			precondition(Wave3MockSDK.invokeActionCalls.last?.tab == tab2Handle)
+			precondition(host.invokeExtensionActionCalls.last?.tab == tab2Handle)
 
 			// Direct invokeAction on Pane 2 while Pane 1's popup is still open (e.g. via DevTools inspect lock)
 			// must also invoke Pane 2 rather than toggling closed.
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -2306,28 +1766,28 @@ enum ExtensionsUXTests {
 				width: 320,
 				height: 240
 			)
-			let invokeBeforeDirect = Wave3MockSDK.invokeActionCalls.count
+			let invokeBeforeDirect = host.invokeExtensionActionCalls.count
 			_ = coordinator.extensionsController.invokeAction(extensionID: "ext_toggle", tabHandle: tab2Opaque)
-			precondition(Wave3MockSDK.invokeActionCalls.count == invokeBeforeDirect + 1)
-			precondition(Wave3MockSDK.invokeActionCalls.last?.tab == tab2Handle)
+			precondition(host.invokeExtensionActionCalls.count == invokeBeforeDirect + 1)
+			precondition(host.invokeExtensionActionCalls.last?.tab == tab2Handle)
 		}
 	}
 
 	// MARK: - 14. Standalone Popup Renderer Termination Cleanup & Permission Handling
 
 	private static func testStandalonePopupRendererTerminationAndPermissionLifecycle() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let fixture = makeTwoProfileStore()
-		var api = Wave3MockSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 
 			// 1. Open standalone popup #9501 and test permission request, user Allow, permission cancel, and close-time dismiss.
-			Wave3MockSDK.emitPopupCreated(
+			emitPopupCreated(
+				on: host,
 				profile: p1Handle,
 				sourceTab: 0,
 				newTab: 9501,
@@ -2336,21 +1796,24 @@ enum ExtensionsUXTests {
 			)
 			let popup1 = coordinator.standalonePopupWindows[9501]!
 
-			Wave3MockSDK.emitPermissionRequested(
+			emitPermissionRequested(
+				on: host,
 				profile: p1Handle,
 				tab: 9501,
 				requestID: 4001,
 				permissionType: RI_PERMISSION_NOTIFICATIONS,
 				origin: "https://oauth.example"
 			)
-			Wave3MockSDK.emitPermissionRequested(
+			emitPermissionRequested(
+				on: host,
 				profile: p1Handle,
 				tab: 9501,
 				requestID: 4002,
 				permissionType: RI_PERMISSION_GEOLOCATION,
 				origin: "https://oauth.example"
 			)
-			Wave3MockSDK.emitPermissionRequested(
+			emitPermissionRequested(
+				on: host,
 				profile: p1Handle,
 				tab: 9501,
 				requestID: 4003,
@@ -2362,25 +1825,25 @@ enum ExtensionsUXTests {
 
 			// User clicks Allow on #4001 -> forwards to SDK and advances popover to #4002.
 			popup1.permissionModel.respondAllow(for: 4001)
-			precondition(Wave3MockSDK.permissionRespondCalls.count == 1)
-			precondition(Wave3MockSDK.permissionRespondCalls[0].requestID == 4001)
-			precondition(Wave3MockSDK.permissionRespondCalls[0].decision == RI_PERMISSION_ALLOW_PERSISTENT)
+			precondition(host.permissionResponses.count == 1)
+			precondition(host.permissionResponses[0].requestID == 4001)
+			precondition(host.permissionResponses[0].decision == RI_PERMISSION_ALLOW_PERSISTENT)
 			precondition(popup1.permissionModel.prompt?.requestID == 4002)
 
 			// SDK cancels #4002 -> removes cleanly and advances to #4003.
-			Wave3MockSDK.emitPermissionCancelled(profile: p1Handle, tab: 9501, requestID: 4002)
+			emitPermissionCancelled(on: host, profile: p1Handle, tab: 9501, requestID: 4002)
 			precondition(popup1.permissionModel.prompt?.requestID == 4003)
 
 			// Renderer terminates while #4003 is still pending -> dismisses pending permission,
 			// detaches AND closes the SDK tab handle so it never leaks or wedges profile_close.
-			Wave3MockSDK.emitRendererTerminated(profile: p1Handle, tab: 9501, code: 1)
+			host.emit(RI_RENDERER_TERMINATED, profile: p1Handle, tab: 9501, code: 1)
 			precondition(coordinator.standalonePopupWindows[9501] == nil)
-			precondition(Wave3MockSDK.permissionRespondCalls.contains {
+			precondition(host.permissionResponses.contains {
 				$0.requestID == 4003 && $0.decision == RI_PERMISSION_DISMISS
 			}, "Closing standalone popup on renderer termination must resolve pending permissions")
-			precondition(Wave3MockSDK.detachedTabs.contains(9501),
+			precondition(host.detachCalls.contains(9501),
 			             "Renderer termination on standalone popup must detach tab handle")
-			precondition(Wave3MockSDK.closedTabs.contains(9501),
+			precondition(host.closedTabs.contains(9501),
 			             "Renderer termination on standalone popup must close SDK tab handle")
 		}
 	}
@@ -2388,7 +1851,7 @@ enum ExtensionsUXTests {
 	// MARK: - 15. Extension Popup & State Isolation Across Undo/Redo, Empty Space, and Space Deletion
 
 	private static func testExtensionIsolationAcrossUndoEmptySpaceAndDeleteSpace() {
-		Wave3MockSDK.reset()
+		let host = makeHost()
 		let store = try! WorkspaceStore.inMemory()
 		let p1 = ProfileRecord(engineKey: "default", name: "Personal", sortOrder: 0)
 		let p2 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
@@ -2405,22 +1868,21 @@ enum ExtensionsUXTests {
 		)
 		try! store.applyImport(profiles: [p1, p2], spaces: [s1, s2], items: [tab1], setActiveSpaceID: s1.id)
 
-		var api = Wave3MockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: p1.id)!
-			Wave3MockSDK.extensionsByProfile[p1Handle] = [
-				MockExtensionRecord(id: "ext_p1", name: "Personal Ext", pinnedIndex: 0)
+			host.extensionsByProfile[p1Handle] = [
+				SDKExtensionInfo(id: "ext_p1", name: "Personal Ext", pinnedIndex: 0)
 			]
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			host.emitProfileReady(p1Handle)
 
 			coordinator.openProfileIfNeeded(p2.id)
 			let p2Handle = coordinator.profileHandle(for: p2.id)!
-			Wave3MockSDK.extensionsByProfile[p2Handle] = [
-				MockExtensionRecord(id: "ext_p2", name: "Work Ext", pinnedIndex: 0)
+			host.extensionsByProfile[p2Handle] = [
+				SDKExtensionInfo(id: "ext_p2", name: "Work Ext", pinnedIndex: 0)
 			]
-			Wave3MockSDK.emitProfileReady(profile: p2Handle)
+			host.emitProfileReady(p2Handle)
 
 			coordinator.activateItem(tab1.id)
 			let tab1Handle = coordinator.state.activeAttachedHandle!
@@ -2429,7 +1891,8 @@ enum ExtensionsUXTests {
 
 			// 1. Open extension popup in s1 (p1), then delete active space s1 -> switches to empty space s2 (p2):
 			//    MUST dismiss open popup AND resync extension state to p2 even though s2 is empty!
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: tab1Handle,
@@ -2451,7 +1914,8 @@ enum ExtensionsUXTests {
 
 			// 2. Open extension popup in s2 (p2), then Undo deleteSpace -> switches back to s1 (p1):
 			//    MUST dismiss p2 popup AND resync extension state back to p1!
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p2Handle,
 				tab: 0,
@@ -2469,7 +1933,8 @@ enum ExtensionsUXTests {
 			precondition(coordinator.extensionsController.viewState.extensions.map(\.id) == ["ext_p1"])
 
 			// 3. Redo deleteSpace -> switches back to empty s2 (p2) and resyncs extensions to p2.
-			Wave3MockSDK.emitPopupEvent(
+			emitPopupEvent(
+				on: host,
 				type: RI_EXTENSION_POPUP_OPENED,
 				profile: p1Handle,
 				tab: coordinator.state.activeAttachedHandle ?? 0,
@@ -2490,12 +1955,12 @@ enum ExtensionsUXTests {
 
 	private static func testABIStructSizeBoundsNonQWERTYShortcutsAndUninstallReturnKey() {
 		// 1. ABI minimum item_struct_size guard rejects undersized structs safely.
-		Wave3MockSDK.reset()
-		Wave3MockSDK.extensionsByProfile[101] = [
-			MockExtensionRecord(id: "ext_bounds", name: "Bounds Test")
+		let host = makeHost()
+		host.extensionsByProfile[101] = [
+			SDKExtensionInfo(id: "ext_bounds", name: "Bounds Test")
 		]
-		Wave3MockSDK.commandsByProfile[101] = [
-			MockExtensionCommandRecord(
+		host.extensionCommandsByProfile[101] = [
+			SDKExtensionCommand(
 				extensionID: "ext_bounds",
 				commandName: "_execute_action",
 				description: "Run",
@@ -2507,20 +1972,36 @@ enum ExtensionsUXTests {
 				modifiers: UInt32(RI_KEY_MOD_COMMAND | RI_KEY_MOD_SHIFT)
 			)
 		]
-		var api = Wave3MockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI(customize: { api in
+			api.profile_list_extensions = { profile, _, callback, context in
+				guard let callback, let activeHost = TestSDKHost.current else { return RI_INVALID_ARGUMENT }
+				TestSDKHostMarshaling.withCExtensionList(activeHost.extensionsByProfile[profile] ?? []) { listPtr in
+					var copy = listPtr.pointee
+					copy.item_struct_size = 16
+					withUnsafePointer(to: &copy) { callback(context, $0) }
+				}
+				return RI_OK
+			}
+			api.profile_list_extension_commands = { profile, callback, context in
+				guard let callback, let activeHost = TestSDKHost.current else { return RI_INVALID_ARGUMENT }
+				TestSDKHostMarshaling.withCExtensionCommandList(activeHost.extensionCommandsByProfile[profile] ?? []) { listPtr in
+					var copy = listPtr.pointee
+					copy.item_struct_size = 16
+					withUnsafePointer(to: &copy) { callback(context, $0) }
+				}
+				return RI_OK
+			}
+		}) { ptr in
 			let bridge = SDKBridge(api: ptr)
-			Wave3MockSDK.listExtensionsItemStructSizeOverride = 16
-			Wave3MockSDK.listCommandsItemStructSizeOverride = 16
 			let extRes = bridge.listExtensions(profile: 101)
 			let cmdRes = bridge.listExtensionCommands(profile: 101)
 			precondition(extRes.status == RI_OK && extRes.extensions.isEmpty,
 			             "Undersized ri_extension_info item_struct_size must be ignored safely")
 			precondition(cmdRes.status == RI_OK && cmdRes.commands.isEmpty,
 			             "Undersized ri_extension_command item_struct_size must be ignored safely")
-
-			Wave3MockSDK.listExtensionsItemStructSizeOverride = nil
-			Wave3MockSDK.listCommandsItemStructSizeOverride = nil
+		}
+		host.withAPI { ptr in
+			let bridge = SDKBridge(api: ptr)
 			precondition(bridge.listExtensions(profile: 101).extensions.count == 1)
 			precondition(bridge.listExtensionCommands(profile: 101).commands.count == 1)
 		}
@@ -2544,19 +2025,19 @@ enum ExtensionsUXTests {
 		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 0, charactersIgnoringModifiers: "ф") == 0x41)
 
 		// 3. Uninstall confirmation modal Return-key respects "Report abuse" checkbox state.
-		Wave3MockSDK.reset()
+		let uninstallHost = makeHost()
 		let fixture = makeTwoProfileStore()
-		var uninstallAPI = Wave3MockSDK.makeAPI()
-		withUnsafePointer(to: &uninstallAPI) { ptr in
+		uninstallHost.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
-			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			uninstallHost.emitProfileReady(p1Handle)
 
 			let returnEvent = makeKeyEvent(characters: "\r", modifiers: [], keyCode: 36)
 
 			// Case A: Checkbox checked + Return -> RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: uninstallHost,
 				profile: p1Handle,
 				requestID: 801,
 				kind: RI_EXTENSION_PROMPT_UNINSTALL,
@@ -2567,12 +2048,13 @@ enum ExtensionsUXTests {
 			precondition(coordinator.activeExtensionUninstallPromptState != nil)
 			coordinator.activeExtensionUninstallPromptState?.isCheckboxChecked = true
 			ArcModalPresenter.activeOverlay(in: coordinator.window)?.keyDown(with: returnEvent)
-			precondition(Wave3MockSDK.promptResolveCalls.last?.requestID == 801)
-			precondition(Wave3MockSDK.promptResolveCalls.last?.decision == RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION,
+			precondition(uninstallHost.extensionPromptResponses.last?.requestID == 801)
+			precondition(uninstallHost.extensionPromptResponses.last?.decision == RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION,
 			             "Return key on uninstall modal with checkbox checked must send ACCEPT_WITH_OPTION")
 
 			// Case B: Checkbox unchecked + Return -> RI_EXTENSION_PROMPT_ACCEPT
-			Wave3MockSDK.emitPromptRequested(
+			emitPromptRequested(
+				on: uninstallHost,
 				profile: p1Handle,
 				requestID: 802,
 				kind: RI_EXTENSION_PROMPT_UNINSTALL,
@@ -2582,8 +2064,8 @@ enum ExtensionsUXTests {
 			)
 			precondition(coordinator.activeExtensionUninstallPromptState?.isCheckboxChecked == false)
 			ArcModalPresenter.activeOverlay(in: coordinator.window)?.keyDown(with: returnEvent)
-			precondition(Wave3MockSDK.promptResolveCalls.last?.requestID == 802)
-			precondition(Wave3MockSDK.promptResolveCalls.last?.decision == RI_EXTENSION_PROMPT_ACCEPT)
+			precondition(uninstallHost.extensionPromptResponses.last?.requestID == 802)
+			precondition(uninstallHost.extensionPromptResponses.last?.decision == RI_EXTENSION_PROMPT_ACCEPT)
 		}
 	}
 }

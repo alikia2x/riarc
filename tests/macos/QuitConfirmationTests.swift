@@ -14,23 +14,6 @@ enum QuitConfirmationTests {
 		return (defaults, suiteName)
 	}
 
-	private static func makeMinimalSDKAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.set_event_callback = { _, _ in RI_OK }
-		api.profile_open = { _, outHandle in
-			outHandle?.pointee = 1
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.tab_close = { _ in RI_OK }
-		api.tab_create = { _, _, outHandle in
-			outHandle?.pointee = 10
-			return RI_OK
-		}
-		return api
-	}
-
 	static func testAppMenuWarnBeforeQuittingToggleAndSync() {
 		let (defaults, suiteName) = makeIsolatedDefaults()
 		defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -39,7 +22,7 @@ enum QuitConfirmationTests {
 		let previousMainMenu = NSApp.mainMenu
 		defer { NSApp.mainMenu = previousMainMenu }
 
-		var api = makeMinimalSDKAPI()
+		let host = TestSDKHost()
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0)
@@ -48,7 +31,7 @@ enum QuitConfirmationTests {
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -99,7 +82,7 @@ enum QuitConfirmationTests {
 		let prefs = BrowserPreferences(userDefaults: defaults)
 		prefs.warnBeforeQuitting = true
 
-		var api = makeMinimalSDKAPI()
+		let host = TestSDKHost()
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0)
@@ -108,7 +91,7 @@ enum QuitConfirmationTests {
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,

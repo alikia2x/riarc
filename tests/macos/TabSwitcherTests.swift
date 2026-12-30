@@ -665,165 +665,8 @@ enum TabSwitcherTests {
 
 	// MARK: - 6. Full Coordinator + ArcWindow + ArcLayoutContainerView Integration
 
-	private enum MockSwitcherSDK {
-		static var callback: ri_event_callback?
-		static var context: UnsafeMutableRawPointer?
-		static var nextHandle: ri_handle = 100
-		static var nextProfileHandle: ri_handle = 1
-		static var attached: ri_handle = 0
-		static var liveHandles: Set<ri_handle> = []
-		static var inFlightCaptureByTab: [ri_handle: (requestID: UInt64, callback: ri_capture_callback?, context: UnsafeMutableRawPointer?)] = [:]
-		static var captureEventLog: [String] = []
-		static var capturedScaleFactors: [Double] = []
-		static var completeCaptureSynchronously = false
-		static var syncCapturePNG = Data([0x89, 0x50, 0x4E, 0x47])
-
-		static func reset() {
-			callback = nil
-			context = nil
-			nextHandle = 100
-			nextProfileHandle = 1
-			attached = 0
-			liveHandles.removeAll()
-			inFlightCaptureByTab.removeAll()
-			captureEventLog.removeAll()
-			capturedScaleFactors.removeAll()
-			completeCaptureSynchronously = false
-		}
-
-		static func emit(_ type: ri_event_type, profile: ri_handle = 1, tab: ri_handle = 0, relatedTab: ri_handle = 0, url: String? = nil, code: Int32 = 0, progress: Double = 0) {
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = type
-			event.profile = profile
-			event.tab = tab
-			event.related_tab = relatedTab
-			event.code = code
-			event.progress = progress
-			if let url {
-				url.withCString { cstr in
-					event.url = cstr
-					withUnsafePointer(to: &event) { callback?(context, $0) }
-				}
-			} else {
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-		}
-
-		@discardableResult
-		static func openPopupTab(url: String, background: Bool = false) -> ri_handle {
-			let handle = nextHandle
-			nextHandle += 1
-			liveHandles.insert(handle)
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_POPUP_CREATED
-			event.profile = 1
-			event.related_tab = handle
-			event.boolean_flag = background ? 1 : 0
-			url.withCString { cstr in
-				event.url = cstr
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-			return handle
-		}
-
-		static func makeAPI() -> ri_api_v2 {
-			var api = ri_api_v2()
-			api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-			api.api_version = RI_API_VERSION_2
-			api.get_info = { out in
-				guard let out else { return RI_INVALID_ARGUMENT }
-				out.pointee.capabilities = UInt64(RI_CAP_PAGE_CAPTURE)
-				return RI_OK
-			}
-			api.set_event_callback = { cb, ctx in
-				MockSwitcherSDK.callback = cb
-				MockSwitcherSDK.context = ctx
-				return RI_OK
-			}
-			api.profile_open = { _, out in
-				let h = MockSwitcherSDK.nextProfileHandle
-				MockSwitcherSDK.nextProfileHandle += 1
-				out?.pointee = h
-				return RI_OK
-			}
-			api.profile_close = { _ in RI_OK }
-			api.omnibar_open = { _, _, _, out in
-				out?.pointee = 10
-				return RI_OK
-			}
-			api.omnibar_query = { _, _, _, _, _ in RI_OK }
-			api.omnibar_accept = { _, _, _, _, _ in RI_OK }
-			api.omnibar_cancel = { _ in RI_OK }
-			api.omnibar_close = { _ in RI_OK }
-			api.tab_create = { _, _, out in
-				let h = MockSwitcherSDK.nextHandle
-				MockSwitcherSDK.nextHandle += 1
-				MockSwitcherSDK.liveHandles.insert(h)
-				out?.pointee = h
-				return RI_OK
-			}
-			api.tab_attach = { h, _ in
-				MockSwitcherSDK.attached = h
-				return RI_OK
-			}
-			api.tab_detach = { h in
-				if MockSwitcherSDK.attached == h { MockSwitcherSDK.attached = 0 }
-				return RI_OK
-			}
-			api.tab_set_visible = { _, _ in RI_OK }
-			api.tab_focus = { _ in RI_OK }
-			api.tab_resign_focus = { _ in RI_OK }
-			api.tab_navigate = { _, _ in RI_OK }
-			api.tab_set_zoom = { _, _ in RI_OK }
-			api.tab_capture_page = { tab, reqID, opts, cb, ctx in
-				if MockSwitcherSDK.inFlightCaptureByTab[tab] != nil {
-					MockSwitcherSDK.captureEventLog.append("busy:\(reqID)")
-					return RI_BUSY
-				}
-				if let opts {
-					MockSwitcherSDK.capturedScaleFactors.append(opts.pointee.device_scale_factor)
-				}
-				MockSwitcherSDK.captureEventLog.append("start:\(reqID)")
-				if MockSwitcherSDK.completeCaptureSynchronously {
-					var result = ri_capture_result()
-					result.struct_size = UInt32(MemoryLayout<ri_capture_result>.size)
-					result.tab = tab
-					result.request_id = reqID
-					result.status = RI_OK
-					result.pixel_width = 16
-					result.pixel_height = 16
-					MockSwitcherSDK.syncCapturePNG.withUnsafeBytes { raw in
-						result.png = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
-						result.png_size = raw.count
-						withUnsafePointer(to: &result) { cb?(ctx, $0) }
-					}
-					return RI_OK
-				}
-				MockSwitcherSDK.inFlightCaptureByTab[tab] = (reqID, cb, ctx)
-				return RI_OK
-			}
-			api.tab_cancel_capture = { tab, reqID in
-				MockSwitcherSDK.captureEventLog.append("cancel:\(reqID)")
-				if let existing = MockSwitcherSDK.inFlightCaptureByTab[tab],
-				   reqID == 0 || existing.requestID == reqID {
-					MockSwitcherSDK.inFlightCaptureByTab.removeValue(forKey: tab)
-				}
-				return RI_OK
-			}
-			api.tab_close = { h in
-				MockSwitcherSDK.liveHandles.remove(h)
-				MockSwitcherSDK.inFlightCaptureByTab.removeValue(forKey: h)
-				if MockSwitcherSDK.attached == h { MockSwitcherSDK.attached = 0 }
-				return RI_OK
-			}
-			return api
-		}
-	}
-
 	private static func testCoordinatorCtrlTabEndToEndSemantics() {
-		MockSwitcherSDK.reset()
+		let host = TestSDKHost(capabilities: UInt64(RI_CAP_PAGE_CAPTURE))
 		let clock = FakeClock()
 		let suiteName = "com.riarc.tests.tabswitcher.\(UUID().uuidString)"
 		let defaults = UserDefaults(suiteName: suiteName)!
@@ -832,9 +675,8 @@ enum TabSwitcherTests {
 
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
-		var api = MockSwitcherSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { apiPtr in
+		host.withAPI { apiPtr in
 			let coordinator = BrowserSessionCoordinator(
 				api: apiPtr,
 				store: store,
@@ -849,13 +691,14 @@ enum TabSwitcherTests {
 			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1280, height: 820)
 			coordinator.layout.layoutSubtreeIfNeeded()
 
-			MockSwitcherSDK.emit(RI_PROFILE_READY)
+			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
+			host.emitProfileReady(profileHandle)
 
 			// Open 6 tabs: T0, T1, T2, T3, T4, T5.
 			var tabIDs: [UUID] = []
 			var handlesByID: [UUID: ri_handle] = [:]
 			for i in 0..<6 {
-				let handle = MockSwitcherSDK.openPopupTab(url: "https://site\(i).example.com")
+				let handle = host.emitPopupCreated(profile: profileHandle, url: "https://site\(i).example.com")
 				let itemID = coordinator.state.tabRuntime.itemID(forHandle: handle)!
 				tabIDs.append(itemID)
 				handlesByID[itemID] = handle
@@ -951,7 +794,13 @@ enum TabSwitcherTests {
 			let thumb = TabPreviewCache.makeThumbnail(fromPNGData: makePNG(width: 320, height: 240, color: .systemOrange))!
 			coordinator.tabPreviewCache.store(thumb, for: tabIDs[4], url: "https://site4.example.com")
 			precondition(coordinator.tabPreviewCache.image(for: tabIDs[4]) != nil)
-			MockSwitcherSDK.emit(RI_NAVIGATION_FINISHED, tab: handlesByID[tabIDs[4]]!, url: "https://site4.example.com/updated", code: 0)
+			host.emit(
+				RI_NAVIGATION_FINISHED,
+				profile: profileHandle,
+				tab: handlesByID[tabIDs[4]]!,
+				code: 0,
+				url: "https://site4.example.com/updated"
+			)
 			precondition(coordinator.tabPreviewCache.image(for: tabIDs[4]) == nil,
 			             "navigating to a new URL must invalidate stale cached preview thumbnail")
 			let activeSpaceID = coordinator.activeSpace!.id
@@ -991,7 +840,7 @@ enum TabSwitcherTests {
 	// MARK: - 7. Missed flagsChanged Un-Wedging & Ctrl+` Backward Stepping
 
 	private static func testMissedFlagsChangedUnwedgingAndCtrlGraveBackwardStepping() {
-		MockSwitcherSDK.reset()
+		let host = TestSDKHost(capabilities: UInt64(RI_CAP_PAGE_CAPTURE))
 		let clock = FakeClock()
 		var controlHeld = true
 		let suiteName = "com.riarc.tests.tabswitcher.unwedge.\(UUID().uuidString)"
@@ -1001,9 +850,8 @@ enum TabSwitcherTests {
 
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
-		var api = MockSwitcherSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { apiPtr in
+		host.withAPI { apiPtr in
 			let coordinator = BrowserSessionCoordinator(
 				api: apiPtr,
 				store: store,
@@ -1014,11 +862,12 @@ enum TabSwitcherTests {
 				tabSwitcherControlKeyPressed: { controlHeld }
 			)
 			defer { coordinator.stop() }
-			MockSwitcherSDK.emit(RI_PROFILE_READY)
+			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
+			host.emitProfileReady(profileHandle)
 
 			var tabIDs: [UUID] = []
 			for i in 0..<4 {
-				let handle = MockSwitcherSDK.openPopupTab(url: "https://unwedge\(i).example.com")
+				let handle = host.emitPopupCreated(profile: profileHandle, url: "https://unwedge\(i).example.com")
 				tabIDs.append(coordinator.state.tabRuntime.itemID(forHandle: handle)!)
 			}
 			// Activation order: T0 -> T1 -> T2 -> T3 (MRU = [T3, T2, T1, T0]).
@@ -1071,29 +920,66 @@ enum TabSwitcherTests {
 	// MARK: - 8. Thumbnail Capture Priority, Sync Completion, Scale Factor & Zoom Invalidation
 
 	private static func testThumbnailCapturePrioritySyncCompletionScaleAndZoomInvalidation() {
-		MockSwitcherSDK.reset()
+		let host = TestSDKHost(capabilities: UInt64(RI_CAP_PAGE_CAPTURE))
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
-		var api = MockSwitcherSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { apiPtr in
+		var inFlightCaptureByTab: [ri_handle: TestSDKHost.PendingCaptureCallback] = [:]
+		var captureEventLog: [String] = []
+		var capturedScaleFactors: [Double] = []
+		var completeCaptureSynchronously = false
+		let syncCapturePNG = Data([0x89, 0x50, 0x4E, 0x47])
+
+		host.onTabCapturePage = { call, cb, ctx in
+			if inFlightCaptureByTab[call.tab] != nil {
+				captureEventLog.append("busy:\(call.requestID)")
+				return RI_BUSY
+			}
+			capturedScaleFactors.append(call.deviceScaleFactor)
+			captureEventLog.append("start:\(call.requestID)")
+			if let cb {
+				let pending = TestSDKHost.PendingCaptureCallback(
+					tab: call.tab,
+					requestID: call.requestID,
+					callback: cb,
+					context: ctx
+				)
+				if completeCaptureSynchronously {
+					host.completeCapture(pending, status: RI_OK, pngData: syncCapturePNG, pixelWidth: 16, pixelHeight: 16)
+					return RI_OK
+				}
+				inFlightCaptureByTab[call.tab] = pending
+			}
+			return RI_OK
+		}
+		host.onTabCancelCapture = { call in
+			captureEventLog.append("cancel:\(call.requestID)")
+			if let existing = inFlightCaptureByTab[call.tab],
+			   call.requestID == 0 || existing.requestID == call.requestID {
+				inFlightCaptureByTab.removeValue(forKey: call.tab)
+			}
+			return RI_OK
+		}
+
+		host.withAPI { apiPtr in
 			let coordinator = BrowserSessionCoordinator(
 				api: apiPtr,
 				store: store,
 				showWindow: false
 			)
 			defer { coordinator.stop() }
-			MockSwitcherSDK.emit(RI_PROFILE_READY)
+			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
+			host.emitProfileReady(profileHandle)
 
-			let handle = MockSwitcherSDK.openPopupTab(url: "https://capture.example.com")
+			let handle = host.emitPopupCreated(profile: profileHandle, url: "https://capture.example.com")
 			let itemID = coordinator.state.tabRuntime.itemID(forHandle: handle)!
 			coordinator.activateItem(itemID)
 
 			// 1. Background thumbnail capture uses window.backingScaleFactor and tracks requestID per tab.
 			coordinator.captureActiveTabThumbnailIfNeeded(forceRefresh: true, requireVisibleWindow: false)
 			let expectedScale = Double(coordinator.window.backingScaleFactor > 0 ? coordinator.window.backingScaleFactor : 1.0)
-			precondition(MockSwitcherSDK.capturedScaleFactors.first == expectedScale,
-			             "thumbnail capture must use window.backingScaleFactor (\(expectedScale)), got \(MockSwitcherSDK.capturedScaleFactors)")
+			precondition(capturedScaleFactors.first == expectedScale,
+			             "thumbnail capture must use window.backingScaleFactor (\(expectedScale)), got \(capturedScaleFactors)")
 			guard let bgRequestID = coordinator.state.tabRuntime.runtime(forHandle: handle)?.backgroundThumbnailCaptureRequestID else {
 				preconditionFailure("in-flight background thumbnail requestID must be tracked per tab")
 			}
@@ -1103,28 +989,19 @@ enum TabSwitcherTests {
 			precondition(userCapture.status == RI_OK,
 			             "user-triggered Page Capture must cancel background thumbnail first to prevent RI_BUSY (got \(userCapture.status.rawValue))")
 			precondition(coordinator.state.tabRuntime.runtime(forHandle: handle)?.backgroundThumbnailCaptureRequestID == nil)
-			precondition(MockSwitcherSDK.captureEventLog == ["start:\(bgRequestID)", "cancel:\(bgRequestID)", "start:\(userCapture.requestID)"],
-			             "expected cancel before user capture start, got \(MockSwitcherSDK.captureEventLog)")
+			precondition(captureEventLog == ["start:\(bgRequestID)", "cancel:\(bgRequestID)", "start:\(userCapture.requestID)"],
+			             "expected cancel before user capture start, got \(captureEventLog)")
 			precondition(coordinator.state.isCapturingPage,
 			             "async in-flight user capture must mark isCapturingPage true")
 
 			// Complete the async user capture cleanly.
-			if let pending = MockSwitcherSDK.inFlightCaptureByTab.removeValue(forKey: handle) {
-				var cResult = ri_capture_result()
-				cResult.struct_size = UInt32(MemoryLayout<ri_capture_result>.size)
-				cResult.tab = handle
-				cResult.request_id = pending.requestID
-				cResult.status = RI_OK
-				MockSwitcherSDK.syncCapturePNG.withUnsafeBytes { raw in
-					cResult.png = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
-					cResult.png_size = raw.count
-					withUnsafePointer(to: &cResult) { pending.callback?(pending.context, $0) }
-				}
+			if let pending = inFlightCaptureByTab.removeValue(forKey: handle) {
+				host.completeCapture(pending, status: RI_OK, pngData: syncCapturePNG)
 			}
 			precondition(!coordinator.state.isCapturingPage && coordinator.activeUserCaptureRequestIDs.isEmpty)
 
 			// 3. Synchronous user capture completion must NEVER leave state.isCapturingPage stuck true.
-			MockSwitcherSDK.completeCaptureSynchronously = true
+			completeCaptureSynchronously = true
 			var syncCallbackCount = 0
 			let syncResult = coordinator.captureActiveTabPage(.viewport) { result in
 				syncCallbackCount += 1
@@ -1133,13 +1010,18 @@ enum TabSwitcherTests {
 			precondition(syncResult.status == RI_OK && syncCallbackCount == 1)
 			precondition(!coordinator.state.isCapturingPage && coordinator.activeUserCaptureRequestIDs.isEmpty,
 			             "synchronous capture completion must not leave activeUserCaptureRequestIDs populated or isCapturingPage stuck true")
-			MockSwitcherSDK.completeCaptureSynchronously = false
+			completeCaptureSynchronously = false
 
 			// 4. Page zoom changes (both RI_ZOOM_CHANGED and setZoomActiveTab) invalidate cached thumbnails.
 			let sampleThumb = TabPreviewCache.makeThumbnail(fromPNGData: makePNG(width: 320, height: 240, color: .systemBlue))!
 			coordinator.tabPreviewCache.store(sampleThumb, for: itemID, url: "https://capture.example.com")
 			precondition(coordinator.tabPreviewCache.image(for: itemID) != nil)
-			MockSwitcherSDK.emit(RI_ZOOM_CHANGED, tab: handle, progress: 1.25)
+			host.emitEvent { event in
+				event.type = RI_ZOOM_CHANGED
+				event.profile = profileHandle
+				event.tab = handle
+				event.progress = 1.25
+			}
 			precondition(coordinator.tabPreviewCache.image(for: itemID) == nil,
 			             "RI_ZOOM_CHANGED must invalidate cached tab preview thumbnail")
 
@@ -1153,27 +1035,27 @@ enum TabSwitcherTests {
 	// MARK: - 9. Fallback Activations Record MRU (deleteFolder, moveFavoriteToProfile, applyMoveUndoRedo)
 
 	private static func testFallbackActivationsRecordMRUInDeleteFolderMoveFavoriteAndUndo() {
-		MockSwitcherSDK.reset()
+		let host = TestSDKHost(capabilities: UInt64(RI_CAP_PAGE_CAPTURE))
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
-		var api = MockSwitcherSDK.makeAPI()
 
-		withUnsafePointer(to: &api) { apiPtr in
+		host.withAPI { apiPtr in
 			let coordinator = BrowserSessionCoordinator(
 				api: apiPtr,
 				store: store,
 				showWindow: false
 			)
 			defer { coordinator.stop() }
-			MockSwitcherSDK.emit(RI_PROFILE_READY)
+			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
+			host.emitProfileReady(profileHandle)
 
 			let spaceA = coordinator.activeSpace!
 
 			// 1. deleteFolder fallback activation records nextLive in Space MRU and purges deleted descendants.
 			let folder = try! coordinator.createFolder(title: "Docs", spaceID: spaceA.id)
-			let hFallback = MockSwitcherSDK.openPopupTab(url: "https://fallback.example.com")
+			let hFallback = host.emitPopupCreated(profile: profileHandle, url: "https://fallback.example.com")
 			let fallbackID = coordinator.state.tabRuntime.itemID(forHandle: hFallback)!
-			let hInFolder = MockSwitcherSDK.openPopupTab(url: "https://infolder.example.com")
+			let hInFolder = host.emitPopupCreated(profile: profileHandle, url: "https://infolder.example.com")
 			let inFolderID = coordinator.state.tabRuntime.itemID(forHandle: hInFolder)!
 			coordinator.pinItem(inFolderID, parentFolderID: folder.id, index: 0)
 			coordinator.activateItem(inFolderID)
@@ -1191,7 +1073,7 @@ enum TabSwitcherTests {
 
 			// 2. moveFavoriteToProfile fallback activation records nextLive in Space MRU.
 			let profileB = try! coordinator.createProfile(name: "Work")
-			let hFav = MockSwitcherSDK.openPopupTab(url: "https://fav.example.com")
+			let hFav = host.emitPopupCreated(profile: profileHandle, url: "https://fav.example.com")
 			let favID = coordinator.state.tabRuntime.itemID(forHandle: hFav)!
 			coordinator.promoteToFavorite(favID, index: 0)
 			coordinator.activateItem(favID)

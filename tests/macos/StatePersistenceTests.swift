@@ -1,8 +1,8 @@
 import AppKit
 import Foundation
 
-private enum PersistenceMockSDK {
-	struct SearchEngineCall: Equatable {
+enum StatePersistenceTests {
+	private struct SearchEngineCall: Equatable {
 		let profile: ri_handle
 		let shortName: String
 		let keyword: String
@@ -10,117 +10,6 @@ private enum PersistenceMockSDK {
 		let setAsDefault: Int32
 	}
 
-	static var nextHandle: ri_handle = 100
-	static var eventCallback: ri_event_callback?
-	static var eventContext: UnsafeMutableRawPointer?
-	static var quitCount = 0
-	static var mutedStateByTab: [ri_handle: Int32] = [:]
-	static var mutedCalls: [(tab: ri_handle, muted: Int32)] = []
-	static var searchEngineCalls: [SearchEngineCall] = []
-
-	static func reset() {
-		nextHandle = 100
-		eventCallback = nil
-		eventContext = nil
-		quitCount = 0
-		mutedStateByTab.removeAll()
-		mutedCalls.removeAll()
-		searchEngineCalls.removeAll()
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.api_version = RI_API_VERSION_2
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.set_event_callback = { callback, context in
-			PersistenceMockSDK.eventCallback = callback
-			PersistenceMockSDK.eventContext = context
-			return RI_OK
-		}
-		api.profile_open = { _, outHandle in
-			guard let outHandle else { return RI_INVALID_ARGUMENT }
-			let handle = PersistenceMockSDK.nextHandle
-			PersistenceMockSDK.nextHandle += 1
-			outHandle.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.tab_create = { _, _, outHandle in
-			guard let outHandle else { return RI_INVALID_ARGUMENT }
-			let handle = PersistenceMockSDK.nextHandle
-			PersistenceMockSDK.nextHandle += 1
-			outHandle.pointee = handle
-			return RI_OK
-		}
-		api.tab_navigate = { _, _ in RI_OK }
-		api.tab_close = { _ in RI_OK }
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_resign_focus = { _ in RI_OK }
-		api.tab_is_muted = { tab, outMuted in
-			guard let outMuted else { return RI_INVALID_ARGUMENT }
-			outMuted.pointee = PersistenceMockSDK.mutedStateByTab[tab] ?? 0
-			return RI_OK
-		}
-		api.tab_set_muted = { tab, muted in
-			PersistenceMockSDK.mutedStateByTab[tab] = muted
-			PersistenceMockSDK.mutedCalls.append((tab: tab, muted: muted))
-			return RI_OK
-		}
-		api.request_quit = {
-			PersistenceMockSDK.quitCount += 1
-			return RI_OK
-		}
-		api.omnibar_open = { _, _, _, outHandle in
-			guard let outHandle else { return RI_INVALID_ARGUMENT }
-			let handle = PersistenceMockSDK.nextHandle
-			PersistenceMockSDK.nextHandle += 1
-			outHandle.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_query = { _, _, _, _, _ in RI_OK }
-		api.omnibar_accept = { _, _, _, _, _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.omnibar_close = { _ in RI_OK }
-		api.profile_import_search_engines = { profile, requestID, entries, count, cb, ctx in
-			if let entries, count > 0 {
-				for index in 0..<count {
-					let entry = entries[index]
-					PersistenceMockSDK.searchEngineCalls.append(
-						PersistenceMockSDK.SearchEngineCall(
-							profile: profile,
-							shortName: entry.short_name.map { String(cString: $0) } ?? "",
-							keyword: entry.keyword.map { String(cString: $0) } ?? "",
-							searchURL: entry.search_url.map { String(cString: $0) } ?? "",
-							setAsDefault: entry.set_as_default
-						)
-					)
-				}
-			}
-			var result = ri_import_result()
-			result.struct_size = UInt32(MemoryLayout<ri_import_result>.size)
-			result.profile = profile
-			result.request_id = requestID
-			result.status = RI_OK
-			result.imported_count = UInt32(count)
-			withUnsafePointer(to: &result) { cb?(ctx, $0) }
-			return RI_OK
-		}
-		return api
-	}
-
-	static func emitProfileReady(_ profile: ri_handle) {
-		var event = ri_event()
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = Int32(RI_OK.rawValue)
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-	}
-}
-
-enum StatePersistenceTests {
 	static func runAll() {
 		testSidebarWidthAndCollapsedRoundTrip()
 		testWindowFrameZoomAndStayOnTopRoundTrip()
@@ -179,16 +68,15 @@ enum StatePersistenceTests {
 		withIsolatedDefaults { suiteName, defaults in
 			withTempDatabase { dbURL in
 				let (profile, _, _) = try! seedWorkspace(at: dbURL)
-				PersistenceMockSDK.reset()
-				var api = PersistenceMockSDK.makeAPI()
+				let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 
-				withUnsafePointer(to: &api) { ptr in
+				host.withAPI { ptr in
 					// 1. Resize programmatically (clamping low/high/NaN) and drag-resize in docked mode.
 					let prefs1 = BrowserPreferences(userDefaults: defaults)
 					let store1 = try! WorkspaceStore(databaseURL: dbURL)
 					let c1 = BrowserSessionCoordinator(api: ptr, store: store1, showWindow: false, preferences: prefs1)
 					let profileHandle1 = c1.profileHandle(for: profile.id)!
-					PersistenceMockSDK.emitProfileReady(profileHandle1)
+					host.emitProfileReady(profileHandle1)
 					precondition(c1.layout.presentation.pinned == true)
 					precondition(c1.layout.presentation.width == SidebarPresentation.defaultWidth)
 
@@ -219,7 +107,7 @@ enum StatePersistenceTests {
 					let store2 = try! WorkspaceStore(databaseURL: dbURL)
 					let c2 = BrowserSessionCoordinator(api: ptr, store: store2, showWindow: false, preferences: prefs2)
 					let profileHandle2 = c2.profileHandle(for: profile.id)!
-					PersistenceMockSDK.emitProfileReady(profileHandle2)
+					host.emitProfileReady(profileHandle2)
 					precondition(c2.layout.presentation.pinned == false, "Collapsed/floating state must persist across restart")
 					precondition(c2.layout.presentation.visible == false, "Floating sidebar with active tab must start collapsed")
 					precondition(c2.layout.presentation.width == SidebarPresentation.defaultWidth + 65)
@@ -247,10 +135,9 @@ enum StatePersistenceTests {
 		withIsolatedDefaults { suiteName, defaults in
 			withTempDatabase { dbURL in
 				_ = try! seedWorkspace(at: dbURL)
-				PersistenceMockSDK.reset()
-				var api = PersistenceMockSDK.makeAPI()
+				let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 
-				withUnsafePointer(to: &api) { ptr in
+				host.withAPI { ptr in
 					let prefs1 = BrowserPreferences(userDefaults: defaults)
 					let store1 = try! WorkspaceStore(databaseURL: dbURL)
 					let c1 = BrowserSessionCoordinator(api: ptr, store: store1, showWindow: false, preferences: prefs1)
@@ -351,10 +238,9 @@ enum StatePersistenceTests {
 			withTempDatabase { dbURL in
 				let (profile, _, maybeTab) = try! seedWorkspace(at: dbURL, activeTabURL: "https://audio.example/stream")
 				let tab = maybeTab!
-				PersistenceMockSDK.reset()
-				var api = PersistenceMockSDK.makeAPI()
+				let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 
-				withUnsafePointer(to: &api) { ptr in
+				host.withAPI { ptr in
 					// 1. Mute active tab -> persists to SQLite.
 					let c1 = BrowserSessionCoordinator(
 						api: ptr,
@@ -362,7 +248,7 @@ enum StatePersistenceTests {
 						showWindow: false,
 						preferences: BrowserPreferences(userDefaults: defaults)
 					)
-					PersistenceMockSDK.emitProfileReady(c1.profileHandle(for: profile.id)!)
+					host.emitProfileReady(c1.profileHandle(for: profile.id)!)
 					let handle1 = c1.liveHandle(for: tab.id)!
 					c1.toggleMuteItem(tab.id)
 					precondition(c1.state.item(for: tab.id)?.isMuted == true)
@@ -376,7 +262,6 @@ enum StatePersistenceTests {
 					c1.stop()
 
 					// 2. Restart -> muted sleeping tab loads muted and applies mute to Chromium on wake.
-					PersistenceMockSDK.mutedCalls.removeAll()
 					let c2 = BrowserSessionCoordinator(
 						api: ptr,
 						store: try! WorkspaceStore(databaseURL: dbURL),
@@ -385,9 +270,9 @@ enum StatePersistenceTests {
 					)
 					precondition(c2.state.item(for: tab.id)?.isMuted == true)
 					precondition(c2.sidebarView.model.node(for: tab.id)?.isMuted == true)
-					PersistenceMockSDK.emitProfileReady(c2.profileHandle(for: profile.id)!)
+					host.emitProfileReady(c2.profileHandle(for: profile.id)!)
 					let handle2 = c2.liveHandle(for: tab.id)!
-					precondition(PersistenceMockSDK.mutedCalls.contains { $0.tab == handle2 && $0.muted == 1 },
+					precondition(host.mutedTabs.contains(handle2),
 					             "Waking a muted tab after restart must apply mute to the SDK tab handle")
 					precondition(c2.runtimeState(for: tab.id)?.isMuted == true)
 
@@ -443,10 +328,9 @@ enum StatePersistenceTests {
 				try! setupStore.insertItem(blankTab)
 				setupStore.close()
 
-				PersistenceMockSDK.reset()
-				var api = PersistenceMockSDK.makeAPI()
+				let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 
-				withUnsafePointer(to: &api) { ptr in
+				host.withAPI { ptr in
 					let prefs1 = BrowserPreferences(userDefaults: defaults)
 					let c1 = BrowserSessionCoordinator(
 						api: ptr,
@@ -454,7 +338,7 @@ enum StatePersistenceTests {
 						showWindow: false,
 						preferences: prefs1
 					)
-					PersistenceMockSDK.emitProfileReady(c1.profileHandle(for: profile.id)!)
+					host.emitProfileReady(c1.profileHandle(for: profile.id)!)
 					c1.toggleDeveloperModeForActiveScope()
 					precondition(c1.isDeveloperModeEnabledForActiveTab() == true)
 					precondition(prefs1.developerModeEnabledOrigins == ["https://dev.example"])
@@ -474,7 +358,7 @@ enum StatePersistenceTests {
 						showWindow: false,
 						preferences: prefs2
 					)
-					PersistenceMockSDK.emitProfileReady(c2.profileHandle(for: profile.id)!)
+					host.emitProfileReady(c2.profileHandle(for: profile.id)!)
 					c2.activateItem(tabSameOrigin.id)
 					precondition(c2.isDeveloperModeEnabledForActiveTab() == true,
 					             "Developer Mode must persist per-origin across restart")
@@ -501,10 +385,39 @@ enum StatePersistenceTests {
 		withIsolatedDefaults { suiteName, defaults in
 			withTempDatabase { dbURL in
 				let (profile, _, _) = try! seedWorkspace(at: dbURL)
-				PersistenceMockSDK.reset()
-				var api = PersistenceMockSDK.makeAPI()
+				let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
+				var searchEngineCalls: [SearchEngineCall] = []
+				host.onImportSearchEngines = { profile, requestID, entries, count, cb, ctx in
+					if let entries, count > 0 {
+						for index in 0..<count {
+							let entry = entries[index]
+							searchEngineCalls.append(
+								SearchEngineCall(
+									profile: profile,
+									shortName: entry.short_name.map { String(cString: $0) } ?? "",
+									keyword: entry.keyword.map { String(cString: $0) } ?? "",
+									searchURL: entry.search_url.map { String(cString: $0) } ?? "",
+									setAsDefault: entry.set_as_default
+								)
+							)
+						}
+					}
+					if let cb {
+						host.completeImport(
+							TestSDKHost.PendingImportCallback(
+								profile: profile,
+								requestID: requestID,
+								callback: cb,
+								context: ctx
+							),
+							status: RI_OK,
+							importedCount: UInt32(count)
+						)
+					}
+					return RI_OK
+				}
 
-				withUnsafePointer(to: &api) { ptr in
+				host.withAPI { ptr in
 					let prefs1 = BrowserPreferences(userDefaults: defaults)
 					prefs1.searchEnginePreset = .duckDuckGo
 					let c1 = BrowserSessionCoordinator(
@@ -514,10 +427,10 @@ enum StatePersistenceTests {
 						preferences: prefs1
 					)
 					let profileHandle1 = c1.profileHandle(for: profile.id)!
-					PersistenceMockSDK.emitProfileReady(profileHandle1)
-					precondition(PersistenceMockSDK.searchEngineCalls.count == 1)
+					host.emitProfileReady(profileHandle1)
+					precondition(searchEngineCalls.count == 1)
 					precondition(
-						PersistenceMockSDK.searchEngineCalls[0] == PersistenceMockSDK.SearchEngineCall(
+						searchEngineCalls[0] == SearchEngineCall(
 							profile: profileHandle1,
 							shortName: "DuckDuckGo",
 							keyword: "duckduckgo.com",
@@ -528,27 +441,27 @@ enum StatePersistenceTests {
 
 					// Unrelated preference change must not re-sync search engine.
 					prefs1.showFullURLInToolbar.toggle()
-					precondition(PersistenceMockSDK.searchEngineCalls.count == 1)
+					precondition(searchEngineCalls.count == 1)
 
 					// Changing preset syncs immediately.
 					prefs1.searchEnginePreset = .kagi
-					precondition(PersistenceMockSDK.searchEngineCalls.count == 2)
-					precondition(PersistenceMockSDK.searchEngineCalls[1].keyword == "kagi.com")
-					precondition(PersistenceMockSDK.searchEngineCalls[1].setAsDefault == 1)
+					precondition(searchEngineCalls.count == 2)
+					precondition(searchEngineCalls[1].keyword == "kagi.com")
+					precondition(searchEngineCalls[1].setAsDefault == 1)
 
 					// Two custom URLs on the same host receive distinct keywords.
 					prefs1.customSearchEngineURL = "https://search.example/v1?q=%s"
 					prefs1.searchEnginePreset = .custom
-					let customCall1 = PersistenceMockSDK.searchEngineCalls.last!
+					let customCall1 = searchEngineCalls.last!
 					precondition(customCall1.searchURL == "https://search.example/v1?q={searchTerms}")
 					prefs1.customSearchEngineURL = "https://search.example/v2?q=%s"
-					let customCall2 = PersistenceMockSDK.searchEngineCalls.last!
+					let customCall2 = searchEngineCalls.last!
 					precondition(customCall2.searchURL == "https://search.example/v2?q={searchTerms}")
 					precondition(customCall1.keyword != customCall2.keyword)
 					c1.stop()
 
 					// Restart re-syncs persisted custom search engine on profile ready.
-					PersistenceMockSDK.searchEngineCalls.removeAll()
+					searchEngineCalls.removeAll()
 					let prefs2 = BrowserPreferences(userDefaults: UserDefaults(suiteName: suiteName)!)
 					precondition(prefs2.searchEnginePreset == .custom)
 					precondition(prefs2.customSearchEngineURL == "https://search.example/v2?q=%s")
@@ -559,10 +472,10 @@ enum StatePersistenceTests {
 						preferences: prefs2
 					)
 					let profileHandle2 = c2.profileHandle(for: profile.id)!
-					PersistenceMockSDK.emitProfileReady(profileHandle2)
-					precondition(PersistenceMockSDK.searchEngineCalls.count == 1)
-					precondition(PersistenceMockSDK.searchEngineCalls[0].searchURL == "https://search.example/v2?q={searchTerms}")
-					precondition(PersistenceMockSDK.searchEngineCalls[0].setAsDefault == 1)
+					host.emitProfileReady(profileHandle2)
+					precondition(searchEngineCalls.count == 1)
+					precondition(searchEngineCalls[0].searchURL == "https://search.example/v2?q={searchTerms}")
+					precondition(searchEngineCalls[0].setAsDefault == 1)
 					c2.stop()
 				}
 			}
@@ -573,38 +486,23 @@ enum StatePersistenceTests {
 		withIsolatedDefaults { _, defaults in
 			withTempDatabase { dbURL in
 				let (profile, _, _) = try! seedWorkspace(at: dbURL)
-				PersistenceMockSDK.reset()
-				var api = PersistenceMockSDK.makeAPI()
-
-				DeferredSearchSyncMock.reset()
-				api.profile_import_search_engines = { profile, requestID, entries, count, cb, ctx in
-					if let entries, count > 0 {
-						for index in 0..<count {
-							let entry = entries[index]
-							PersistenceMockSDK.searchEngineCalls.append(
-								PersistenceMockSDK.SearchEngineCall(
-									profile: profile,
-									shortName: entry.short_name.map { String(cString: $0) } ?? "",
-									keyword: entry.keyword.map { String(cString: $0) } ?? "",
-									searchURL: entry.search_url.map { String(cString: $0) } ?? "",
-									setAsDefault: entry.set_as_default
-								)
+				let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
+				var pendingSearchSyncs: [TestSDKHost.PendingImportCallback] = []
+				host.onImportSearchEngines = { profile, requestID, _, _, cb, ctx in
+					if let cb {
+						pendingSearchSyncs.append(
+							TestSDKHost.PendingImportCallback(
+								profile: profile,
+								requestID: requestID,
+								callback: cb,
+								context: ctx
 							)
-						}
+						)
 					}
-					DeferredSearchSyncMock.searchCalls.append(
-						DeferredSearchSyncMock.Call(profile: profile, requestID: requestID, callback: cb, context: ctx)
-					)
-					return RI_OK
-				}
-				api.profile_import_history = { profile, requestID, _, _, cb, ctx in
-					DeferredSearchSyncMock.historyCalls.append(
-						DeferredSearchSyncMock.Call(profile: profile, requestID: requestID, callback: cb, context: ctx)
-					)
 					return RI_OK
 				}
 
-				withUnsafePointer(to: &api) { ptr in
+				host.withAPI { ptr in
 					let prefs = BrowserPreferences(userDefaults: defaults)
 					prefs.searchEnginePreset = .duckDuckGo
 					let c = BrowserSessionCoordinator(
@@ -614,10 +512,10 @@ enum StatePersistenceTests {
 						preferences: prefs
 					)
 					let profileHandle = c.profileHandle(for: profile.id)!
-					PersistenceMockSDK.emitProfileReady(profileHandle)
+					host.emitProfileReady(profileHandle)
 
-					precondition(DeferredSearchSyncMock.searchCalls.count == 1)
-					let firstSync = DeferredSearchSyncMock.searchCalls[0]
+					precondition(pendingSearchSyncs.count == 1)
+					let firstSync = pendingSearchSyncs[0]
 					precondition(firstSync.requestID >= (UInt64(1) << 63),
 					             "Search engine sync must allocate request IDs in disjoint range")
 
@@ -639,7 +537,7 @@ enum StatePersistenceTests {
 					) { result in
 						importResultStatus = result.status
 					}
-					precondition(DeferredSearchSyncMock.historyCalls.count == 1)
+					precondition(host.importBatchCalls.filter { $0.kind == .history }.count == 1)
 
 					// Cancelling the browser import must NOT cancel the search engine sync.
 					c.sdkBridge.cancelPendingImport(requestID: firstSync.requestID)
@@ -649,31 +547,31 @@ enum StatePersistenceTests {
 					             "Search engine sync must not record success before async completion")
 
 					// Failure completion leaves sync retryable for the same spec.
-					DeferredSearchSyncMock.complete(firstSync, status: RI_FAILED)
+					host.completeImport(firstSync, status: RI_FAILED, importedCount: 0)
 					precondition(c.lastSyncedSearchEngineByProfileID[profile.id] == nil,
 					             "Failed search engine sync must not record last synced spec")
 
 					c.syncSearchEngineToProfile(profileID: profile.id, profileHandle: profileHandle)
-					precondition(DeferredSearchSyncMock.searchCalls.count == 2,
+					precondition(pendingSearchSyncs.count == 2,
 					             "Failed search engine sync must allow subsequent retry")
-					let secondSync = DeferredSearchSyncMock.searchCalls[1]
+					let secondSync = pendingSearchSyncs[1]
 
 					// Cancelled completion also leaves sync retryable.
-					DeferredSearchSyncMock.complete(secondSync, status: RI_CANCELLED)
+					host.completeImport(secondSync, status: RI_CANCELLED, importedCount: 0)
 					precondition(c.lastSyncedSearchEngineByProfileID[profile.id] == nil,
 					             "Cancelled search engine sync must not record last synced spec")
 
 					c.syncSearchEngineToProfile(profileID: profile.id, profileHandle: profileHandle)
-					precondition(DeferredSearchSyncMock.searchCalls.count == 3,
+					precondition(pendingSearchSyncs.count == 3,
 					             "Cancelled search engine sync must allow subsequent retry")
-					let thirdSync = DeferredSearchSyncMock.searchCalls[2]
+					let thirdSync = pendingSearchSyncs[2]
 
 					// Successful completion records spec and deduplicates future calls.
-					DeferredSearchSyncMock.complete(thirdSync, status: RI_OK)
+					host.completeImport(thirdSync, status: RI_OK, importedCount: 1)
 					precondition(c.lastSyncedSearchEngineByProfileID[profile.id] == prefs.searchEngineSyncSpec,
 					             "OK search engine sync completion must record last synced spec")
 					c.syncSearchEngineToProfile(profileID: profile.id, profileHandle: profileHandle)
-					precondition(DeferredSearchSyncMock.searchCalls.count == 3,
+					precondition(pendingSearchSyncs.count == 3,
 					             "Succeeded search engine sync must deduplicate identical spec")
 
 					c.stop()
@@ -686,10 +584,9 @@ enum StatePersistenceTests {
 		withIsolatedDefaults { _, defaults in
 			withTempDatabase { dbURL in
 				_ = try! seedWorkspace(at: dbURL)
-				PersistenceMockSDK.reset()
-				var api = PersistenceMockSDK.makeAPI()
+				let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 
-				withUnsafePointer(to: &api) { ptr in
+				host.withAPI { ptr in
 					let prefs = BrowserPreferences(userDefaults: defaults)
 					let unzoomed = "200 200 900 640 0 0 1440 900 "
 					prefs.setWindowFrameDescriptor(unzoomed)
@@ -798,10 +695,9 @@ enum StatePersistenceTests {
 		withIsolatedDefaults { _, defaults in
 			withTempDatabase { dbURL in
 				_ = try! seedWorkspace(at: dbURL)
-				PersistenceMockSDK.reset()
-				var api = PersistenceMockSDK.makeAPI()
+				let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 
-				withUnsafePointer(to: &api) { ptr in
+				host.withAPI { ptr in
 					let prefs = BrowserPreferences(userDefaults: defaults)
 					prefs.warnBeforeQuitting = true
 					let c = BrowserSessionCoordinator(
@@ -812,7 +708,7 @@ enum StatePersistenceTests {
 					)
 					let shouldClose1 = c.windowShouldClose(c.window)
 					precondition(shouldClose1 == false)
-					precondition(PersistenceMockSDK.quitCount == 0,
+					precondition(host.quitRequestCount == 0,
 					             "Closing window with warnBeforeQuitting enabled must not quit silently")
 					precondition(ArcModalPresenter.activeModalID(in: c.window) == .quitConfirmation,
 					             "Closing window with warnBeforeQuitting enabled must present quit confirmation modal")
@@ -821,7 +717,7 @@ enum StatePersistenceTests {
 					prefs.warnBeforeQuitting = false
 					let shouldClose2 = c.windowShouldClose(c.window)
 					precondition(shouldClose2 == false)
-					precondition(PersistenceMockSDK.quitCount == 1,
+					precondition(host.quitRequestCount == 1,
 					             "Closing window with warnBeforeQuitting disabled must quit immediately")
 					c.stop()
 				}
@@ -835,10 +731,9 @@ enum StatePersistenceTests {
 		let initialPasteboardCount = NSPasteboard.general.changeCount
 		withTempDatabase { dbURL in
 			let (profile, _, _) = try! seedWorkspace(at: dbURL, activeTabURL: "https://isolated.example/page")
-			PersistenceMockSDK.reset()
-			var api = PersistenceMockSDK.makeAPI()
+			let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 
-			withUnsafePointer(to: &api) { ptr in
+			host.withAPI { ptr in
 				// Default-initialized coordinator (no clipboard argument) must receive IsolatedTestClipboard.
 				let coordinator = BrowserSessionCoordinator(
 					api: ptr,
@@ -849,7 +744,7 @@ enum StatePersistenceTests {
 				guard let isolated = coordinator.clipboard as? IsolatedTestClipboard else {
 					preconditionFailure("Default-initialized BrowserSessionCoordinator in tests must use IsolatedTestClipboard")
 				}
-				PersistenceMockSDK.emitProfileReady(coordinator.profileHandle(for: profile.id)!)
+				host.emitProfileReady(coordinator.profileHandle(for: profile.id)!)
 				coordinator.copyCleanURLForActiveTab()
 				precondition(isolated.string == "https://isolated.example/page")
 				precondition(NSPasteboard.general.changeCount == initialPasteboardCount,
@@ -864,35 +759,6 @@ enum StatePersistenceTests {
 				precondition(NSPasteboard.general.changeCount == initialPasteboardCount,
 				             "Default-initialized DeveloperModeAndCaptureController must never mutate NSPasteboard.general")
 			}
-		}
-	}
-}
-
-private enum DeferredSearchSyncMock {
-	struct Call {
-		let profile: ri_handle
-		let requestID: UInt64
-		let callback: ri_import_callback?
-		let context: UnsafeMutableRawPointer?
-	}
-
-	static var searchCalls: [Call] = []
-	static var historyCalls: [Call] = []
-
-	static func reset() {
-		searchCalls.removeAll()
-		historyCalls.removeAll()
-	}
-
-	static func complete(_ call: Call, status: ri_status) {
-		var result = ri_import_result()
-		result.struct_size = UInt32(MemoryLayout<ri_import_result>.size)
-		result.profile = call.profile
-		result.request_id = call.requestID
-		result.status = status
-		result.imported_count = (status == RI_OK) ? 1 : 0
-		withUnsafePointer(to: &result) { ptr in
-			call.callback?(call.context, ptr)
 		}
 	}
 }

@@ -25,305 +25,25 @@ private final class MockKeychainProvider: KeychainSecretProvider {
 	}
 }
 
-// MARK: - Mock SDK for All 7 Import C ABI v2 Batch Functions + Background Profile Lifecycle
-
-private enum ImportEngineMockSDK {
-	static var nextHandle: ri_handle = 500
-	static var openedProfiles: [ri_handle: String] = [:]
-	static var closedProfiles: [ri_handle] = []
-	static var createdTabs: [String] = []
-	static var mutedTabs: [(ri_handle, Int32)] = []
-	static var historyBatches: [[(url: String, title: String, timeUS: Int64)]] = []
-	static var faviconBatches: [[(pageURL: String, bytesSize: Int)]] = []
-	static var extensionBatches: [[(id: String, pinned: Int32, index: Int32)]] = []
-	static var passwordBatches: [[(origin: String, user: String, pass: String, note: String)]] = []
-	static var cookieBatches: [[(url: String, name: String, value: String, domain: String, partition: String)]] = []
-	static var searchEngineBatches: [[(name: String, keyword: String, url: String, isDefault: Int32)]] = []
-	static var autofillBatches: [[(fullName: String, email: String, cardDigits: String)]] = []
-	static var eventCallback: ri_event_callback?
-	static var eventContext: UnsafeMutableRawPointer?
-	static var autoReadyDelayMS: Int?
-
-	static func reset() {
-		nextHandle = 500
-		openedProfiles.removeAll()
-		closedProfiles.removeAll()
-		createdTabs.removeAll()
-		mutedTabs.removeAll()
-		historyBatches.removeAll()
-		faviconBatches.removeAll()
-		extensionBatches.removeAll()
-		passwordBatches.removeAll()
-		cookieBatches.removeAll()
-		searchEngineBatches.removeAll()
-		autofillBatches.removeAll()
-		eventCallback = nil
-		eventContext = nil
-		autoReadyDelayMS = nil
-	}
-
-	static func emitProfileReady(profile: ri_handle, code: Int32 = Int32(RI_OK.rawValue)) {
-		guard let cb = eventCallback else { return }
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = code
-		cb(eventContext, &event)
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-
-		api.get_info = { outInfo in
-			guard let outInfo else { return RI_INVALID_ARGUMENT }
-			outInfo.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			outInfo.pointee.api_version = RI_API_VERSION_2
-			outInfo.pointee.capabilities = (UInt64(1) << 36) | (UInt64(1) << 37)
-			return RI_OK
-		}
-		api.set_event_callback = { cb, ctx in
-			ImportEngineMockSDK.eventCallback = cb
-			ImportEngineMockSDK.eventContext = ctx
-			return RI_OK
-		}
-		api.profile_open = { keyPtr, outHandle in
-			guard let keyPtr, let outHandle else { return RI_INVALID_ARGUMENT }
-			let key = String(cString: keyPtr)
-			let handle = ImportEngineMockSDK.nextHandle
-			ImportEngineMockSDK.nextHandle += 1
-			ImportEngineMockSDK.openedProfiles[handle] = key
-			outHandle.pointee = handle
-			if let delay = ImportEngineMockSDK.autoReadyDelayMS {
-				DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) {
-					ImportEngineMockSDK.emitProfileReady(profile: handle)
-				}
-			}
-			return RI_OK
-		}
-		api.profile_close = { handle in
-			ImportEngineMockSDK.closedProfiles.append(handle)
-			return RI_OK
-		}
-		api.tab_create = { _, urlPtr, outTab in
-			let url = urlPtr.map { String(cString: $0) } ?? ""
-			ImportEngineMockSDK.createdTabs.append(url)
-			let handle = ImportEngineMockSDK.nextHandle
-			ImportEngineMockSDK.nextHandle += 1
-			outTab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { _ in RI_OK }
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_set_muted = { tab, muted in
-			ImportEngineMockSDK.mutedTabs.append((tab, muted))
-			return RI_OK
-		}
-		api.tab_is_muted = { _, outMuted in
-			outMuted?.pointee = 0
-			return RI_OK
-		}
-
-		api.profile_import_history = { profile, reqID, entries, count, cb, ctx in
-			var batch: [(String, String, Int64)] = []
-			if let entries, count > 0 {
-				for i in 0..<count {
-					let e = entries[i]
-					batch.append((
-						e.url.map { String(cString: $0) } ?? "",
-						e.title.map { String(cString: $0) } ?? "",
-						e.visit_time_us
-					))
-				}
-			}
-			ImportEngineMockSDK.historyBatches.append(batch)
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(batch.count),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
-			return RI_OK
-		}
-
-		api.profile_import_favicons = { profile, reqID, entries, count, cb, ctx in
-			var batch: [(String, Int)] = []
-			if let entries, count > 0 {
-				for i in 0..<count {
-					let e = entries[i]
-					batch.append((e.page_url.map { String(cString: $0) } ?? "", e.image_bytes_size))
-				}
-			}
-			ImportEngineMockSDK.faviconBatches.append(batch)
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(batch.count),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
-			return RI_OK
-		}
-
-		api.profile_import_extensions = { profile, reqID, entries, count, cb, ctx in
-			var batch: [(String, Int32, Int32)] = []
-			if let entries, count > 0 {
-				for i in 0..<count {
-					let e = entries[i]
-					batch.append((e.extension_id.map { String(cString: $0) } ?? "", e.pinned, e.pinned_index))
-				}
-			}
-			ImportEngineMockSDK.extensionBatches.append(batch)
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(batch.count),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
-			return RI_OK
-		}
-
-		api.profile_import_passwords = { profile, reqID, entries, count, cb, ctx in
-			var batch: [(String, String, String, String)] = []
-			if let entries, count > 0 {
-				for i in 0..<count {
-					let e = entries[i]
-					batch.append((
-						e.origin_url.map { String(cString: $0) } ?? "",
-						e.username.map { String(cString: $0) } ?? "",
-						e.password.map { String(cString: $0) } ?? "",
-						e.note.map { String(cString: $0) } ?? ""
-					))
-				}
-			}
-			ImportEngineMockSDK.passwordBatches.append(batch)
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(batch.count),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
-			return RI_OK
-		}
-
-		api.profile_import_cookies = { profile, reqID, entries, count, cb, ctx in
-			var batch: [(String, String, String, String, String)] = []
-			if let entries, count > 0 {
-				for i in 0..<count {
-					let e = entries[i]
-					batch.append((
-						e.url.map { String(cString: $0) } ?? "",
-						e.name.map { String(cString: $0) } ?? "",
-						e.value.map { String(cString: $0) } ?? "",
-						e.domain.map { String(cString: $0) } ?? "",
-						e.partition_top_level_site.map { String(cString: $0) } ?? ""
-					))
-				}
-			}
-			ImportEngineMockSDK.cookieBatches.append(batch)
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(batch.count),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
-			return RI_OK
-		}
-
-		api.profile_import_search_engines = { profile, reqID, entries, count, cb, ctx in
-			var batch: [(String, String, String, Int32)] = []
-			if let entries, count > 0 {
-				for i in 0..<count {
-					let e = entries[i]
-					batch.append((
-						e.short_name.map { String(cString: $0) } ?? "",
-						e.keyword.map { String(cString: $0) } ?? "",
-						e.search_url.map { String(cString: $0) } ?? "",
-						e.set_as_default
-					))
-				}
-			}
-			ImportEngineMockSDK.searchEngineBatches.append(batch)
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(batch.count),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
-			return RI_OK
-		}
-
-		api.profile_import_autofill = { profile, reqID, addresses, addrCount, cards, cardCount, cb, ctx in
-			var batch: [(String, String, String)] = []
-			if let addresses, addrCount > 0 {
-				for i in 0..<addrCount {
-					let a = addresses[i]
-					batch.append((
-						a.full_name.map { String(cString: $0) } ?? "",
-						a.email_address.map { String(cString: $0) } ?? "",
-						""
-					))
-				}
-			}
-			if let cards, cardCount > 0 {
-				for i in 0..<cardCount {
-					let c = cards[i]
-					batch.append((
-						c.name_on_card.map { String(cString: $0) } ?? "",
-						"",
-						c.card_number.map { String(cString: $0) } ?? ""
-					))
-				}
-			}
-			ImportEngineMockSDK.autofillBatches.append(batch)
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(batch.count),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
-			return RI_OK
-		}
-
-		return api
-	}
-}
-
 // MARK: - Test Suite
 
 enum MultiBrowserImportTests {
+	private static let importCapabilities: UInt64 =
+		TestSDKHost.defaultCapabilities
+		| EngineCapabilities.unlimitedHistory
+		| EngineCapabilities.browserImport
+		| EngineCapabilities.muting
+
+	private static func makeImportHost(autoComplete: Bool = true) -> TestSDKHost {
+		let host = TestSDKHost(capabilities: importCapabilities, initialHandle: 500)
+		host.autoCompleteImports = autoComplete
+		return host
+	}
+
+	private enum AutoReadyProfileOpenHook {
+		static var baseOpen: (@convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<ri_handle>?) -> ri_status)?
+		static var delayMS: Int?
+	}
 	static func runAll() {
 		testDiscoveryZeroKeychainAndAllBrowsers()
 		testWALSnapshotCopyAndGuaranteedCleanup()
@@ -733,10 +453,9 @@ enum MultiBrowserImportTests {
 		let dbURL = dir.appendingPathComponent("ws.sqlite")
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.bootstrapIfNeeded()
-		ImportEngineMockSDK.reset()
-		var api = ImportEngineMockSDK.makeAPI()
+		let host = makeImportHost()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			let req = ImportRequest(
@@ -1234,16 +953,48 @@ enum MultiBrowserImportTests {
 		]
 		try! writeJSON(sidebar, to: arcDir.appendingPathComponent("StorableSidebar.json"))
 
-		ImportEngineMockSDK.reset()
-		ImportEngineMockSDK.autoReadyDelayMS = 10
-		var api = ImportEngineMockSDK.makeAPI()
+		let host = makeImportHost()
+		var importedHistoryURLs: [String] = []
+		host.onImportHistory = { profile, reqID, entries, count, cb, ctx in
+			if let entries, count > 0 {
+				for i in 0..<count {
+					if let urlPtr = entries[i].url {
+						importedHistoryURLs.append(String(cString: urlPtr))
+					}
+				}
+			}
+			if let cb {
+				host.completeImport(
+					TestSDKHost.PendingImportCallback(profile: profile, requestID: reqID, callback: cb, context: ctx),
+					status: RI_OK,
+					importedCount: UInt32(count)
+				)
+			}
+			return RI_OK
+		}
+		defer {
+			AutoReadyProfileOpenHook.delayMS = nil
+			AutoReadyProfileOpenHook.baseOpen = nil
+		}
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI(customize: { api in
+			AutoReadyProfileOpenHook.baseOpen = api.profile_open
+			AutoReadyProfileOpenHook.delayMS = 10
+			api.profile_open = { keyPtr, outHandle in
+				let status = AutoReadyProfileOpenHook.baseOpen?(keyPtr, outHandle) ?? RI_FAILED
+				if status == RI_OK, let handle = outHandle?.pointee, let delay = AutoReadyProfileOpenHook.delayMS {
+					DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) {
+						TestSDKHost.current?.emitProfileReady(handle)
+					}
+				}
+				return status
+			}
+		}) { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let defaultProfile = coordinator.snapshot.profiles[0]
-			ImportEngineMockSDK.emitProfileReady(profile: coordinator.profileHandle(for: defaultProfile.id)!)
+			host.emitProfileReady(coordinator.profileHandle(for: defaultProfile.id)!)
 
 			// Record a real undoable action BEFORE import.
 			let preSpace = try! coordinator.createSpace(profileID: defaultProfile.id, name: "Before Import Space")
@@ -1267,14 +1018,14 @@ enum MultiBrowserImportTests {
 			precondition(!coordinator.snapshot.spaces.contains(where: { $0.id == preSpace.id }))
 
 			// 2. Dormant tab guarantee: ZERO tabs created during import.
-			precondition(ImportEngineMockSDK.createdTabs.isEmpty, "Imported tabs must remain dormant during import")
+			precondition(host.createdTabs.isEmpty, "Imported tabs must remain dormant during import")
 
 			// 3. Background profile opened for SDK writes and closed afterward because it is inactive!
-			let importedProfileHandle = ImportEngineMockSDK.openedProfiles.first(where: { $0.value == "Profile-2" })?.key
+			let importedProfileHandle = host.openedProfiles.first(where: { $0.key == "Profile-2" })?.handle
 			precondition(importedProfileHandle != nil, "Inactive target profile must be opened in background for SDK writes")
-			precondition(ImportEngineMockSDK.closedProfiles.contains(importedProfileHandle!),
+			precondition(host.closedProfiles.contains(importedProfileHandle!),
 			             "Background-opened inactive profile must be closed cleanly after import completes")
-			precondition(ImportEngineMockSDK.historyBatches.flatMap { $0 }.contains(where: { $0.url == "https://old-arc.example/" }))
+			precondition(importedHistoryURLs.contains("https://old-arc.example/"))
 
 			// 4. Repeat import skips duplicates via persistent import_provenance.
 			var secondResult: ImportResult?
@@ -1286,14 +1037,14 @@ enum MultiBrowserImportTests {
 			// 5. Waking a muted imported tab applies tab_set_muted(handle, 1).
 			let mutedTab = coordinator.snapshot.items.first(where: { $0.title == "Muted Tab" })!
 			precondition(mutedTab.isMuted == true)
-			ImportEngineMockSDK.autoReadyDelayMS = nil
+			AutoReadyProfileOpenHook.delayMS = nil
 			coordinator.switchToSpace(mutedTab.spaceID!)
 			if let reopenedHandle = coordinator.profileHandle(for: mutedTab.profileID) {
-				ImportEngineMockSDK.emitProfileReady(profile: reopenedHandle)
+				host.emitProfileReady(reopenedHandle)
 			}
 			let liveHandle = coordinator.ensureLiveHandle(for: mutedTab)
 			precondition(liveHandle != nil)
-			precondition(ImportEngineMockSDK.mutedTabs.contains(where: { $0.0 == liveHandle && $0.1 == 1 }),
+			precondition(host.mutedTabs.contains(liveHandle!),
 			             "Waking a muted imported tab must invoke tab_set_muted(handle, 1)")
 		}
 	}
@@ -1320,16 +1071,15 @@ enum MultiBrowserImportTests {
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.bootstrapIfNeeded()
 
-		ImportEngineMockSDK.reset()
-		var api = ImportEngineMockSDK.makeAPI()
+		let host = makeImportHost()
 		var chunkSizes = ImportEngine.ChunkSizes()
 		chunkSizes.history = 2
 		let engine = ImportEngine(keychainProvider: MockKeychainProvider(), chunkSizes: chunkSizes)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
-			ImportEngineMockSDK.emitProfileReady(profile: coordinator.profileHandle(for: coordinator.snapshot.profiles[0].id)!)
+			host.emitProfileReady(coordinator.profileHandle(for: coordinator.snapshot.profiles[0].id)!)
 
 			let req = ImportRequest(browser: chrome, selectedCategories: [.history])
 			var result: ImportResult?
@@ -1337,10 +1087,10 @@ enum MultiBrowserImportTests {
 				result = await engine.execute(request: req, host: coordinator)
 			}
 			precondition(result?.cancelled == false)
-			precondition(ImportEngineMockSDK.historyBatches.count == 3, "5 entries with chunkSize=2 must dispatch 3 chunks (2, 2, 1)")
+			precondition(host.importBatchCalls.filter { $0.kind == .history }.count == 3, "5 entries with chunkSize=2 must dispatch 3 chunks (2, 2, 1)")
 
 			// Pre-cancelled run dispatches zero batches and reports cancelled.
-			ImportEngineMockSDK.reset()
+			host.resetRecordedCalls()
 			let token = ImportCancellationToken()
 			token.cancel()
 			var cancelledResult: ImportResult?
@@ -1348,15 +1098,11 @@ enum MultiBrowserImportTests {
 				cancelledResult = await engine.execute(request: req, host: coordinator, cancellation: token)
 			}
 			precondition(cancelledResult?.cancelled == true)
-			precondition(ImportEngineMockSDK.historyBatches.isEmpty, "Cancelled import must not dispatch SDK batches")
+			precondition(host.importBatchCalls.isEmpty, "Cancelled import must not dispatch SDK batches")
 		}
 	}
 
 	// MARK: - 14. Cookie Scoping, Expired Tombstones & Per-Visit History Transitions
-
-	private enum TransitionCapture {
-		static var transitions: [ri_history_visit_transition] = []
-	}
 
 	static func testCookieScopingExpiredTombstoneAndHistoryTransition() {
 		let dir = makeTempDir("riarc-cookie-history")
@@ -1429,27 +1175,24 @@ enum MultiBrowserImportTests {
 		precondition(histEntries.first(where: { $0.transition == .link }) != nil)
 		precondition(histEntries.first(where: { $0.transition == .typed }) != nil)
 
-		TransitionCapture.transitions.removeAll()
-		var api = ImportEngineMockSDK.makeAPI()
-		api.profile_import_history = { profile, reqID, entries, count, cb, ctx in
+		var transitions: [ri_history_visit_transition] = []
+		let host = makeImportHost()
+		host.onImportHistory = { profile, reqID, entries, count, cb, ctx in
 			if let entries {
 				for i in 0..<count {
-					TransitionCapture.transitions.append(entries[i].transition)
+					transitions.append(entries[i].transition)
 				}
 			}
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(count),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
+			if let cb {
+				host.completeImport(
+					TestSDKHost.PendingImportCallback(profile: profile, requestID: reqID, callback: cb, context: ctx),
+					status: RI_OK,
+					importedCount: UInt32(count)
+				)
+			}
 			return RI_OK
 		}
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			defer { bridge.invalidate() }
 			var gotOK = false
@@ -1457,8 +1200,8 @@ enum MultiBrowserImportTests {
 				gotOK = res.status == RI_OK && res.importedCount == 2
 			}
 			precondition(st == RI_OK && gotOK)
-			precondition(TransitionCapture.transitions.contains(RI_HISTORY_VISIT_LINK))
-			precondition(TransitionCapture.transitions.contains(RI_HISTORY_VISIT_TYPED))
+			precondition(transitions.contains(RI_HISTORY_VISIT_LINK))
+			precondition(transitions.contains(RI_HISTORY_VISIT_TYPED))
 		}
 	}
 
@@ -1558,23 +1301,22 @@ enum MultiBrowserImportTests {
 		             ".intoNewSpace must retarget all SDK payloads to the single persisted profile")
 
 		// Workspace persistence rollback must abort SDK imports for unpersisted profiles.
-		ImportEngineMockSDK.reset()
-		var api = ImportEngineMockSDK.makeAPI()
+		let host = makeImportHost()
 		let engine = ImportEngine(keychainProvider: MockKeychainProvider())
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			defer { bridge.invalidate() }
-			let host = MainActor.assumeIsolated {
+			let failingHost = MainActor.assumeIsolated {
 				FailingWorkspaceHost(existingProfiles: [], sdkBridge: bridge, shouldFailApply: true)
 			}
 			let req = ImportRequest(browser: discovered, selectedCategories: [.history])
 			var res: ImportResult?
 			runAsync {
-				res = await engine.execute(request: req, host: host)
+				res = await engine.execute(request: req, host: failingHost)
 			}
-			let acquireCount = MainActor.assumeIsolated { host.acquireCalls }
+			let acquireCount = MainActor.assumeIsolated { failingHost.acquireCalls }
 			precondition(acquireCount == 0, "SDK import must not open or write to an unpersisted rolled-back profile")
-			precondition(ImportEngineMockSDK.historyBatches.isEmpty, "No SDK history calls allowed after workspace rollback")
+			precondition(host.importBatchCalls.isEmpty, "No SDK history calls allowed after workspace rollback")
 			precondition(res != nil && res!.totalFailed > 0 && res!.createdProfileIDs.isEmpty)
 			if case .failed? = res?.categoryStatuses[.history] {
 				// expected
@@ -1586,28 +1328,10 @@ enum MultiBrowserImportTests {
 
 	// MARK: - 16. Bridge Invalidation & In-Flight Continuation Cancellation
 
-	private enum HangingImportMock {
-		static var capturedCallback: ri_import_callback?
-		static var capturedContext: UnsafeMutableRawPointer?
-		static var capturedRequestID: UInt64 = 0
-		static var submittedInFlight = false
-		static var cancelToken: ImportCancellationToken?
-	}
-
 	static func testBridgeInvalidationAndInFlightCancellation() {
-		HangingImportMock.capturedCallback = nil
-		HangingImportMock.capturedContext = nil
-		HangingImportMock.capturedRequestID = 0
+		let host = makeImportHost(autoComplete: false)
 
-		var api = ImportEngineMockSDK.makeAPI()
-		api.profile_import_history = { _, reqID, _, _, cb, ctx in
-			HangingImportMock.capturedCallback = cb
-			HangingImportMock.capturedContext = ctx
-			HangingImportMock.capturedRequestID = reqID
-			return RI_OK // Intentionally never fires callback synchronously or asynchronously!
-		}
-
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			var completionCount = 0
 			var lastStatus: ri_status?
@@ -1618,6 +1342,7 @@ enum MultiBrowserImportTests {
 				lastStatus = res.status
 			}
 			precondition(st == RI_OK && bridge.hasPendingImports)
+			let pending = host.pendingImportCallbacks.last!
 
 			// Invalidating the bridge must resolve every pending import continuation with RI_CANCELLED once.
 			bridge.invalidate()
@@ -1625,16 +1350,7 @@ enum MultiBrowserImportTests {
 			precondition(completionCount == 1 && lastStatus == RI_CANCELLED)
 
 			// Late callback firing after invalidation must be a harmless no-op (no double completion).
-			var lateResult = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: 10,
-				request_id: 99,
-				status: RI_OK,
-				imported_count: 1,
-				skipped_count: 0,
-				failed_count: 0
-			)
-			HangingImportMock.capturedCallback?(HangingImportMock.capturedContext, &lateResult)
+			host.completeImport(pending, status: RI_OK, importedCount: 1)
 			precondition(completionCount == 1, "Late SDK callback after invalidate must not double-resolve")
 
 			// New imports after invalidation must reject immediately with RI_NOT_READY.
@@ -1658,29 +1374,27 @@ enum MultiBrowserImportTests {
 		let chrome = BrowserDiscovery.discoverChromiumFamily(kind: .chrome, rootURL: dir, displayName: "Google Chrome", cancellation: nil)!
 		let engine = ImportEngine(keychainProvider: MockKeychainProvider())
 		let cancelToken = ImportCancellationToken()
-		HangingImportMock.submittedInFlight = false
-		HangingImportMock.cancelToken = cancelToken
-		var hangAPI = ImportEngineMockSDK.makeAPI()
-		hangAPI.profile_import_history = { _, _, _, _, _, _ in
-			HangingImportMock.submittedInFlight = true
-			let token = HangingImportMock.cancelToken
+		var submittedInFlight = false
+		let hangHost = makeImportHost(autoComplete: false)
+		hangHost.onImportHistory = { _, _, _, _, _, _ in
+			submittedInFlight = true
 			DispatchQueue.global().async {
-				token?.cancel()
+				cancelToken.cancel()
 			}
 			return RI_OK // Never calls callback; must resolve promptly via cancelToken.cancel()
 		}
 
-		withUnsafePointer(to: &hangAPI) { ptr in
+		hangHost.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			defer { bridge.invalidate() }
-			let host = MainActor.assumeIsolated {
+			let importHost = MainActor.assumeIsolated {
 				FailingWorkspaceHost(existingProfiles: [], sdkBridge: bridge, shouldFailApply: false)
 			}
 			var res: ImportResult?
 			runAsync {
-				res = await engine.execute(request: ImportRequest(browser: chrome, selectedCategories: [.history]), host: host, cancellation: cancelToken)
+				res = await engine.execute(request: ImportRequest(browser: chrome, selectedCategories: [.history]), host: importHost, cancellation: cancelToken)
 			}
-			precondition(HangingImportMock.submittedInFlight, "Chunk should have been submitted before cancellation")
+			precondition(submittedInFlight, "Chunk should have been submitted before cancellation")
 			precondition(res?.cancelled == true, "In-flight hanging chunk must cancel promptly")
 			precondition(!bridge.hasPendingImports, "Pending import must be cleaned up on cancellation")
 		}
@@ -1715,22 +1429,36 @@ enum MultiBrowserImportTests {
 		             "Autofill-only preview with encrypted cards must report requiresKeychainAuthorization = true")
 
 		// Execute with Autofill-only MUST request Keychain and decrypt the payment card.
-		ImportEngineMockSDK.reset()
-		var api = ImportEngineMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = makeImportHost()
+		var importedDigits: [String] = []
+		host.onImportAutofill = { profile, reqID, _, addrCount, cards, cardCount, cb, ctx in
+			if let cards, cardCount > 0 {
+				for i in 0..<cardCount {
+					importedDigits.append(cards[i].card_number.map { String(cString: $0) } ?? "")
+				}
+			}
+			if let cb {
+				host.completeImport(
+					TestSDKHost.PendingImportCallback(profile: profile, requestID: reqID, callback: cb, context: ctx),
+					status: RI_OK,
+					importedCount: UInt32(addrCount + cardCount)
+				)
+			}
+			return RI_OK
+		}
+		host.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			defer { bridge.invalidate() }
-			let host = MainActor.assumeIsolated {
+			let importHost = MainActor.assumeIsolated {
 				FailingWorkspaceHost(existingProfiles: [], sdkBridge: bridge, shouldFailApply: false)
 			}
 			var res: ImportResult?
 			runAsync {
-				res = await engine.execute(request: autofillOnlyReq, host: host)
+				res = await engine.execute(request: autofillOnlyReq, host: importHost)
 			}
 			precondition(mockKeychain.callCountsByService["Chrome Safe Storage"] == 1,
 			             "Autofill-only execute with encrypted cards must request Keychain once")
 			precondition(res?.counts.autofillCards == 1)
-			let importedDigits = ImportEngineMockSDK.autofillBatches.flatMap { $0 }.map(\.cardDigits)
 			precondition(importedDigits == ["4111222233334444"])
 		}
 	}
@@ -1775,12 +1503,6 @@ enum MultiBrowserImportTests {
 
 	// MARK: - 19. Non-Recursive Large Favicon Batch (> 1,000 Entries)
 
-	private enum FaviconBatchVerify {
-		static var expectedCount = 0
-		static var receivedCount = 0
-		static var lastByteMatches = false
-	}
-
 	static func testLargeFaviconBatchNonRecursive() {
 		let count = 1_500
 		let entries = (0..<count).map { i in
@@ -1791,32 +1513,28 @@ enum MultiBrowserImportTests {
 			)
 		}
 
-		FaviconBatchVerify.expectedCount = count
-		FaviconBatchVerify.receivedCount = 0
-		FaviconBatchVerify.lastByteMatches = false
-		var api = ImportEngineMockSDK.makeAPI()
-		api.profile_import_favicons = { profile, reqID, cEntries, entryCount, cb, ctx in
-			FaviconBatchVerify.receivedCount = entryCount
+		var receivedCount = 0
+		var lastByteMatches = false
+		let host = makeImportHost()
+		host.onImportFavicons = { profile, reqID, cEntries, entryCount, cb, ctx in
+			receivedCount = entryCount
 			if let cEntries, entryCount > 0 {
 				let last = cEntries[entryCount - 1]
 				if let bytes = last.image_bytes, last.image_bytes_size == 4 {
-					FaviconBatchVerify.lastByteMatches = bytes[0] == UInt8((FaviconBatchVerify.expectedCount - 1) & 0xFF) && bytes[3] == 0x47
+					lastByteMatches = bytes[0] == UInt8((count - 1) & 0xFF) && bytes[3] == 0x47
 				}
 			}
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: UInt32(entryCount),
-				skipped_count: 0,
-				failed_count: 0
-			)
-			cb?(ctx, &res)
+			if let cb {
+				host.completeImport(
+					TestSDKHost.PendingImportCallback(profile: profile, requestID: reqID, callback: cb, context: ctx),
+					status: RI_OK,
+					importedCount: UInt32(entryCount)
+				)
+			}
 			return RI_OK
 		}
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			defer { bridge.invalidate() }
 			var gotResult: SDKImportBatchResult?
@@ -1825,15 +1543,11 @@ enum MultiBrowserImportTests {
 			}
 			precondition(st == RI_OK)
 			precondition(gotResult?.importedCount == count)
-			precondition(FaviconBatchVerify.receivedCount == count && FaviconBatchVerify.lastByteMatches)
+			precondition(receivedCount == count && lastByteMatches)
 		}
 	}
 
 	// MARK: - 20. Multi-Profile Failure Status Preservation & Accurate Autofill SDK Result Tally
-
-	private enum MultiProfileAutofillMock {
-		static var historyCallIndex = 0
-	}
 
 	static func testMultiProfileFailurePreservationAndAutofillSDKTally() {
 		let dir = makeTempDir("riarc-multi-profile-merge")
@@ -1863,49 +1577,47 @@ enum MultiBrowserImportTests {
 		let chrome = BrowserDiscovery.discoverChromiumFamily(kind: .chrome, rootURL: dir, displayName: "Google Chrome", cancellation: nil)!
 		precondition(chrome.profiles.count == 2)
 
-		MultiProfileAutofillMock.historyCallIndex = 0
-		var api = ImportEngineMockSDK.makeAPI()
-		api.profile_import_history = { profile, reqID, _, count, cb, ctx in
-			defer { MultiProfileAutofillMock.historyCallIndex += 1 }
+		var historyCallIndex = 0
+		let host = makeImportHost()
+		host.onImportHistory = { profile, reqID, _, count, cb, ctx in
+			defer { historyCallIndex += 1 }
 			// First profile fails completely; second profile succeeds.
-			let status = MultiProfileAutofillMock.historyCallIndex == 0 ? RI_FAILED : RI_OK
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: status,
-				imported_count: status == RI_OK ? UInt32(count) : 0,
-				skipped_count: 0,
-				failed_count: status == RI_OK ? 0 : UInt32(count)
-			)
-			cb?(ctx, &res)
+			let status = historyCallIndex == 0 ? RI_FAILED : RI_OK
+			if let cb {
+				host.completeImport(
+					TestSDKHost.PendingImportCallback(profile: profile, requestID: reqID, callback: cb, context: ctx),
+					status: status,
+					importedCount: status == RI_OK ? UInt32(count) : 0,
+					skippedCount: 0,
+					failedCount: status == RI_OK ? 0 : UInt32(count)
+				)
+			}
 			return RI_OK
 		}
-		api.profile_import_autofill = { profile, reqID, addrs, addrCount, cards, cardCount, cb, ctx in
+		host.onImportAutofill = { profile, reqID, _, addrCount, _, cardCount, cb, ctx in
 			// Simulate SDK importing only 1 of 2 addresses (1 skipped) and 0 of 2 cards (2 failed).
-			var res = ri_import_result(
-				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
-				profile: profile,
-				request_id: reqID,
-				status: RI_OK,
-				imported_count: addrCount > 0 ? 1 : 0,
-				skipped_count: addrCount > 0 ? 1 : 0,
-				failed_count: cardCount > 0 ? UInt32(cardCount) : 0
-			)
-			cb?(ctx, &res)
+			if let cb {
+				host.completeImport(
+					TestSDKHost.PendingImportCallback(profile: profile, requestID: reqID, callback: cb, context: ctx),
+					status: RI_OK,
+					importedCount: addrCount > 0 ? 1 : 0,
+					skippedCount: addrCount > 0 ? 1 : 0,
+					failedCount: cardCount > 0 ? UInt32(cardCount) : 0
+				)
+			}
 			return RI_OK
 		}
 
 		let engine = ImportEngine(keychainProvider: MockKeychainProvider())
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let bridge = SDKBridge(api: ptr)
 			defer { bridge.invalidate() }
-			let host = MainActor.assumeIsolated {
+			let importHost = MainActor.assumeIsolated {
 				FailingWorkspaceHost(existingProfiles: [], sdkBridge: bridge, shouldFailApply: false)
 			}
 			var res: ImportResult?
 			runAsync {
-				res = await engine.execute(request: ImportRequest(browser: chrome, selectedCategories: [.history, .autofill]), host: host)
+				res = await engine.execute(request: ImportRequest(browser: chrome, selectedCategories: [.history, .autofill]), host: importHost)
 			}
 			guard let res else { preconditionFailure("Expected import result") }
 			if case .failed? = res.categoryStatuses[.history] {
@@ -2391,9 +2103,8 @@ enum MultiBrowserImportTests {
 		bundle.archives = [importedArchive]
 		bundle.activeSpaceID = importedSpace.id
 
-		ImportEngineMockSDK.reset()
-		var api = ImportEngineMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = makeImportHost()
+		host.withAPI { ptr in
 			let coordinator = MainActor.assumeIsolated {
 				BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			}

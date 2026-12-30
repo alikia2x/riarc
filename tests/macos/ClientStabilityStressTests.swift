@@ -2,67 +2,22 @@ import AppKit
 import Combine
 import Foundation
 
-private enum StabilityMockSDK {
-	static var eventCallback: ri_event_callback?
-	static var eventContext: UnsafeMutableRawPointer?
-	static var nextProfileHandle: ri_handle = 10
-	static var nextTabHandle: ri_handle = 100
-	static var liveTabs: Set<ri_handle> = []
-	static var tabURLs: [ri_handle: String] = [:]
-	static var attachedHostByTab: [ri_handle: UnsafeMutableRawPointer] = [:]
-	static var reloadCounts: [ri_handle: Int] = [:]
-	static var failReloadForTabs: Set<ri_handle> = []
-	static var zoomByTab: [ri_handle: Double] = [:]
-	static var popupClosed: Set<ri_handle> = []
+enum ClientStabilityStressTests {
+	private static let testCapabilities: UInt64 =
+		UInt64(RI_CAP_DEVTOOLS_HOSTING)
+		| UInt64(RI_CAP_HANG_MONITOR)
+		| EngineCapabilities.extensions
 
-	static func reset() {
-		eventCallback = nil
-		eventContext = nil
-		nextProfileHandle = 10
-		nextTabHandle = 100
-		liveTabs.removeAll()
-		tabURLs.removeAll()
-		attachedHostByTab.removeAll()
-		reloadCounts.removeAll()
-		failReloadForTabs.removeAll()
-		zoomByTab.removeAll()
-		popupClosed.removeAll()
-	}
+	private static var failReloadTabs: Set<ri_handle> = []
 
-	static func emit(
-		_ type: ri_event_type,
-		profile: ri_handle = 10,
-		tab: ri_handle = 0,
-		code: Int32 = 0,
-		url: String? = nil,
-		devToolsState: UnsafePointer<ri_devtools_state>? = nil
-	) {
-		guard let cb = eventCallback else { return }
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = type
-		event.profile = profile
-		event.tab = tab
-		event.code = code
-		event.devtools = devToolsState
-		if let url {
-			url.withCString { ptr in
-				event.url = ptr
-				cb(eventContext, &event)
-			}
-		} else {
-			cb(eventContext, &event)
-		}
-	}
-
-	static func emitPopupClosed(
-		profile: ri_handle = 10,
-		tab: ri_handle = 0,
+	private static func emitPopupClosed(
+		on host: TestSDKHost,
+		profile: ri_handle,
+		tab: ri_handle,
 		popupHandle: ri_handle,
 		extensionID: String,
 		status: Int32
 	) {
-		guard let cb = eventCallback else { return }
 		extensionID.withCString { extIDPtr in
 			var popupInfo = ri_extension_popup_data()
 			popupInfo.struct_size = UInt32(MemoryLayout<ri_extension_popup_data>.size)
@@ -71,117 +26,18 @@ private enum StabilityMockSDK {
 			popupInfo.width = 0
 			popupInfo.height = 0
 			withUnsafePointer(to: &popupInfo) { popupPtr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_EXTENSION_POPUP_CLOSED
-				event.profile = profile
-				event.tab = tab
-				event.related_tab = popupHandle
-				event.code = status
-				event.extension_popup = popupPtr
-				cb(eventContext, &event)
+				host.emitEvent { event in
+					event.type = RI_EXTENSION_POPUP_CLOSED
+					event.profile = profile
+					event.tab = tab
+					event.related_tab = popupHandle
+					event.code = status
+					event.extension_popup = popupPtr
+				}
 			}
 		}
 	}
 
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = UInt32(RI_API_VERSION_2)
-		api.get_info = { outInfo in
-			guard let outInfo else { return RI_INVALID_ARGUMENT }
-			outInfo.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			outInfo.pointee.api_version = UInt32(RI_API_VERSION_2)
-			outInfo.pointee.capabilities = UInt64(RI_CAP_DEVTOOLS_HOSTING)
-				| UInt64(RI_CAP_HANG_MONITOR)
-				| (UInt64(1) << 33)
-			return RI_OK
-		}
-		api.set_event_callback = { cb, ctx in
-			StabilityMockSDK.eventCallback = cb
-			StabilityMockSDK.eventContext = ctx
-			return RI_OK
-		}
-		api.profile_open = { _, outHandle in
-			guard let outHandle else { return RI_INVALID_ARGUMENT }
-			let handle = StabilityMockSDK.nextProfileHandle
-			StabilityMockSDK.nextProfileHandle += 1
-			outHandle.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.tab_create = { _, rawURL, outHandle in
-			guard let outHandle else { return RI_INVALID_ARGUMENT }
-			let handle = StabilityMockSDK.nextTabHandle
-			StabilityMockSDK.nextTabHandle += 1
-			StabilityMockSDK.liveTabs.insert(handle)
-			StabilityMockSDK.tabURLs[handle] = rawURL.map { String(cString: $0) } ?? "about:blank"
-			outHandle.pointee = handle
-			return RI_OK
-		}
-		api.tab_navigate = { handle, rawURL in
-			guard StabilityMockSDK.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
-			StabilityMockSDK.tabURLs[handle] = rawURL.map { String(cString: $0) } ?? "about:blank"
-			return RI_OK
-		}
-		api.tab_reload = { handle, _ in
-			guard StabilityMockSDK.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
-			StabilityMockSDK.reloadCounts[handle, default: 0] += 1
-			if StabilityMockSDK.failReloadForTabs.contains(handle) {
-				return RI_FAILED
-			}
-			return RI_OK
-		}
-		api.tab_attach = { handle, hostView in
-			guard StabilityMockSDK.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
-			if let hostView {
-				StabilityMockSDK.attachedHostByTab[handle] = hostView
-			}
-			return RI_OK
-		}
-		api.tab_detach = { handle in
-			StabilityMockSDK.attachedHostByTab.removeValue(forKey: handle)
-			return RI_OK
-		}
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_close = { handle in
-			StabilityMockSDK.liveTabs.remove(handle)
-			StabilityMockSDK.tabURLs.removeValue(forKey: handle)
-			StabilityMockSDK.attachedHostByTab.removeValue(forKey: handle)
-			return RI_OK
-		}
-		api.tab_evaluate_javascript = { _, _, _ in RI_UNSUPPORTED }
-		api.tab_set_muted = { _, _ in RI_OK }
-		api.tab_set_zoom = { handle, factor in
-			guard StabilityMockSDK.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
-			StabilityMockSDK.zoomByTab[handle] = factor
-			return RI_OK
-		}
-		api.tab_stop_find = { _, _ in RI_OK }
-		api.tab_wait_for_renderer = { handle in
-			StabilityMockSDK.liveTabs.contains(handle) ? RI_OK : RI_INVALID_HANDLE
-		}
-		api.tab_devtools_set_dock_side = { handle, _ in
-			StabilityMockSDK.liveTabs.contains(handle) ? RI_OK : RI_INVALID_HANDLE
-		}
-		api.profile_list_extensions = { _, _, _, _ in RI_OK }
-		api.tab_invoke_extension_action = { _, _, _ in RI_OK }
-		api.extension_popup_attach = { handle, _ in
-			StabilityMockSDK.liveTabs.contains(handle) ? RI_OK : RI_INVALID_HANDLE
-		}
-		api.extension_popup_detach = { _ in RI_OK }
-		api.extension_popup_focus = { _ in RI_OK }
-		api.extension_popup_close = { handle in
-			StabilityMockSDK.popupClosed.insert(handle)
-			StabilityMockSDK.liveTabs.remove(handle)
-			return RI_OK
-		}
-		return api
-	}
-}
-
-enum ClientStabilityStressTests {
 	static func runAll() {
 		testThemeGradientStopEditingEdgeCases()
 		testSafariArchiveReaderMalformedPayloads()
@@ -420,16 +276,17 @@ enum ClientStabilityStressTests {
 	}
 
 	private static func testSplitViewPerPaneCrashRecoveryAndSiblingIsolation() {
-		StabilityMockSDK.reset()
-		var api = StabilityMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: testCapabilities)
+		host.onTabEvaluateJavaScript = { _ in RI_UNSUPPORTED }
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI(customize: { $0.tab_reload = { _, _ in RI_FAILED } }) { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			try! store.bootstrapIfNeeded()
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false, clipboard: clipboard)
 			defer { coordinator.stop() }
-			StabilityMockSDK.emit(RI_PROFILE_READY)
+			let profileHandle = coordinator.profileHandle(for: coordinator.state.activeProfile!.id)!
+			host.emitProfileReady(profileHandle)
 
 			let tabA = createTodayTab(on: coordinator, api: ptr, url: "https://a.example")!
 			let tabB = createTodayTab(on: coordinator, api: ptr, url: "https://b.example")!
@@ -444,8 +301,9 @@ enum ClientStabilityStressTests {
 			let handleB = coordinator.liveHandle(for: tabB.id)!
 
 			// Crash only pane A.
-			StabilityMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
+				profile: profileHandle,
 				tab: handleA,
 				code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)
 			)
@@ -462,7 +320,6 @@ enum ClientStabilityStressTests {
 			             "healthy sibling pane must remain visible and interactive")
 
 			// Reload crashed pane A individually (with reload failure to verify handle recreation).
-			StabilityMockSDK.failReloadForTabs.insert(handleA)
 			paneA.recoveryModel.onReload?()
 			let recoveredHandleA = coordinator.liveHandle(for: tabA.id)!
 			precondition(recoveredHandleA != handleA, "failed in-place reload must recreate crashed pane handle")
@@ -474,16 +331,24 @@ enum ClientStabilityStressTests {
 	}
 
 	private static func testPeekCrashRecoveryReloadPromoteAndDismiss() {
-		StabilityMockSDK.reset()
-		var api = StabilityMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: testCapabilities)
+		host.onTabEvaluateJavaScript = { _ in RI_UNSUPPORTED }
+		failReloadTabs.removeAll()
+		defer { failReloadTabs.removeAll() }
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI(customize: { api in
+			api.tab_reload = { handle, _ in
+				guard TestSDKHost.current?.liveTabs.contains(handle) == true else { return RI_INVALID_HANDLE }
+				return ClientStabilityStressTests.failReloadTabs.contains(handle) ? RI_FAILED : RI_OK
+			}
+		}) { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			try! store.bootstrapIfNeeded()
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false, clipboard: clipboard)
 			defer { coordinator.stop() }
-			StabilityMockSDK.emit(RI_PROFILE_READY)
+			let profileHandle = coordinator.profileHandle(for: coordinator.state.activeProfile!.id)!
+			host.emitProfileReady(profileHandle)
 
 			let baseTab = createTodayTab(on: coordinator, api: ptr, url: "https://base.example")!
 			coordinator.activateItem(baseTab.id)
@@ -491,8 +356,9 @@ enum ClientStabilityStressTests {
 			precondition(coordinator.openURLInPeek(url: "https://peek.example", profileID: profileID, sourceItemID: baseTab.id))
 
 			let peekHandle1 = coordinator.state.activePeek!.handle
-			StabilityMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
+				profile: profileHandle,
 				tab: peekHandle1,
 				code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)
 			)
@@ -528,9 +394,10 @@ enum ClientStabilityStressTests {
 			coordinator.state.activePeek?.zoomFactor = 1.5
 			coordinator.state.tabRuntime.fullscreenTabHandle = peekHandle1
 			coordinator.layout.setHTML5FullScreen(true, targetItemID: nil)
-			StabilityMockSDK.failReloadForTabs.insert(peekHandle1)
-			StabilityMockSDK.emit(
+			failReloadTabs.insert(peekHandle1)
+			host.emit(
 				RI_RENDERER_TERMINATED,
+				profile: profileHandle,
 				tab: peekHandle1,
 				code: Int32(RI_RENDERER_EXIT_OUT_OF_MEMORY.rawValue)
 			)
@@ -541,12 +408,13 @@ enum ClientStabilityStressTests {
 			             "reloading crashed Peek after reload failure must recreate its WebContents")
 			precondition(coordinator.state.tabRuntime.fullscreenTabHandle == nil,
 			             "recreating crashed Peek tab must exit HTML5 fullscreen state for old handle")
-			precondition(StabilityMockSDK.zoomByTab[peekHandle2] == 1.5,
+			precondition(host.zoomByTab[peekHandle2] == 1.5,
 			             "recreating crashed Peek tab must re-apply preserved zoomFactor to new handle")
 
 			// Crash and promote -> promoted tab retains crash state cleanly.
-			StabilityMockSDK.emit(
+			host.emit(
 				RI_RENDERER_TERMINATED,
+				profile: profileHandle,
 				tab: peekHandle2,
 				code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)
 			)
@@ -558,20 +426,21 @@ enum ClientStabilityStressTests {
 	}
 
 	private static func testRapidStabilityStressCycles() {
-		StabilityMockSDK.reset()
+		let host = TestSDKHost(capabilities: testCapabilities)
+		host.onTabEvaluateJavaScript = { _ in RI_UNSUPPORTED }
 		let initialPasteboardChangeCount = NSPasteboard.general.changeCount
 		weak var weakCoordinator: BrowserSessionCoordinator?
-		var api = StabilityMockSDK.makeAPI()
 
 		autoreleasepool {
 			let clipboard = IsolatedTestClipboard()
 			defer { clipboard.release() }
-			withUnsafePointer(to: &api) { ptr in
+			host.withAPI { ptr in
 				let store = try! WorkspaceStore.inMemory()
 				try! store.bootstrapIfNeeded()
 				let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false, clipboard: clipboard)
 				weakCoordinator = coordinator
-				StabilityMockSDK.emit(RI_PROFILE_READY)
+				let profileHandle = coordinator.profileHandle(for: coordinator.state.activeProfile!.id)!
+				host.emitProfileReady(profileHandle)
 
 				coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
 				coordinator.layout.layoutSubtreeIfNeeded()
@@ -598,7 +467,12 @@ enum ClientStabilityStressTests {
 						coordinator.layout.stage.applyDividerDragDelta(paneIndex: 0, delta: cycle % 2 == 0 ? 45 : -45)
 						coordinator.layout.layoutSubtreeIfNeeded()
 						if let h1 = coordinator.liveHandle(for: t1.id) {
-							StabilityMockSDK.emit(RI_RENDERER_TERMINATED, tab: h1, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
+							host.emit(
+								RI_RENDERER_TERMINATED,
+								profile: profileHandle,
+								tab: h1,
+								code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)
+							)
 							if let pane1 = coordinator.layout.stage.paneView(for: t1.id),
 							   let pane2 = coordinator.layout.stage.paneView(for: t2.id) {
 								precondition(!pane1.recoveryHostingView.isHidden)
@@ -612,7 +486,12 @@ enum ClientStabilityStressTests {
 					// Peek open, crash, reload, promote/dismiss
 					if coordinator.openURLInPeek(url: "https://peek-\(cycle).example", profileID: spaceA.profileID, sourceItemID: t1.id),
 					   let peekHandle = coordinator.state.activePeek?.handle {
-						StabilityMockSDK.emit(RI_RENDERER_TERMINATED, tab: peekHandle, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
+						host.emit(
+							RI_RENDERER_TERMINATED,
+							profile: profileHandle,
+							tab: peekHandle,
+							code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)
+						)
 						coordinator.layout.stage.peekModel.onReload?()
 						if cycle % 3 == 0 {
 							_ = coordinator.promotePeekToTodayTab()
@@ -636,21 +515,31 @@ enum ClientStabilityStressTests {
 						dtState.is_docked = (side == RI_DEVTOOLS_DOCK_UNDOCKED) ? 0 : 1
 						dtState.dock_side = side
 						withUnsafePointer(to: &dtState) { dtPtr in
-							StabilityMockSDK.emit(RI_DEVTOOLS_STATE_CHANGED, tab: activeHandle, devToolsState: dtPtr)
+							host.emitEvent { event in
+								event.type = RI_DEVTOOLS_STATE_CHANGED
+								event.profile = profileHandle
+								event.tab = activeHandle
+								event.devtools = dtPtr
+							}
 						}
 						dtState.is_open = 0
 						dtState.is_docked = 0
 						withUnsafePointer(to: &dtState) { dtPtr in
-							StabilityMockSDK.emit(RI_DEVTOOLS_STATE_CHANGED, tab: activeHandle, devToolsState: dtPtr)
+							host.emitEvent { event in
+								event.type = RI_DEVTOOLS_STATE_CHANGED
+								event.profile = profileHandle
+								event.tab = activeHandle
+								event.devtools = dtPtr
+							}
 						}
 					}
 
 					// Extension popup open, crash teardown, and close
 					var popupHandle: ri_handle = 0
-					_ = ptr.pointee.tab_create?(10, "chrome-extension://stress/popup.html", &popupHandle)
+					_ = ptr.pointee.tab_create?(profileHandle, "chrome-extension://stress/popup.html", &popupHandle)
 					let popupEvent = SDKExtensionPopupEvent(
 						popupHandle: popupHandle,
-						profileHandle: 10,
+						profileHandle: profileHandle,
 						tabHandle: coordinator.state.activeAttachedHandle ?? 0,
 						extensionID: "stress-ext",
 						url: "chrome-extension://stress/popup.html",
@@ -663,8 +552,9 @@ enum ClientStabilityStressTests {
 						parentWindow: coordinator.window,
 						isDarkAppearance: false
 					)
-					StabilityMockSDK.emitPopupClosed(
-						profile: 10,
+					emitPopupClosed(
+						on: host,
+						profile: profileHandle,
 						tab: coordinator.state.activeAttachedHandle ?? 0,
 						popupHandle: popupHandle,
 						extensionID: "stress-ext",
@@ -672,7 +562,7 @@ enum ClientStabilityStressTests {
 					)
 					precondition(!coordinator.extensionPopupController.isPresented,
 					             "extension popup must dismiss on RI_EXTENSION_POPUP_CLOSED with failure status")
-					precondition(!StabilityMockSDK.popupClosed.contains(popupHandle),
+					precondition(!host.extensionPopupCloseCalls.contains(popupHandle),
 					             "SDK-initiated RI_EXTENSION_POPUP_CLOSED must not echo extension_popup_close")
 					_ = ptr.pointee.tab_close?(popupHandle)
 
@@ -704,8 +594,8 @@ enum ClientStabilityStressTests {
 
 		precondition(weakCoordinator == nil,
 		             "BrowserSessionCoordinator must deallocate cleanly after rapid stress cycles")
-		precondition(StabilityMockSDK.liveTabs.isEmpty,
-		             "zero mock SDK tab handles may leak after stop() (remaining: \(StabilityMockSDK.liveTabs.count), urls: \(StabilityMockSDK.tabURLs))")
+		precondition(host.liveTabs.isEmpty,
+		             "zero mock SDK tab handles may leak after stop() (remaining: \(host.liveTabs.count))")
 		precondition(NSPasteboard.general.changeCount == initialPasteboardChangeCount,
 		             "stress suite must never mutate NSPasteboard.general")
 	}

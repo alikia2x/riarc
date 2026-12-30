@@ -52,26 +52,13 @@ enum AppUpdaterTests {
 
 	// MARK: - 2. AppVersionInfo from SDK
 
-	private enum VersionInfoMockSDK {
-		static let engine = strdup("chromium")!
-		static let engineVersion = strdup("138.0.7204.50")!
-		static let engineRevision = strdup("abc12345")!
-	}
-
 	static func testAppVersionInfoResolutionFromSDK() {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.get_info = { outInfo in
-			guard let outInfo else { return RI_INVALID_ARGUMENT }
-			outInfo.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			outInfo.pointee.api_version = RI_API_VERSION_2
-			outInfo.pointee.engine = UnsafePointer(VersionInfoMockSDK.engine)
-			outInfo.pointee.engine_version = UnsafePointer(VersionInfoMockSDK.engineVersion)
-			outInfo.pointee.engine_revision = UnsafePointer(VersionInfoMockSDK.engineRevision)
-			return RI_OK
-		}
+		let host = TestSDKHost()
+		host.engineName = "chromium"
+		host.engineVersion = "138.0.7204.50"
+		host.engineRevision = "abc12345"
 
-		let resolved = withUnsafePointer(to: &api) { ptr in
+		let resolved = host.withAPI { ptr in
 			AppVersionInfo.resolve(api: ptr)
 		}
 		precondition(resolved.engineName == "Chromium")

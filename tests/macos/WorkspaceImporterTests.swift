@@ -805,8 +805,7 @@ enum WorkspaceImporterTests {
 			]
 		]
 
-		ImporterMockSDK.reset()
-		var api = ImporterMockSDK.makeAPI()
+		let host = TestSDKHost(initialHandle: 10)
 
 		do {
 			try FileManager.default.createDirectory(at: safariDir, withIntermediateDirectories: true)
@@ -816,13 +815,13 @@ enum WorkspaceImporterTests {
 			let store = try WorkspaceStore(databaseURL: dbURL)
 			try store.bootstrapIfNeeded()
 
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
 				let defaultProfile = coordinator.snapshot.profiles[0]
 				let profileHandle = coordinator.profileHandle(for: defaultProfile.id)!
-				ImporterMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				let summary = try coordinator.importWorkspace(from: plistURL, source: .safari)
 				precondition(summary.profilesCount == 0, "coordinator import must reuse bootstrapped default profile")
@@ -831,7 +830,7 @@ enum WorkspaceImporterTests {
 				precondition(summary.foldersCount == 1)
 				precondition(summary.pinnedTabsCount == 2)
 
-				precondition(ImporterMockSDK.createdTabs.isEmpty,
+				precondition(host.createdTabs.isEmpty,
 				             "dormant imported tabs must not invoke tab_create during import")
 
 				let sidebarSnapshot = coordinator.sidebarView.model.snapshot
@@ -1131,9 +1130,8 @@ enum WorkspaceImporterTests {
 				setActiveSpaceID: existingSpace.id
 			)
 
-			ImporterMockSDK.reset()
-			var api = ImporterMockSDK.makeAPI()
-			try withUnsafePointer(to: &api) { pointer in
+			let host = TestSDKHost(initialHandle: 10)
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
@@ -1740,9 +1738,8 @@ enum WorkspaceImporterTests {
 		try! FileManager.default.copyItem(at: arcDir, to: fakeArcRoot)
 
 		// Case A: Fresh starter workspace through full wizard pipeline.
-		ImporterMockSDK.reset()
-		var apiA = ImporterMockSDK.makeAPI()
-		withUnsafePointer(to: &apiA) { ptr in
+		let hostA = TestSDKHost(initialHandle: 10)
+		hostA.withAPI { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			try! store.bootstrapIfNeeded()
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
@@ -1750,7 +1747,7 @@ enum WorkspaceImporterTests {
 
 			let vm = runWizardImport(coordinator: coordinator, homeDir: fakeHome)
 			precondition(vm.result?.cancelled == false && vm.result?.totalFailed == 0)
-			precondition(ImporterMockSDK.createdTabs.isEmpty, "imported tabs must remain dormant")
+			precondition(hostA.createdTabs.isEmpty, "imported tabs must remain dormant")
 
 			let snap = try! store.loadSnapshot()
 			precondition(snap.spaces.map(\.name) == ["Main", "Dev"])
@@ -1771,9 +1768,8 @@ enum WorkspaceImporterTests {
 
 		// Case B: Re-import repair over an existing degraded workspace with legacy wireframe icons,
 		// duplicate Favorites, default themes, and orphaned provenance rows blocking Today/Pinned/Folder items.
-		ImporterMockSDK.reset()
-		var apiB = ImporterMockSDK.makeAPI()
-		withUnsafePointer(to: &apiB) { ptr in
+		let hostB = TestSDKHost(initialHandle: 10)
+		hostB.withAPI { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			try! store.bootstrapIfNeeded()
 			let baseSnap = try! store.loadSnapshot()
@@ -2410,9 +2406,8 @@ enum WorkspaceImporterTests {
 		try! writeJSON(sidebarPayload, to: arcDir.appendingPathComponent("StorableSidebar.json"))
 		try! writeJSON(windowsPayload, to: arcDir.appendingPathComponent("StorableWindows.json"))
 
-		ImporterMockSDK.reset()
-		var api = ImporterMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost(initialHandle: 10)
+		host.withAPI { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			try! store.bootstrapIfNeeded()
 			let snap = try! store.loadSnapshot()
@@ -2455,76 +2450,5 @@ enum WorkspaceImporterTests {
 			precondition(coordinator.layout.sidebar.model.todayNodes.count == 2,
 			             "both imported Today tabs must remain visible in SidebarViewModel")
 		}
-	}
-}
-
-private enum ImporterMockSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 10
-	static var createdTabs: [(profile: ri_handle, url: String, handle: ri_handle)] = []
-
-	static func reset() {
-		callback = nil
-		context = nil
-		nextHandle = 10
-		createdTabs.removeAll()
-	}
-
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = Int32(RI_OK.rawValue)
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.set_event_callback = { callback, context in
-			ImporterMockSDK.callback = callback
-			ImporterMockSDK.context = context
-			return RI_OK
-		}
-		api.profile_open = { _, outProfile in
-			let handle = ImporterMockSDK.nextHandle
-			ImporterMockSDK.nextHandle += 1
-			outProfile?.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, outSession in
-			let handle = ImporterMockSDK.nextHandle
-			ImporterMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.favicon_open = { _, _, _, outSession in
-			let handle = ImporterMockSDK.nextHandle
-			ImporterMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.favicon_close = { _ in RI_OK }
-		api.favicon_cancel = { _ in RI_OK }
-		api.favicon_query = { _, _, _ in RI_OK }
-		api.tab_create = { profile, urlPtr, outTab in
-			let handle = ImporterMockSDK.nextHandle
-			ImporterMockSDK.nextHandle += 1
-			let url = urlPtr.map { String(cString: $0) } ?? ""
-			ImporterMockSDK.createdTabs.append((profile, url, handle))
-			outTab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { _ in RI_OK }
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		return api
 	}
 }

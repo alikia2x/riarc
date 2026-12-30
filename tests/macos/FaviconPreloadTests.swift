@@ -197,11 +197,10 @@ enum FaviconPreloadTests {
 			seedStore.close()
 
 			// Session 1: ingest favicons and flush local disk cache.
-			FaviconPreloadMockSDK.reset()
-			var api = FaviconPreloadMockSDK.makeAPI()
+			let host1 = TestSDKHost()
 			let prefs1 = makeIsolatedPreferences()
 			let store1 = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host1.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
 					store: store1,
@@ -209,7 +208,7 @@ enum FaviconPreloadTests {
 					preferences: prefs1
 				)
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				FaviconPreloadMockSDK.emitProfileReady(profile: profileHandle)
+				host1.emitProfileReady(profileHandle)
 
 				let favStore = coordinator.faviconStore(for: profile.id)!
 				let pngA = makePNG(width: 32, height: 32, color: .systemBlue)
@@ -227,11 +226,10 @@ enum FaviconPreloadTests {
 			store1.close()
 
 			// Session 2: cold restart — BEFORE RI_PROFILE_READY, frame 1 must already have all cached favicons.
-			FaviconPreloadMockSDK.reset()
-			var api2 = FaviconPreloadMockSDK.makeAPI()
+			let host2 = TestSDKHost()
 			let prefs2 = makeIsolatedPreferences()
 			let store2 = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api2) { pointer in
+			host2.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
 					store: store2,
@@ -241,7 +239,7 @@ enum FaviconPreloadTests {
 				defer { coordinator.stop() }
 
 				precondition(
-					FaviconPreloadMockSDK.faviconQueries.isEmpty,
+					host2.faviconQueries.isEmpty,
 					"cold startup frame-1 favicon hydration must not require async favicon_query calls"
 				)
 
@@ -279,10 +277,10 @@ enum FaviconPreloadTests {
 
 				// Once profile becomes ready, only the single uncached URL should need an async query.
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				FaviconPreloadMockSDK.emitProfileReady(profile: profileHandle)
+				host2.emitProfileReady(profileHandle)
 				precondition(
-					FaviconPreloadMockSDK.faviconQueries.count == 1
-						&& FaviconPreloadMockSDK.faviconQueries[0].pageURL == "https://never-visited.example/page",
+					host2.faviconQueries.count == 1
+						&& host2.faviconQueries[0].pageURL == "https://never-visited.example/page",
 					"hydrateDormantFavicons must skip already pre-hydrated exact URLs and only query uncached items"
 				)
 			}
@@ -369,11 +367,10 @@ enum FaviconPreloadTests {
 			)
 			seedStore.close()
 
-			FaviconPreloadMockSDK.reset()
-			var api = FaviconPreloadMockSDK.makeAPI()
+			let host = TestSDKHost()
 			let prefs = makeIsolatedPreferences()
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
 					store: store,
@@ -420,9 +417,8 @@ enum FaviconPreloadTests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let cacheDir = tempDir.appendingPathComponent("FaviconCache/default", isDirectory: true)
 
-		FaviconPreloadMockSDK.reset()
-		var api = FaviconPreloadMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let store1 = FaviconStore(api: pointer, profile: 1, diskCacheDirectory: cacheDir)
 			let pngA = makePNG(width: 32, height: 32, color: .systemIndigo)
 			let pngB = makePNG(width: 32, height: 32, color: .systemPink)
@@ -466,9 +462,8 @@ enum FaviconPreloadTests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let cacheDir = tempDir.appendingPathComponent("FaviconCache/default", isDirectory: true)
 
-		FaviconPreloadMockSDK.reset()
-		var api = FaviconPreloadMockSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		let host = TestSDKHost()
+		host.withAPI { pointer in
 			let store1 = FaviconStore(api: pointer, profile: 1, diskCacheDirectory: cacheDir)
 			let png = makePNG(width: 32, height: 32, color: .systemBlue)
 			precondition(
@@ -525,65 +520,5 @@ enum FaviconPreloadTests {
 		let rep16 = lowRes16.representations.first as! NSBitmapImageRep
 		precondition(lowRes16.size == NSSize(width: 16, height: 16) && rep16.pixelsWide == 16 && rep16.pixelsHigh == 16,
 		             "16x16 1x PNG favicon must stay 16x16 pt with 16x16 pixels")
-	}
-}
-
-private enum FaviconPreloadMockSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 100
-	static var faviconQueries: [(session: ri_handle, requestID: UInt64, pageURL: String)] = []
-
-	static func reset() {
-		callback = nil
-		context = nil
-		nextHandle = 100
-		faviconQueries.removeAll()
-	}
-
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = Int32(RI_OK.rawValue)
-		withUnsafePointer(to: &event) { ptr in
-			callback?(context, ptr)
-		}
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.set_event_callback = { cb, ctx in
-			FaviconPreloadMockSDK.callback = cb
-			FaviconPreloadMockSDK.context = ctx
-			return RI_OK
-		}
-		api.profile_open = { _, outHandle in
-			FaviconPreloadMockSDK.nextHandle += 1
-			outHandle?.pointee = FaviconPreloadMockSDK.nextHandle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, outHandle in
-			FaviconPreloadMockSDK.nextHandle += 1
-			outHandle?.pointee = FaviconPreloadMockSDK.nextHandle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.favicon_open = { _, _, _, outHandle in
-			FaviconPreloadMockSDK.nextHandle += 1
-			outHandle?.pointee = FaviconPreloadMockSDK.nextHandle
-			return RI_OK
-		}
-		api.favicon_close = { _ in RI_OK }
-		api.favicon_cancel = { _ in RI_OK }
-		api.favicon_query = { session, requestID, pageURLPtr in
-			let url = pageURLPtr.map { String(cString: $0) } ?? ""
-			FaviconPreloadMockSDK.faviconQueries.append((session, requestID, url))
-			return RI_OK
-		}
-		return api
 	}
 }

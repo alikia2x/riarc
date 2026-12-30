@@ -2,87 +2,92 @@ import AppKit
 import Foundation
 import SQLite3
 
-private enum SiteControlsMockSDK {
-	struct PermissionKey: Hashable {
-		let profile: ri_handle
-		let origin: String
-		let type: UInt32
-	}
-
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 500
-	static var permissionResponses: [(UInt64, ri_permission_decision)] = []
+private enum SiteControlsPermissionMirror {
 	static var pendingRequests: [UInt64: (profile: ri_handle, origin: String, type: ri_permission_type)] = [:]
-	static var contentSettings: [PermissionKey: ri_site_permission_setting] = [:]
-	static var permissionQueryCount = 0
-	static var clearedSiteDataCalls: [(ri_handle, String)] = []
-	static var clearedSiteCacheCalls: [(ri_handle, String)] = []
-	static var clearedSiteCookiesCalls: [(ri_handle, String)] = []
-	static var deletedHistoryURLs: [(ri_handle, String)] = []
-	static var clearedHistoryProfiles: [ri_handle] = []
-	static var zoomCalls: [(ri_handle, Double)] = []
-	static var evaluatedScripts: [(ri_handle, UInt64, String)] = []
-	static var createdTabURLs: [String] = []
-	static var devToolsOpenHandles: Set<ri_handle> = []
-	static var historySessionCallbacks: [ri_handle: (profile: ri_handle, cb: ri_history_callback, ctx: UnsafeMutableRawPointer?)] = [:]
-	static var historyOpenCount = 0
-	static var historyCloseOrder: [String] = []
-	static var historyCancelCount = 0
-	static var historyQueries: [(session: ri_handle, requestID: UInt64, query: String, endTimeUs: Int64, maxCount: UInt32)] = []
-	static var mockHistoryEntriesByProfile: [ri_handle: [(url: String, title: String, visitTimeUs: Int64, visitCount: Int32)]] = [:]
-	static var autoDeliverHistoryQueries = true
+	static var baseRespond: (@convention(c) (UInt64, ri_permission_decision) -> ri_status)?
 
 	static func reset() {
-		callback = nil
-		context = nil
-		nextHandle = 500
-		permissionResponses.removeAll()
 		pendingRequests.removeAll()
-		contentSettings.removeAll()
-		permissionQueryCount = 0
-		clearedSiteDataCalls.removeAll()
-		clearedSiteCacheCalls.removeAll()
-		clearedSiteCookiesCalls.removeAll()
-		deletedHistoryURLs.removeAll()
-		clearedHistoryProfiles.removeAll()
-		zoomCalls.removeAll()
-		evaluatedScripts.removeAll()
-		createdTabURLs.removeAll()
-		devToolsOpenHandles.removeAll()
-		historySessionCallbacks.removeAll()
-		historyOpenCount = 0
-		historyCloseOrder.removeAll()
-		historyCancelCount = 0
-		historyQueries.removeAll()
-		mockHistoryEntriesByProfile.removeAll()
-		autoDeliverHistoryQueries = true
+		baseRespond = nil
 	}
 
-	static func emitDevToolsStateChanged(profile: ri_handle, tab: ri_handle, isOpen: Bool) {
-		if isOpen {
-			devToolsOpenHandles.insert(tab)
-		} else {
-			devToolsOpenHandles.remove(tab)
+	static func emitPermissionRequested(
+		host: TestSDKHost,
+		profile: ri_handle,
+		tab: ri_handle,
+		requestID: UInt64,
+		type: ri_permission_type,
+		origin: String
+	) {
+		let normalized = URLCleaner.normalizedOrigin(for: origin) ?? origin.lowercased()
+		pendingRequests[requestID] = (profile: profile, origin: normalized, type: type)
+		host.emit(
+			RI_PERMISSION_REQUESTED,
+			profile: profile,
+			tab: tab,
+			code: Int32(type.rawValue),
+			requestID: requestID,
+			url: origin
+		)
+	}
+
+	static func install(on api: inout ri_api_v2) {
+		baseRespond = api.tab_respond_permission
+		api.tab_respond_permission = { requestID, decision in
+			let status = SiteControlsPermissionMirror.baseRespond?(requestID, decision) ?? RI_OK
+			if let pending = SiteControlsPermissionMirror.pendingRequests.removeValue(forKey: requestID),
+			   let host = TestSDKHost.current {
+				let key = TestSDKHost.SitePermissionKey(
+					profile: pending.profile,
+					origin: pending.origin,
+					type: pending.type
+				)
+				switch decision {
+				case RI_PERMISSION_ALLOW_PERSISTENT:
+					host.sitePermissions[key] = RI_SITE_PERMISSION_ALLOW
+				case RI_PERMISSION_DENY:
+					host.sitePermissions[key] = RI_SITE_PERMISSION_BLOCK
+				default:
+					break
+				}
+			}
+			return status
 		}
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_DEVTOOLS_STATE_CHANGED
-		event.profile = profile
-		event.tab = tab
-		event.boolean_flag = isOpen ? 1 : 0
-		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+}
+
+private enum SiteControlsHistoryOverride {
+	static var entriesByProfile: [ri_handle: [(url: String, title: String, visitTimeUs: Int64, visitCount: Int32)]] = [:]
+	static var autoDeliver = true
+	static var cancelCount = 0
+	static var closeOrder: [String] = []
+	static var baseQuery: (@convention(c) (ri_handle, UInt64, UnsafePointer<CChar>?, Int64, UInt32) -> ri_status)?
+	static var baseCancel: (@convention(c) (ri_handle) -> ri_status)?
+	static var baseHistoryClose: (@convention(c) (ri_handle) -> ri_status)?
+	static var baseProfileClose: (@convention(c) (ri_handle) -> ri_status)?
+
+	static func reset() {
+		entriesByProfile.removeAll()
+		autoDeliver = true
+		cancelCount = 0
+		closeOrder.removeAll()
+		baseQuery = nil
+		baseCancel = nil
+		baseHistoryClose = nil
+		baseProfileClose = nil
 	}
 
-	static func deliverHistoryPage(
+	static func deliverPage(
+		host: TestSDKHost,
 		session: ri_handle,
 		requestID: UInt64,
 		query: String,
 		endTimeUs: Int64,
 		maxCount: UInt32
 	) {
-		guard let registration = historySessionCallbacks[session] else { return }
-		let allEntries = (mockHistoryEntriesByProfile[registration.profile] ?? [])
+		guard let profile = host.historyProfiles[session],
+		      let (cb, ctx) = host.historyCallbacks[session] else { return }
+		let allEntries = (entriesByProfile[profile] ?? [])
 			.sorted { $0.visitTimeUs > $1.visitTimeUs }
 		let loweredQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 		let matching = allEntries.filter { entry in
@@ -100,22 +105,13 @@ private enum SiteControlsMockSDK {
 		let hasMore = matching.count > pageSlice.count
 		let nextEndTimeUs = hasMore ? (pageSlice.last?.visitTimeUs ?? 0) : 0
 
-		let cURLs = pageSlice.map { strdup($0.url) }
-		let cTitles = pageSlice.map { strdup($0.title) }
-		defer {
-			cURLs.forEach { free($0) }
-			cTitles.forEach { free($0) }
-		}
-		var rawEntries: [ri_history_entry] = []
-		rawEntries.reserveCapacity(pageSlice.count)
-		for idx in pageSlice.indices {
-			rawEntries.append(
-				ri_history_entry(
-					url: cURLs[idx],
-					title: cTitles[idx],
-					visit_time_us: pageSlice[idx].visitTimeUs,
-					visit_count: pageSlice[idx].visitCount
-				)
+		let arena = TestCStringArena()
+		let rawEntries = pageSlice.map { entry in
+			ri_history_entry(
+				url: arena.copy(entry.url),
+				title: arena.copy(entry.title),
+				visit_time_us: entry.visitTimeUs,
+				visit_count: entry.visitCount
 			)
 		}
 		rawEntries.withUnsafeBufferPointer { buffer in
@@ -128,50 +124,26 @@ private enum SiteControlsMockSDK {
 			page.next_end_time_us = nextEndTimeUs
 			page.has_more = hasMore ? 1 : 0
 			withUnsafePointer(to: &page) { pagePtr in
-				registration.cb(registration.ctx, pagePtr)
+				cb(ctx, pagePtr)
 			}
 		}
 	}
 
-	static func attachHistorySessionAPI(to api: inout ri_api_v2) {
-		api.profile_close = { profile in
-			SiteControlsMockSDK.historyCloseOrder.append("profile:\(profile)")
-			SiteControlsMockSDK.historySessionCallbacks = SiteControlsMockSDK.historySessionCallbacks.filter {
-				$0.value.profile != profile
-			}
-			return RI_OK
-		}
-		api.history_open = { profile, cb, ctx, outSession in
-			guard let cb, let outSession else { return RI_INVALID_ARGUMENT }
-			let handle = SiteControlsMockSDK.nextHandle
-			SiteControlsMockSDK.nextHandle += 1
-			SiteControlsMockSDK.historyOpenCount += 1
-			SiteControlsMockSDK.historySessionCallbacks[handle] = (profile: profile, cb: cb, ctx: ctx)
-			outSession.pointee = handle
-			return RI_OK
-		}
-		api.history_close = { session in
-			SiteControlsMockSDK.historyCloseOrder.append("history:\(session)")
-			return SiteControlsMockSDK.historySessionCallbacks.removeValue(forKey: session) != nil
-				? RI_OK
-				: RI_INVALID_HANDLE
-		}
-		api.history_cancel = { session in
-			guard SiteControlsMockSDK.historySessionCallbacks[session] != nil else {
-				return RI_INVALID_HANDLE
-			}
-			SiteControlsMockSDK.historyCancelCount += 1
-			return RI_OK
-		}
+	static func install(on api: inout ri_api_v2) {
+		baseQuery = api.history_query
+		baseCancel = api.history_cancel
+		baseHistoryClose = api.history_close
+		baseProfileClose = api.profile_close
 		api.history_query = { session, requestID, queryPtr, endTimeUs, maxCount in
-			guard SiteControlsMockSDK.historySessionCallbacks[session] != nil else {
+			guard let host = TestSDKHost.current, host.historyProfiles[session] != nil else {
 				return RI_INVALID_HANDLE
 			}
 			guard endTimeUs >= 0 else { return RI_INVALID_ARGUMENT }
-			let query = queryPtr.map { String(cString: $0) } ?? ""
-			SiteControlsMockSDK.historyQueries.append((session, requestID, query, endTimeUs, maxCount))
-			if SiteControlsMockSDK.autoDeliverHistoryQueries {
-				SiteControlsMockSDK.deliverHistoryPage(
+			let status = SiteControlsHistoryOverride.baseQuery?(session, requestID, queryPtr, endTimeUs, maxCount) ?? RI_OK
+			if status == RI_OK && SiteControlsHistoryOverride.autoDeliver {
+				let query = queryPtr.map { String(cString: $0) } ?? ""
+				SiteControlsHistoryOverride.deliverPage(
+					host: host,
 					session: session,
 					requestID: requestID,
 					query: query,
@@ -179,237 +151,23 @@ private enum SiteControlsMockSDK {
 					maxCount: maxCount
 				)
 			}
-			return RI_OK
+			return status
 		}
-		api.profile_delete_history_url = { profile, urlPtr in
-			guard let urlPtr else { return RI_INVALID_ARGUMENT }
-			let url = String(cString: urlPtr)
-			SiteControlsMockSDK.deletedHistoryURLs.append((profile, url))
-			SiteControlsMockSDK.mockHistoryEntriesByProfile[profile]?.removeAll { $0.url == url }
-			return RI_OK
-		}
-		api.profile_clear_history = { profile in
-			SiteControlsMockSDK.clearedHistoryProfiles.append(profile)
-			SiteControlsMockSDK.mockHistoryEntriesByProfile[profile] = []
-			return RI_OK
-		}
-	}
-
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = Int32(RI_OK.rawValue)
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func emitNavigationStarted(profile: ri_handle, tab: ri_handle, url: String) {
-		url.withCString { cURL in
-			let textPtr = strdup("")
-			defer { free(textPtr) }
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_NAVIGATION_STARTED
-			event.profile = profile
-			event.tab = tab
-			event.code = 0
-			event.url = cURL
-			event.text = UnsafePointer(textPtr)
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func emitNavigationFinished(
-		profile: ri_handle,
-		tab: ri_handle,
-		url: String,
-		code: Int32 = 0,
-		title: String? = nil
-	) {
-		url.withCString { cURL in
-			let textPtr = strdup(title ?? "")
-			defer { free(textPtr) }
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_NAVIGATION_FINISHED
-			event.profile = profile
-			event.tab = tab
-			event.code = code
-			event.url = cURL
-			event.text = UnsafePointer(textPtr)
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func emitTitleChanged(profile: ri_handle, tab: ri_handle, url: String = "", title: String) {
-		url.withCString { cURL in
-			title.withCString { cTitle in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_TITLE_CHANGED
-				event.profile = profile
-				event.tab = tab
-				event.url = cURL
-				event.text = cTitle
-				withUnsafePointer(to: &event) { callback?(context, $0) }
+		api.history_cancel = { session in
+			guard let host = TestSDKHost.current, host.historyProfiles[session] != nil else {
+				return RI_INVALID_HANDLE
 			}
+			SiteControlsHistoryOverride.cancelCount += 1
+			return SiteControlsHistoryOverride.baseCancel?(session) ?? RI_OK
 		}
-	}
-
-	static func emitPermissionRequested(
-		profile: ri_handle,
-		tab: ri_handle,
-		requestID: UInt64,
-		type: ri_permission_type,
-		origin: String
-	) {
-		let normalized = URLCleaner.normalizedOrigin(for: origin) ?? origin.lowercased()
-		pendingRequests[requestID] = (profile: profile, origin: normalized, type: type)
-		origin.withCString { cOrigin in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_PERMISSION_REQUESTED
-			event.profile = profile
-			event.tab = tab
-			event.request_id = requestID
-			event.code = Int32(type.rawValue)
-			event.url = cOrigin
-			withUnsafePointer(to: &event) { callback?(context, $0) }
+		api.history_close = { session in
+			SiteControlsHistoryOverride.closeOrder.append("history:\(session)")
+			return SiteControlsHistoryOverride.baseHistoryClose?(session) ?? RI_OK
 		}
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-
-		api.set_event_callback = { cb, ctx in
-			SiteControlsMockSDK.callback = cb
-			SiteControlsMockSDK.context = ctx
-			return RI_OK
+		api.profile_close = { profile in
+			SiteControlsHistoryOverride.closeOrder.append("profile:\(profile)")
+			return SiteControlsHistoryOverride.baseProfileClose?(profile) ?? RI_OK
 		}
-		api.profile_open = { _, outProfile in
-			let handle = SiteControlsMockSDK.nextHandle
-			SiteControlsMockSDK.nextHandle += 1
-			outProfile?.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, outSession in
-			let handle = SiteControlsMockSDK.nextHandle
-			SiteControlsMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.favicon_open = { _, _, _, outSession in
-			let handle = SiteControlsMockSDK.nextHandle
-			SiteControlsMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.favicon_close = { _ in RI_OK }
-		api.favicon_cancel = { _ in RI_OK }
-		api.favicon_query = { _, _, _ in RI_OK }
-		api.tab_create = { _, urlPtr, outTab in
-			let handle = SiteControlsMockSDK.nextHandle
-			SiteControlsMockSDK.nextHandle += 1
-			if let urlPtr {
-				SiteControlsMockSDK.createdTabURLs.append(String(cString: urlPtr))
-			}
-			outTab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { _ in RI_OK }
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_set_zoom = { handle, factor in
-			SiteControlsMockSDK.zoomCalls.append((handle, factor))
-			return RI_OK
-		}
-		api.tab_evaluate_javascript = { handle, requestID, scriptPtr in
-			let script = scriptPtr.map { String(cString: $0) } ?? ""
-			SiteControlsMockSDK.evaluatedScripts.append((handle, requestID, script))
-			return RI_OK
-		}
-		api.tab_respond_permission = { requestID, decision in
-			SiteControlsMockSDK.permissionResponses.append((requestID, decision))
-			if let pending = SiteControlsMockSDK.pendingRequests.removeValue(forKey: requestID) {
-				let key = PermissionKey(profile: pending.profile, origin: pending.origin, type: pending.type.rawValue)
-				switch decision {
-				case RI_PERMISSION_ALLOW_PERSISTENT:
-					SiteControlsMockSDK.contentSettings[key] = RI_SITE_PERMISSION_ALLOW
-				case RI_PERMISSION_DENY:
-					SiteControlsMockSDK.contentSettings[key] = RI_SITE_PERMISSION_BLOCK
-				default:
-					break
-				}
-			}
-			return RI_OK
-		}
-		api.profile_get_site_permission = { profile, originPtr, permType, outSetting in
-			guard let originPtr, let outSetting else { return RI_INVALID_ARGUMENT }
-			SiteControlsMockSDK.permissionQueryCount += 1
-			let raw = String(cString: originPtr)
-			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
-			let key = PermissionKey(profile: profile, origin: normalized, type: permType.rawValue)
-			outSetting.pointee = SiteControlsMockSDK.contentSettings[key] ?? RI_SITE_PERMISSION_ASK
-			return RI_OK
-		}
-		api.profile_set_site_permission = { profile, originPtr, permType, setting in
-			guard let originPtr else { return RI_INVALID_ARGUMENT }
-			let raw = String(cString: originPtr)
-			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
-			let key = PermissionKey(profile: profile, origin: normalized, type: permType.rawValue)
-			if setting == RI_SITE_PERMISSION_ASK {
-				SiteControlsMockSDK.contentSettings.removeValue(forKey: key)
-			} else {
-				SiteControlsMockSDK.contentSettings[key] = setting
-			}
-			return RI_OK
-		}
-		api.profile_clear_site_data = { profile, originPtr in
-			guard let originPtr else { return RI_INVALID_ARGUMENT }
-			let raw = String(cString: originPtr)
-			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
-			SiteControlsMockSDK.clearedSiteDataCalls.append((profile, normalized))
-			SiteControlsMockSDK.contentSettings = SiteControlsMockSDK.contentSettings.filter {
-				!($0.key.profile == profile && $0.key.origin == normalized)
-			}
-			return RI_OK
-		}
-		api.profile_clear_site_cache = { profile, originPtr in
-			guard let originPtr else { return RI_INVALID_ARGUMENT }
-			let raw = String(cString: originPtr)
-			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
-			SiteControlsMockSDK.clearedSiteCacheCalls.append((profile, normalized))
-			return RI_OK
-		}
-		api.profile_clear_site_cookies = { profile, originPtr in
-			guard let originPtr else { return RI_INVALID_ARGUMENT }
-			let raw = String(cString: originPtr)
-			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
-			SiteControlsMockSDK.clearedSiteCookiesCalls.append((profile, normalized))
-			return RI_OK
-		}
-		api.profile_delete_history_url = { profile, urlPtr in
-			guard let urlPtr else { return RI_INVALID_ARGUMENT }
-			SiteControlsMockSDK.deletedHistoryURLs.append((profile, String(cString: urlPtr)))
-			return RI_OK
-		}
-		api.profile_clear_history = { profile in
-			SiteControlsMockSDK.clearedHistoryProfiles.append(profile)
-			return RI_OK
-		}
-		api.tab_is_devtools_open = { handle, outOpen in
-			outOpen?.pointee = SiteControlsMockSDK.devToolsOpenHandles.contains(handle) ? 1 : 0
-			return RI_OK
-		}
-		return api
 	}
 }
 
@@ -617,12 +375,11 @@ enum WorkspaceSiteControlsHistoryTests {
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [tab], setActiveSpaceID: space.id)
 
-		SiteControlsMockSDK.reset()
-		var api = SiteControlsMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(
 				api: pointer,
 				store: store,
@@ -633,7 +390,7 @@ enum WorkspaceSiteControlsHistoryTests {
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			let tabHandle = coordinator.liveHandle(for: tab.id)!
 
 			// Internal schemes must not qualify as history URLs.
@@ -644,8 +401,8 @@ enum WorkspaceSiteControlsHistoryTests {
 
 			// Real HTTP(S) navigation updates tab URL & title.
 			let dirtyURL = "https://news.example:8443/story?utm_source=digest&id=42&fbclid=xyz#comments"
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: dirtyURL)
-			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: tabHandle, url: dirtyURL, title: "Breaking Story")
+			host.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: tabHandle, code: 0, url: dirtyURL, text: "")
+			host.emit(RI_TITLE_CHANGED, profile: profileHandle, tab: tabHandle, url: dirtyURL, text: "Breaking Story")
 			precondition(coordinator.activeItem?.title == "Breaking Story")
 
 			let initialCopiedToken = coordinator.sidebarView.model.snapshot.copiedCleanURLToken
@@ -669,20 +426,20 @@ enum WorkspaceSiteControlsHistoryTests {
 			             "Cmd+Y must open Library to History tab")
 
 			// Opening a history URL creates and attaches a new tab.
-			let countBeforeOpen = SiteControlsMockSDK.createdTabURLs.count
+			let countBeforeOpen = host.createdTabs.count
 			coordinator.openHistoryURL(dirtyURL)
-			precondition(SiteControlsMockSDK.createdTabURLs.count == countBeforeOpen + 1)
-			precondition(SiteControlsMockSDK.createdTabURLs.last == dirtyURL)
+			precondition(host.createdTabs.count == countBeforeOpen + 1)
+			precondition(host.createdTabs.last?.url == dirtyURL)
 
 			// Deleting single URL & clearing history forwards directly to Chromium HistoryService.
 			coordinator.deleteHistoryURL(dirtyURL, profileID: profile.id)
 			precondition(
-				SiteControlsMockSDK.deletedHistoryURLs.contains { $0.0 == profileHandle && $0.1 == dirtyURL },
+				host.deletedHistoryURLCalls.contains(.init(profile: profileHandle, url: dirtyURL)),
 				"deleteHistoryURL must forward deleted URL to Chromium HistoryService"
 			)
 			coordinator.clearHistory()
 			precondition(
-				SiteControlsMockSDK.clearedHistoryProfiles.contains(profileHandle),
+				host.clearedHistoryProfiles.contains(profileHandle),
 				"clearHistory must invoke Chromium HistoryService / BrowsingDataRemover clear"
 			)
 		}
@@ -724,34 +481,33 @@ enum WorkspaceSiteControlsHistoryTests {
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [todayTab, pinnedTab], setActiveSpaceID: space.id)
 
-		SiteControlsMockSDK.reset()
-		var api = SiteControlsMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { virtualNow })
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			let todayHandle = coordinator.liveHandle(for: todayTab.id)!
 
 			// 1. Observed page title is URL-scoped and cleared on failed navigation.
 			let urlA = "https://site-a.example/one"
-			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: urlA)
-			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: todayHandle, url: urlA, title: "Page A")
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: urlA, code: 0)
+			host.emit(RI_NAVIGATION_STARTED, profile: profileHandle, tab: todayHandle, code: 0, url: urlA, text: "")
+			host.emit(RI_TITLE_CHANGED, profile: profileHandle, tab: todayHandle, url: urlA, text: "Page A")
+			host.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: todayHandle, code: 0, url: urlA, text: "")
 			precondition(coordinator.state.tabRuntime.runtime(forItemID: todayTab.id)?.observedTitle(matching: urlA) == "Page A")
 
 			// 2. Failed navigation clears stale observedPageTitle.
 			let failedURL = "https://unreachable.example/missing"
-			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: failedURL)
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: failedURL, code: -105)
+			host.emit(RI_NAVIGATION_STARTED, profile: profileHandle, tab: todayHandle, code: 0, url: failedURL, text: "")
+			host.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: todayHandle, code: -105, url: failedURL, text: "")
 			precondition(coordinator.state.tabRuntime.runtime(forItemID: todayTab.id)?.observedPageTitle == nil)
 
 			// 3. Transient RI_TITLE_CHANGED with about:blank on a pinned tab must not overwrite pinned tab title.
 			coordinator.activateItem(pinnedTab.id)
 			let pinnedHandle = coordinator.liveHandle(for: pinnedTab.id)!
-			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: pinnedHandle, url: "about:blank", title: "about:blank")
+			host.emit(RI_TITLE_CHANGED, profile: profileHandle, tab: pinnedHandle, url: "about:blank", text: "about:blank")
 
 			let pinnedItemAfterBlank = coordinator.snapshot.items.first { $0.id == pinnedTab.id }!
 			precondition(
@@ -803,15 +559,24 @@ enum WorkspaceSiteControlsHistoryTests {
 			setActiveSpaceID: space.id
 		)
 
-		SiteControlsMockSDK.reset()
-		var api = SiteControlsMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
+		SiteControlsPermissionMirror.reset()
+		var clearedSiteDataCalls: [TestSDKHost.ProfileOriginCall] = []
+		host.onClearSiteData = { call in
+			guard let normalized = URLCleaner.normalizedOrigin(for: call.origin) else { return RI_INVALID_ARGUMENT }
+			clearedSiteDataCalls.append(.init(profile: call.profile, origin: normalized))
+			host.sitePermissions = host.sitePermissions.filter {
+				!($0.key.profile == call.profile && $0.key.origin == normalized)
+			}
+			return RI_OK
+		}
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI(customize: { SiteControlsPermissionMirror.install(on: &$0) }) { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { nowDate })
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			let appHandle = coordinator.liveHandle(for: appTab.id)!
 
 			// Instantiate otherTab as live too.
@@ -824,7 +589,8 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(initialSnapshot.activeSiteOrigin == "https://app.example")
 
 			// Persist ALLOW_PERSISTENT and DENY on respondToPermission, skip ALLOW_ONCE.
-			SiteControlsMockSDK.emitPermissionRequested(
+			SiteControlsPermissionMirror.emitPermissionRequested(
+				host: host,
 				profile: profileHandle,
 				tab: appHandle,
 				requestID: 9001,
@@ -833,7 +599,8 @@ enum WorkspaceSiteControlsHistoryTests {
 			)
 			coordinator.respondToPermission(requestID: 9001, decision: RI_PERMISSION_ALLOW_PERSISTENT)
 
-			SiteControlsMockSDK.emitPermissionRequested(
+			SiteControlsPermissionMirror.emitPermissionRequested(
+				host: host,
 				profile: profileHandle,
 				tab: appHandle,
 				requestID: 9002,
@@ -842,7 +609,8 @@ enum WorkspaceSiteControlsHistoryTests {
 			)
 			coordinator.respondToPermission(requestID: 9002, decision: RI_PERMISSION_ALLOW_ONCE)
 
-			SiteControlsMockSDK.emitPermissionRequested(
+			SiteControlsPermissionMirror.emitPermissionRequested(
+				host: host,
 				profile: profileHandle,
 				tab: appHandle,
 				requestID: 9003,
@@ -863,11 +631,11 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.count == 2)
 
 			// Repeated refresh() ticks for the same (profile, origin) must use the cached permissions without polling Chromium.
-			let queryCountBeforeRefresh = SiteControlsMockSDK.permissionQueryCount
+			let queryCountBeforeRefresh = host.sitePermissionQueries.count
 			coordinator.refresh()
 			coordinator.refresh()
 			precondition(
-				SiteControlsMockSDK.permissionQueryCount == queryCountBeforeRefresh,
+				host.sitePermissionQueries.count == queryCountBeforeRefresh,
 				"refresh() must not re-poll profile_get_site_permission when profile and origin are unchanged"
 			)
 
@@ -875,7 +643,7 @@ enum WorkspaceSiteControlsHistoryTests {
 			let expectedPermissionCount = BrowserSessionCoordinator.managedPermissionTypes.count
 			coordinator.sidebarRefreshSiteControls()
 			precondition(
-				SiteControlsMockSDK.permissionQueryCount == queryCountBeforeRefresh + expectedPermissionCount,
+				host.sitePermissionQueries.count == queryCountBeforeRefresh + expectedPermissionCount,
 				"opening Site Controls must re-query the \(expectedPermissionCount) managed permissions from Chromium"
 			)
 
@@ -893,35 +661,34 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.count == 2)
 
 			// Clearing a file:// URL must be a no-op.
-			SiteControlsMockSDK.clearedSiteDataCalls.removeAll()
+			clearedSiteDataCalls.removeAll()
 			coordinator.clearSiteData(origin: "file:///tmp/notes.html")
 			precondition(
-				SiteControlsMockSDK.clearedSiteDataCalls.isEmpty,
+				clearedSiteDataCalls.isEmpty,
 				"clearSiteData must ignore file:// origins"
 			)
 
 			// Zoom appTab to 1.5 before clearing site data.
 			coordinator.setZoomActiveTab(1.5)
 			precondition(coordinator.runtimeState(for: appTab.id)?.zoomFactor == 1.5)
-			SiteControlsMockSDK.zoomCalls.removeAll()
-			SiteControlsMockSDK.evaluatedScripts.removeAll()
-			SiteControlsMockSDK.clearedSiteDataCalls.removeAll()
+			host.resetRecordedCalls()
+			clearedSiteDataCalls.removeAll()
 
 			// Clear site data for https://app.example via Chromium BrowsingDataRemover (no JS storage hack).
 			coordinator.clearSiteData(origin: "https://app.example")
 
 			precondition(
-				SiteControlsMockSDK.clearedSiteDataCalls.contains { $0.0 == profileHandle && $0.1 == "https://app.example" },
+				clearedSiteDataCalls.contains(.init(profile: profileHandle, origin: "https://app.example")),
 				"clearSiteData must invoke Chromium profile_clear_site_data (BrowsingDataRemover)"
 			)
 			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.isEmpty,
 			             "clearSiteData must clear Chromium HostContentSettingsMap origin permissions")
 			precondition(coordinator.runtimeState(for: appTab.id)?.zoomFactor == 1.0,
 			             "clearSiteData must reset zoomFactor to 1.0 on matching live tabs")
-			precondition(SiteControlsMockSDK.zoomCalls.contains { $0.0 == appHandle && abs($0.1 - 1.0) < 0.001 })
-			precondition(!SiteControlsMockSDK.zoomCalls.contains { $0.0 == otherHandle })
+			precondition(host.zoomByTab[appHandle].map { abs($0 - 1.0) < 0.001 } == true)
+			precondition(host.zoomByTab[otherHandle] == nil)
 			precondition(
-				SiteControlsMockSDK.evaluatedScripts.isEmpty,
+				host.evaluateJavaScriptCalls.isEmpty,
 				"clearSiteData must use Chromium BrowsingDataRemover instead of JS localStorage.clear()"
 			)
 		}
@@ -999,11 +766,22 @@ enum WorkspaceSiteControlsHistoryTests {
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profileA, profileB], spaces: [spaceA, spaceB], items: [], setActiveSpaceID: spaceA.id)
 
-		SiteControlsMockSDK.reset()
-		var api = SiteControlsMockSDK.makeAPI()
-		SiteControlsMockSDK.attachHistorySessionAPI(to: &api)
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
+		SiteControlsHistoryOverride.reset()
+		var deletedHistoryURLs: [TestSDKHost.DeleteHistoryURLCall] = []
+		var clearedHistoryProfiles: [ri_handle] = []
+		host.onDeleteHistoryURL = { call in
+			deletedHistoryURLs.append(call)
+			SiteControlsHistoryOverride.entriesByProfile[call.profile]?.removeAll { $0.url == call.url }
+			return RI_OK
+		}
+		host.onClearHistory = { profile in
+			clearedHistoryProfiles.append(profile)
+			SiteControlsHistoryOverride.entriesByProfile[profile] = []
+			return RI_OK
+		}
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI(customize: { SiteControlsHistoryOverride.install(on: &$0) }) { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { referenceNow })
 			let profileAHandle = coordinator.profileHandle(for: profileA.id)!
 
@@ -1031,8 +809,8 @@ enum WorkspaceSiteControlsHistoryTests {
 					visitCount: Int32((index % 5) + 1)
 				))
 			}
-			SiteControlsMockSDK.mockHistoryEntriesByProfile[profileAHandle] = seededA
-			SiteControlsMockSDK.emitProfileReady(profile: profileAHandle)
+			SiteControlsHistoryOverride.entriesByProfile[profileAHandle] = seededA
+			host.emitProfileReady(profileAHandle)
 
 			let historyVM = coordinator.historyViewModel
 			historyVM.searchDebounceInterval = 0
@@ -1046,12 +824,12 @@ enum WorkspaceSiteControlsHistoryTests {
 			historyVM.setVisible(true)
 			precondition(historyVM.entries.count == 100, "page 1 must deliver 100 entries; got \(historyVM.entries.count)")
 			precondition(historyVM.hasMore, "page 1 must advertise hasMore when 260 entries exist")
-			precondition(SiteControlsMockSDK.historyQueries.last?.endTimeUs == 0)
+			precondition(host.historyQueries.last?.endTimeUs == 0)
 
 			// Page 2: next 100 entries using cursor next_end_time_us.
 			let cursorAfterPage1 = historyVM.entries.last!.visitTimeMicroseconds
 			historyVM.loadMore()
-			precondition(SiteControlsMockSDK.historyQueries.last?.endTimeUs == cursorAfterPage1,
+			precondition(host.historyQueries.last?.endTimeUs == cursorAfterPage1,
 			             "page 2 must pass prior page's next_end_time_us cursor")
 			precondition(historyVM.entries.count == 200, "page 2 must append to 200 entries; got \(historyVM.entries.count)")
 			precondition(historyVM.hasMore)
@@ -1064,19 +842,19 @@ enum WorkspaceSiteControlsHistoryTests {
 
 			// Background title updates update matching streamed entries in place without wiping loaded pagination pages,
 			// and background navigation notifications while paginated (>1 page) must not reload and wipe loaded pages.
-			let queriesBeforeBackgroundEvents = SiteControlsMockSDK.historyQueries.count
+			let queriesBeforeBackgroundEvents = host.historyQueries.count
 			historyVM.updateTitleInStream(
 				"Swift Deep Archive Entry (Updated)",
 				forURL: "https://history.example/item/250",
 				profileID: profileA.id
 			)
-			precondition(SiteControlsMockSDK.historyQueries.count == queriesBeforeBackgroundEvents,
+			precondition(host.historyQueries.count == queriesBeforeBackgroundEvents,
 			             "background title update must update streamed entries in place without reloading")
 			precondition(historyVM.entries.count == 260)
 			precondition(historyVM.entries.first(where: { $0.url == "https://history.example/item/250" })?.title == "Swift Deep Archive Entry (Updated)")
 
 			historyVM.notifyHistoryMutated(profileID: profileA.id)
-			precondition(SiteControlsMockSDK.historyQueries.count == queriesBeforeBackgroundEvents,
+			precondition(host.historyQueries.count == queriesBeforeBackgroundEvents,
 			             "background navigation while paginated must not wipe already-loaded pagination pages")
 			precondition(historyVM.entries.count == 260)
 
@@ -1090,22 +868,23 @@ enum WorkspaceSiteControlsHistoryTests {
 			// Opening entry #250 (not in SQLite) preserves its title from Chromium history stream.
 			let deepEntry = historyVM.entries.first { $0.url == "https://history.example/item/250" }!
 			historyVM.openEntry(deepEntry)
-			precondition(SiteControlsMockSDK.createdTabURLs.last == "https://history.example/item/250")
+			precondition(host.createdTabs.last?.url == "https://history.example/item/250")
 			precondition(coordinator.activeItem?.title == "Swift Deep Archive Entry",
 			             "opening an older Chromium history entry must preserve its title")
 
 			// Live search cancels in-flight query and ignores stale out-of-order responses.
-			SiteControlsMockSDK.autoDeliverHistoryQueries = false
-			let cancelsBefore = SiteControlsMockSDK.historyCancelCount
+			SiteControlsHistoryOverride.autoDeliver = false
+			let cancelsBefore = SiteControlsHistoryOverride.cancelCount
 			historyVM.updateSearchQuery("entry 1", immediate: true)
-			let staleQuery = SiteControlsMockSDK.historyQueries.last!
+			let staleQuery = host.historyQueries.last!
 			historyVM.updateSearchQuery("Deep Archive", immediate: true)
-			let freshQuery = SiteControlsMockSDK.historyQueries.last!
-			precondition(SiteControlsMockSDK.historyCancelCount > cancelsBefore,
+			let freshQuery = host.historyQueries.last!
+			precondition(SiteControlsHistoryOverride.cancelCount > cancelsBefore,
 			             "superseding search query must cancel prior in-flight history query")
 
 			// Deliver stale response first: must be ignored.
-			SiteControlsMockSDK.deliverHistoryPage(
+			SiteControlsHistoryOverride.deliverPage(
+				host: host,
 				session: staleQuery.session,
 				requestID: staleQuery.requestID,
 				query: staleQuery.query,
@@ -1115,7 +894,8 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(historyVM.isLoadingInitial, "stale search response must be ignored")
 
 			// Deliver fresh response: must populate only the matching entry.
-			SiteControlsMockSDK.deliverHistoryPage(
+			SiteControlsHistoryOverride.deliverPage(
+				host: host,
 				session: freshQuery.session,
 				requestID: freshQuery.requestID,
 				query: freshQuery.query,
@@ -1126,10 +906,10 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(historyVM.entries.map(\.url) == ["https://history.example/item/250"])
 
 			// Delete URL syncs to Chromium and removes it from the live stream immediately.
-			SiteControlsMockSDK.autoDeliverHistoryQueries = true
+			SiteControlsHistoryOverride.autoDeliver = true
 			historyVM.deleteEntry(historyVM.entries[0])
 			precondition(
-				SiteControlsMockSDK.deletedHistoryURLs.contains { $0.0 == profileAHandle && $0.1 == "https://history.example/item/250" },
+				deletedHistoryURLs.contains(.init(profile: profileAHandle, url: "https://history.example/item/250")),
 				"deleting a streamed history entry must call profile_delete_history_url"
 			)
 			precondition(historyVM.entries.isEmpty, "deleted URL must disappear immediately from live history stream")
@@ -1138,29 +918,30 @@ enum WorkspaceSiteControlsHistoryTests {
 			historyVM.updateSearchQuery("", immediate: true)
 			precondition(historyVM.entries.count == 100 && historyVM.hasMore)
 			historyVM.clearHistory()
-			precondition(SiteControlsMockSDK.clearedHistoryProfiles.contains(profileAHandle))
+			precondition(clearedHistoryProfiles.contains(profileAHandle))
 			precondition(historyVM.entries.isEmpty && historyVM.daySections.isEmpty && !historyVM.hasMore)
 
 			// Switch to profileB while History uses overlapping visibility tokens (simulating SwiftUI view recreation):
 			// releasing the old token after acquiring the new token must NOT cancel profileB's in-flight query.
 			historyVM.setVisible(false)
 			let oldToken = historyVM.acquireVisibilityToken()
-			SiteControlsMockSDK.autoDeliverHistoryQueries = false
+			SiteControlsHistoryOverride.autoDeliver = false
 			coordinator.switchToSpace(spaceB.id)
 			let profileBHandle = coordinator.profileHandle(for: profileB.id)!
 			let workMicros = Int64((referenceNow.timeIntervalSince1970 * 1_000_000.0).rounded())
-			SiteControlsMockSDK.mockHistoryEntriesByProfile[profileBHandle] = [
+			SiteControlsHistoryOverride.entriesByProfile[profileBHandle] = [
 				(url: "https://work.example/roadmap", title: "Work Roadmap", visitTimeUs: workMicros, visitCount: 3)
 			]
-			SiteControlsMockSDK.emitProfileReady(profile: profileBHandle)
+			host.emitProfileReady(profileBHandle)
 			precondition(coordinator.historyHandle(for: profileB.id) != nil)
-			let profileBQuery = SiteControlsMockSDK.historyQueries.last!
-			let cancelsBeforeOldRelease = SiteControlsMockSDK.historyCancelCount
+			let profileBQuery = host.historyQueries.last!
+			let cancelsBeforeOldRelease = SiteControlsHistoryOverride.cancelCount
 			let newToken = historyVM.acquireVisibilityToken()
 			historyVM.releaseVisibilityToken(oldToken)
-			precondition(SiteControlsMockSDK.historyCancelCount == cancelsBeforeOldRelease,
+			precondition(SiteControlsHistoryOverride.cancelCount == cancelsBeforeOldRelease,
 			             "releasing prior visibility token while a new token is active must not cancel profileB's in-flight query")
-			SiteControlsMockSDK.deliverHistoryPage(
+			SiteControlsHistoryOverride.deliverPage(
+				host: host,
 				session: profileBQuery.session,
 				requestID: profileBQuery.requestID,
 				query: profileBQuery.query,
@@ -1170,28 +951,28 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(historyVM.entries.map(\.url) == ["https://work.example/roadmap"],
 			             "switching to profileB must stream profileB's Chromium history")
 			historyVM.releaseVisibilityToken(newToken)
-			SiteControlsMockSDK.autoDeliverHistoryQueries = true
+			SiteControlsHistoryOverride.autoDeliver = true
 
 			// deleteProfile must explicitly close profile's history session BEFORE profile_close.
-			SiteControlsMockSDK.historyCloseOrder.removeAll()
+			SiteControlsHistoryOverride.closeOrder.removeAll()
 			let profileBHistoryHandle = coordinator.historyHandle(for: profileB.id)!
 			try! coordinator.deleteProfile(profileB.id)
-			let deletedHistoryIdx = SiteControlsMockSDK.historyCloseOrder.firstIndex(of: "history:\(profileBHistoryHandle)")
-			let deletedProfileIdx = SiteControlsMockSDK.historyCloseOrder.firstIndex(of: "profile:\(profileBHandle)")
+			let deletedHistoryIdx = SiteControlsHistoryOverride.closeOrder.firstIndex(of: "history:\(profileBHistoryHandle)")
+			let deletedProfileIdx = SiteControlsHistoryOverride.closeOrder.firstIndex(of: "profile:\(profileBHandle)")
 			precondition(
 				deletedHistoryIdx != nil && deletedProfileIdx != nil && deletedHistoryIdx! < deletedProfileIdx!,
-				"deleteProfile must call history_close before profile_close; order=\(SiteControlsMockSDK.historyCloseOrder)"
+				"deleteProfile must call history_close before profile_close; order=\(SiteControlsHistoryOverride.closeOrder)"
 			)
 			precondition(coordinator.historyHandle(for: profileB.id) == nil)
 
 			// Teardown must close remaining history sessions before closing profiles.
-			SiteControlsMockSDK.historyCloseOrder.removeAll()
+			SiteControlsHistoryOverride.closeOrder.removeAll()
 			coordinator.stop()
-			let lastHistoryClose = SiteControlsMockSDK.historyCloseOrder.lastIndex { $0.hasPrefix("history:") }
-			let firstProfileClose = SiteControlsMockSDK.historyCloseOrder.firstIndex { $0.hasPrefix("profile:") }
+			let lastHistoryClose = SiteControlsHistoryOverride.closeOrder.lastIndex { $0.hasPrefix("history:") }
+			let firstProfileClose = SiteControlsHistoryOverride.closeOrder.firstIndex { $0.hasPrefix("profile:") }
 			precondition(
 				lastHistoryClose != nil && firstProfileClose != nil && lastHistoryClose! < firstProfileClose!,
-				"stop() must close all history sessions before closing profiles; order=\(SiteControlsMockSDK.historyCloseOrder)"
+				"stop() must close all history sessions before closing profiles; order=\(SiteControlsHistoryOverride.closeOrder)"
 			)
 		}
 	}
@@ -1209,14 +990,13 @@ enum WorkspaceSiteControlsHistoryTests {
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
 
-		SiteControlsMockSDK.reset()
-		var api = SiteControlsMockSDK.makeAPI() // history_open is intentionally nil
+		let host = TestSDKHost()
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI(customize: { $0.history_open = nil }) { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { nowDate })
 			defer { coordinator.stop() }
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			let historyVM = coordinator.historyViewModel
 			historyVM.setVisible(true)
@@ -1251,26 +1031,27 @@ enum WorkspaceSiteControlsHistoryTests {
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [tab], setActiveSpaceID: space.id)
 
-		SiteControlsMockSDK.reset()
-		var api = SiteControlsMockSDK.makeAPI()
+		let host = TestSDKHost()
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { nowDate })
 			defer { coordinator.stop() }
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			let tabHandle = coordinator.liveHandle(for: tab.id)!
 
 			precondition(!coordinator.isActiveTabDevToolsOpen)
 			precondition(!coordinator.state.isActiveTabDevToolsOpen)
 			precondition(!coordinator.layout.sidebar.model.snapshot.isActiveTabDevToolsOpen)
 
-			SiteControlsMockSDK.emitDevToolsStateChanged(profile: profileHandle, tab: tabHandle, isOpen: true)
+			host.devToolsOpenTabs.insert(tabHandle)
+			host.emit(RI_DEVTOOLS_STATE_CHANGED, profile: profileHandle, tab: tabHandle, booleanFlag: true)
 			precondition(coordinator.isActiveTabDevToolsOpen)
 			precondition(coordinator.state.isActiveTabDevToolsOpen)
 			precondition(coordinator.layout.sidebar.model.snapshot.isActiveTabDevToolsOpen)
 
-			SiteControlsMockSDK.emitDevToolsStateChanged(profile: profileHandle, tab: tabHandle, isOpen: false)
+			host.devToolsOpenTabs.remove(tabHandle)
+			host.emit(RI_DEVTOOLS_STATE_CHANGED, profile: profileHandle, tab: tabHandle, booleanFlag: false)
 			precondition(!coordinator.isActiveTabDevToolsOpen)
 			precondition(!coordinator.state.isActiveTabDevToolsOpen)
 			precondition(!coordinator.layout.sidebar.model.snapshot.isActiveTabDevToolsOpen)
@@ -1322,14 +1103,13 @@ enum WorkspaceSiteControlsHistoryTests {
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [siteTab], setActiveSpaceID: space.id)
 
-		SiteControlsMockSDK.reset()
-		var api = SiteControlsMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
 
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { nowDate })
 			defer { coordinator.stop() }
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			let viewModel = coordinator.sidebarView.model
 
 			coordinator.setSitePermission(
@@ -1342,41 +1122,41 @@ enum WorkspaceSiteControlsHistoryTests {
 			// Clear Cache calls profile_clear_site_cache only and preserves cookies/history/permissions.
 			viewModel.clearSiteCache(origin: "https://Gemini.Google.com:443/app")
 			precondition(
-				SiteControlsMockSDK.clearedSiteCacheCalls.contains { $0.0 == profileHandle && $0.1 == "https://gemini.google.com" },
+				host.clearedSiteCacheCalls.contains(.init(profile: profileHandle, origin: "https://gemini.google.com")),
 				"clearSiteCache must invoke profile_clear_site_cache with normalized origin"
 			)
-			precondition(SiteControlsMockSDK.clearedSiteCookiesCalls.isEmpty)
-			precondition(SiteControlsMockSDK.clearedSiteDataCalls.isEmpty)
+			precondition(host.clearedSiteCookiesCalls.isEmpty)
+			precondition(host.clearedSiteDataCalls.isEmpty)
 			precondition(coordinator.layout.isToastVisible && coordinator.layout.activeToastMessage == "Cleared Site Cache")
 			precondition(viewModel.snapshot.activeSitePermissions.count == 1)
 
 			// Clear Cookies calls profile_clear_site_cookies only and preserves history/permissions.
 			viewModel.clearSiteCookies(origin: "https://gemini.google.com")
 			precondition(
-				SiteControlsMockSDK.clearedSiteCookiesCalls.contains { $0.0 == profileHandle && $0.1 == "https://gemini.google.com" },
+				host.clearedSiteCookiesCalls.contains(.init(profile: profileHandle, origin: "https://gemini.google.com")),
 				"clearSiteCookies must invoke profile_clear_site_cookies with normalized origin"
 			)
-			precondition(SiteControlsMockSDK.clearedSiteDataCalls.isEmpty)
+			precondition(host.clearedSiteDataCalls.isEmpty)
 			precondition(coordinator.layout.isToastVisible && coordinator.layout.activeToastMessage == "Cleared Site Cookies")
 			precondition(viewModel.snapshot.activeSitePermissions.count == 1)
 
 			// Non-HTTP(S) origins are ignored cleanly.
-			let cacheCountBefore = SiteControlsMockSDK.clearedSiteCacheCalls.count
-			let cookieCountBefore = SiteControlsMockSDK.clearedSiteCookiesCalls.count
-			let tabCountBefore = SiteControlsMockSDK.createdTabURLs.count
+			let cacheCountBefore = host.clearedSiteCacheCalls.count
+			let cookieCountBefore = host.clearedSiteCookiesCalls.count
+			let tabCountBefore = host.createdTabs.count
 			viewModel.clearSiteCache(origin: "file:///tmp/local.html")
 			viewModel.clearSiteCookies(origin: "about:blank")
 			viewModel.openSiteSettings(origin: "file:///tmp/local.html")
-			precondition(SiteControlsMockSDK.clearedSiteCacheCalls.count == cacheCountBefore)
-			precondition(SiteControlsMockSDK.clearedSiteCookiesCalls.count == cookieCountBefore)
-			precondition(SiteControlsMockSDK.createdTabURLs.count == tabCountBefore)
+			precondition(host.clearedSiteCacheCalls.count == cacheCountBefore)
+			precondition(host.clearedSiteCookiesCalls.count == cookieCountBefore)
+			precondition(host.createdTabs.count == tabCountBefore)
 
 			// All Site Settings opens a new tab to chrome://settings/content/siteDetails?site=<percent-encoded-origin>.
 			viewModel.openSiteSettings(origin: "https://gemini.google.com/app")
 			let expectedSettingsURL = "chrome://settings/content/siteDetails?site=https%3A%2F%2Fgemini.google.com"
 			precondition(
-				SiteControlsMockSDK.createdTabURLs.last == expectedSettingsURL,
-				"openSiteSettings must create a new tab at \(expectedSettingsURL); got \(SiteControlsMockSDK.createdTabURLs.last ?? "nil")"
+				host.createdTabs.last?.url == expectedSettingsURL,
+				"openSiteSettings must create a new tab at \(expectedSettingsURL); got \(host.createdTabs.last?.url ?? "nil")"
 			)
 			precondition(
 				coordinator.activeItem?.effectiveURL == expectedSettingsURL,

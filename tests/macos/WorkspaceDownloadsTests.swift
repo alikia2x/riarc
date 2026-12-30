@@ -2,33 +2,9 @@ import AppKit
 import Foundation
 import SQLite3
 
-private enum DownloadsMockSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 100
-	static var pausedIDs: [UInt64] = []
-	static var resumedIDs: [UInt64] = []
-	static var cancelledIDs: [UInt64] = []
-
-	static func reset() {
-		callback = nil
-		context = nil
-		nextHandle = 100
-		pausedIDs.removeAll()
-		resumedIDs.removeAll()
-		cancelledIDs.removeAll()
-	}
-
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = Int32(RI_OK.rawValue)
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func emitDownloadUpdated(
+enum WorkspaceDownloadsTests {
+	private static func emitDownloadUpdated(
+		host: TestSDKHost,
 		profile: ri_handle,
 		tab: ri_handle,
 		downloadID: UInt64,
@@ -55,15 +31,14 @@ private enum DownloadsMockSDK {
 							file_name: cFile
 						)
 						withUnsafePointer(to: &dl) { dlPtr in
-							var event = ri_event()
-							event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-							event.type = RI_DOWNLOAD_UPDATED
-							event.profile = profile
-							event.tab = tab
-							event.url = sourceURL.isEmpty ? nil : cURL
-							event.boolean_flag = isPaused ? 1 : 0
-							event.download = dlPtr
-							withUnsafePointer(to: &event) { callback?(context, $0) }
+							host.emitEvent { event in
+								event.type = RI_DOWNLOAD_UPDATED
+								event.profile = profile
+								event.tab = tab
+								event.url = sourceURL.isEmpty ? nil : cURL
+								event.boolean_flag = isPaused ? 1 : 0
+								event.download = dlPtr
+							}
 						}
 					}
 				}
@@ -71,68 +46,6 @@ private enum DownloadsMockSDK {
 		}
 	}
 
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-
-		api.set_event_callback = { cb, ctx in
-			DownloadsMockSDK.callback = cb
-			DownloadsMockSDK.context = ctx
-			return RI_OK
-		}
-		api.profile_open = { _, outProfile in
-			let handle = DownloadsMockSDK.nextHandle
-			DownloadsMockSDK.nextHandle += 1
-			outProfile?.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, outSession in
-			let handle = DownloadsMockSDK.nextHandle
-			DownloadsMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.favicon_open = { _, _, _, outSession in
-			let handle = DownloadsMockSDK.nextHandle
-			DownloadsMockSDK.nextHandle += 1
-			outSession?.pointee = handle
-			return RI_OK
-		}
-		api.favicon_close = { _ in RI_OK }
-		api.favicon_cancel = { _ in RI_OK }
-		api.favicon_query = { _, _, _ in RI_OK }
-		api.tab_create = { _, _, outTab in
-			let handle = DownloadsMockSDK.nextHandle
-			DownloadsMockSDK.nextHandle += 1
-			outTab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { _ in RI_OK }
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.download_cancel = { downloadID in
-			DownloadsMockSDK.cancelledIDs.append(downloadID)
-			return RI_OK
-		}
-		api.download_pause = { downloadID in
-			DownloadsMockSDK.pausedIDs.append(downloadID)
-			return RI_OK
-		}
-		api.download_resume = { downloadID in
-			DownloadsMockSDK.resumedIDs.append(downloadID)
-			return RI_OK
-		}
-		return api
-	}
-}
-
-enum WorkspaceDownloadsTests {
 	static func runAll() {
 		testV2ToV3MigrationAndDownloadStoreCRUD()
 		testCoordinatorDownloadFlowExemptionsControlsAndDragOut()
@@ -436,8 +349,7 @@ enum WorkspaceDownloadsTests {
 		)
 		space.activeItemID = downloadTab.id
 
-		DownloadsMockSDK.reset()
-		var api = DownloadsMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -451,7 +363,7 @@ enum WorkspaceDownloadsTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
 					store: store,
@@ -462,7 +374,7 @@ enum WorkspaceDownloadsTests {
 
 				let viewModel = coordinator.sidebarView.model
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				DownloadsMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				let downloadTabHandle = coordinator.liveHandle(for: downloadTab.id)!
 				// Switch active tab to otherTab so downloadTab is NOT exempt by isActiveTab.
@@ -474,7 +386,8 @@ enum WorkspaceDownloadsTests {
 
 				// 1. Emit .inProgress from downloadTab.
 				virtualNow = baseDate.addingTimeInterval(60)
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: profileHandle,
 					tab: downloadTabHandle,
 					downloadID: sdkDownloadID,
@@ -517,9 +430,10 @@ enum WorkspaceDownloadsTests {
 
 				// 3. Dispatch pause, resume, cancel via SidebarViewModel.
 				viewModel.pauseDownload(inProgressRecord.id)
-				precondition(DownloadsMockSDK.pausedIDs == [sdkDownloadID])
+				precondition(host.pausedDownloads == [sdkDownloadID])
 
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: profileHandle,
 					tab: 0,
 					downloadID: sdkDownloadID,
@@ -536,14 +450,15 @@ enum WorkspaceDownloadsTests {
 				precondition(coordinator.associatedTabItemID(forDownloadRecordID: inProgressRecord.id) == downloadTab.id)
 
 				viewModel.resumeDownload(inProgressRecord.id)
-				precondition(DownloadsMockSDK.resumedIDs == [sdkDownloadID])
+				precondition(host.resumedDownloads == [sdkDownloadID])
 
 				viewModel.cancelDownload(inProgressRecord.id)
-				precondition(DownloadsMockSDK.cancelledIDs == [sdkDownloadID])
+				precondition(host.cancelledDownloads == [sdkDownloadID])
 
 				// 4. Transition to .completed while file is still missing on disk.
 				virtualNow = baseDate.addingTimeInterval(13 * 3600 + 30)
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: profileHandle,
 					tab: downloadTabHandle,
 					downloadID: sdkDownloadID,
@@ -585,7 +500,8 @@ enum WorkspaceDownloadsTests {
 
 				// 6. Add another inProgress and a cancelled download, test removeDownload & clearCompletedDownloads.
 				virtualNow = virtualNow.addingTimeInterval(10)
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: profileHandle,
 					tab: 0,
 					downloadID: 888,
@@ -597,7 +513,8 @@ enum WorkspaceDownloadsTests {
 					fileName: "live.zip"
 				)
 				virtualNow = virtualNow.addingTimeInterval(10)
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: profileHandle,
 					tab: 0,
 					downloadID: 889,
@@ -623,7 +540,7 @@ enum WorkspaceDownloadsTests {
 
 				let liveID = viewModel.snapshot.downloads[0].id
 				viewModel.removeDownload(liveID)
-				precondition(DownloadsMockSDK.cancelledIDs.contains(888), "removing an inProgress download must cancel it in SDK")
+				precondition(host.cancelledDownloads.contains(888), "removing an inProgress download must cancel it in SDK")
 				precondition(viewModel.snapshot.downloads.isEmpty)
 				let afterLiveRemove = try store.listDownloads(profileID: profile.id)
 				precondition(afterLiveRemove.isEmpty)
@@ -723,8 +640,7 @@ enum WorkspaceDownloadsTests {
 			updatedAt: baseDate.addingTimeInterval(20)
 		)
 
-		DownloadsMockSDK.reset()
-		var api = DownloadsMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -747,7 +663,7 @@ enum WorkspaceDownloadsTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
 					store: store,
@@ -802,8 +718,7 @@ enum WorkspaceDownloadsTests {
 		let otherProfile = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1, createdAt: baseDate)
 		let space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0, createdAt: baseDate)
 
-		DownloadsMockSDK.reset()
-		var api = DownloadsMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -816,7 +731,7 @@ enum WorkspaceDownloadsTests {
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			try withUnsafePointer(to: &api) { pointer in
+			try host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(
 					api: pointer,
 					store: store,
@@ -827,10 +742,11 @@ enum WorkspaceDownloadsTests {
 
 				let viewModel = coordinator.sidebarView.model
 				let profileHandle = coordinator.profileHandle(for: profile.id)!
-				DownloadsMockSDK.emitProfileReady(profile: profileHandle)
+				host.emitProfileReady(profileHandle)
 
 				// Unknown or closed profile handle must never leak into activeProfile.
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: 99_999,
 					tab: 0,
 					downloadID: 501,
@@ -851,7 +767,8 @@ enum WorkspaceDownloadsTests {
 				virtualNow = virtualNow.addingTimeInterval(10)
 				let sdkDownloadID: UInt64 = 888
 				let targetPath = tempDir.appendingPathComponent("cancelled-race.zip").path
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: profileHandle,
 					tab: 0,
 					downloadID: sdkDownloadID,
@@ -866,14 +783,15 @@ enum WorkspaceDownloadsTests {
 				let recordID = viewModel.snapshot.downloads[0].id
 
 				viewModel.removeDownload(recordID)
-				precondition(DownloadsMockSDK.cancelledIDs.contains(sdkDownloadID))
+				precondition(host.cancelledDownloads.contains(sdkDownloadID))
 				precondition(viewModel.snapshot.downloads.isEmpty)
 				let afterRemove = try store.listDownloads(profileID: profile.id)
 				precondition(afterRemove.isEmpty)
 
 				// Trailing in-progress and cancelled events for the removed SDK ID must not resurrect the row.
 				virtualNow = virtualNow.addingTimeInterval(1)
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: profileHandle,
 					tab: 0,
 					downloadID: sdkDownloadID,
@@ -884,7 +802,8 @@ enum WorkspaceDownloadsTests {
 					mimeType: "application/zip",
 					fileName: "cancelled-race.zip"
 				)
-				DownloadsMockSDK.emitDownloadUpdated(
+				emitDownloadUpdated(
+					host: host,
 					profile: profileHandle,
 					tab: 0,
 					downloadID: sdkDownloadID,

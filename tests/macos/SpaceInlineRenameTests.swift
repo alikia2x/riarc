@@ -2,26 +2,6 @@ import AppKit
 import Foundation
 import SwiftUI
 
-private enum InlineRenameMockSDK {
-	static var apiTable: ri_api_v2 = {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.get_info = { outInfo in
-			guard let outInfo, Int(outInfo.pointee.struct_size) >= MemoryLayout<ri_sdk_info>.size else {
-				return RI_INVALID_ARGUMENT
-			}
-			outInfo.pointee.api_version = RI_API_VERSION_2
-			return RI_OK
-		}
-		return api
-	}()
-
-	static var api: UnsafePointer<ri_api_v2> {
-		withUnsafePointer(to: &apiTable) { $0 }
-	}
-}
-
 private final class InlineRenameTestSidebarDelegate: SidebarActionDelegate {
 	var selectedSpaceIDs: [UUID] = []
 	var renamedSpaces: [(UUID, String)] = []
@@ -303,74 +283,78 @@ enum SpaceInlineRenameTests {
 		}
 
 		let store = try! WorkspaceStore(databaseURL: paths.dbURL)
-		let coordinator = BrowserSessionCoordinator(
-			api: InlineRenameMockSDK.api,
-			store: store,
-			showWindow: false,
-			preferences: isolated.prefs
-		)
-		let profile = coordinator.activeProfile!
-		let spaceA = coordinator.activeSpace!
-		let spaceB = try! coordinator.createSpace(profileID: profile.id, name: "Music", iconName: "music.note", theme: .ocean)
+		let host = TestSDKHost()
+		host.withAPI { api in
+			let coordinator = BrowserSessionCoordinator(
+				api: api,
+				store: store,
+				showWindow: false,
+				preferences: isolated.prefs
+			)
+			defer { coordinator.stop() }
+			let profile = coordinator.activeProfile!
+			let spaceA = coordinator.activeSpace!
+			let spaceB = try! coordinator.createSpace(profileID: profile.id, name: "Music", iconName: "music.note", theme: .ocean)
 
-		var draft = spaceA.name
-		var commitCount = 0
-		var cancelCount = 0
-		let representable = SidebarInlineRenameTextField(
-			text: Binding(get: { draft }, set: { draft = $0 }),
-			placeholder: "Space Name",
-			font: .systemFont(ofSize: SidebarSpaceHeaderView.titleFontSize, weight: .semibold),
-			textColor: .labelColor,
-			selectionFillColor: SidebarSpaceHeaderView.inlineSelectionFillColor(for: BrowserColors(isDark: false)),
-			selectionTextColor: .labelColor,
-			isBordered: false,
-			commitOnFocusLoss: true,
-			onCommit: {
-				commitCount += 1
-				let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-				if !trimmed.isEmpty, trimmed != spaceA.name {
-					try? coordinator.renameSpace(spaceA.id, name: trimmed)
-				}
-			},
-			onCancel: { cancelCount += 1 }
-		)
-		let fieldCoordinator = representable.makeCoordinator()
-		let field = SidebarInlineRenameTextField.InlineRenameNSTextField(
-			frame: NSRect(x: 20, y: 500, width: 180, height: 18)
-		)
-		field.isBordered = false
-		field.drawsBackground = false
-		field.focusRingType = .none
-		field.isEditable = true
-		field.isSelectable = true
-		field.stringValue = draft
-		field.delegate = fieldCoordinator
-		coordinator.layout.sidebar.addSubview(field)
-		defer { field.removeFromSuperview() }
-
-		precondition(
-			SidebarInlineRenameTextField.focusAndStyle(
-				field,
+			var draft = spaceA.name
+			var commitCount = 0
+			var cancelCount = 0
+			let representable = SidebarInlineRenameTextField(
+				text: Binding(get: { draft }, set: { draft = $0 }),
+				placeholder: "Space Name",
+				font: .systemFont(ofSize: SidebarSpaceHeaderView.titleFontSize, weight: .semibold),
 				textColor: .labelColor,
 				selectionFillColor: SidebarSpaceHeaderView.inlineSelectionFillColor(for: BrowserColors(isDark: false)),
 				selectionTextColor: .labelColor,
-				selectAll: true
+				isBordered: false,
+				commitOnFocusLoss: true,
+				onCommit: {
+					commitCount += 1
+					let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+					if !trimmed.isEmpty, trimmed != spaceA.name {
+						try? coordinator.renameSpace(spaceA.id, name: trimmed)
+					}
+				},
+				onCancel: { cancelCount += 1 }
 			)
-		)
-		field.stringValue = "Renamed Source"
-		draft = "Renamed Source"
+			let fieldCoordinator = representable.makeCoordinator()
+			let field = SidebarInlineRenameTextField.InlineRenameNSTextField(
+				frame: NSRect(x: 20, y: 500, width: 180, height: 18)
+			)
+			field.isBordered = false
+			field.drawsBackground = false
+			field.focusRingType = .none
+			field.isEditable = true
+			field.isSelectable = true
+			field.stringValue = draft
+			field.delegate = fieldCoordinator
+			coordinator.layout.sidebar.addSubview(field)
+			defer { field.removeFromSuperview() }
 
-		coordinator.switchToSpace(spaceB.id)
+			precondition(
+				SidebarInlineRenameTextField.focusAndStyle(
+					field,
+					textColor: .labelColor,
+					selectionFillColor: SidebarSpaceHeaderView.inlineSelectionFillColor(for: BrowserColors(isDark: false)),
+					selectionTextColor: .labelColor,
+					selectAll: true
+				)
+			)
+			field.stringValue = "Renamed Source"
+			draft = "Renamed Source"
 
-		precondition(coordinator.activeSpace?.id == spaceB.id, "switchToSpace must activate Space B")
-		precondition((coordinator.window.firstResponder as? NSText)?.isEditable != true,
-		             "switchToSpace must resign inline rename field editor cleanly")
-		precondition(commitCount == 1 && cancelCount == 0,
-		             "switchToSpace mid-rename must commit Space A draft once")
-		precondition(coordinator.state.space(for: spaceA.id)?.name == "Renamed Source",
-		             "Space A must receive its committed inline rename")
-		precondition(coordinator.state.space(for: spaceB.id)?.name == "Music",
-		             "Space B must remain unaffected by Space A's rename")
+			coordinator.switchToSpace(spaceB.id)
+
+			precondition(coordinator.activeSpace?.id == spaceB.id, "switchToSpace must activate Space B")
+			precondition((coordinator.window.firstResponder as? NSText)?.isEditable != true,
+			             "switchToSpace must resign inline rename field editor cleanly")
+			precondition(commitCount == 1 && cancelCount == 0,
+			             "switchToSpace mid-rename must commit Space A draft once")
+			precondition(coordinator.state.space(for: spaceA.id)?.name == "Renamed Source",
+			             "Space A must receive its committed inline rename")
+			precondition(coordinator.state.space(for: spaceB.id)?.name == "Music",
+			             "Space B must remain unaffected by Space A's rename")
+		}
 	}
 
 	static func testInlineRenamePersistsTrimmedNameWithUndoRedo() {
@@ -382,29 +366,33 @@ enum SpaceInlineRenameTests {
 		}
 
 		let store = try! WorkspaceStore(databaseURL: paths.dbURL)
-		let coordinator = BrowserSessionCoordinator(
-			api: InlineRenameMockSDK.api,
-			store: store,
-			showWindow: false,
-			preferences: isolated.prefs
-		)
-		let space = coordinator.activeSpace!
-		let originalName = space.name
+		let host = TestSDKHost()
+		host.withAPI { api in
+			let coordinator = BrowserSessionCoordinator(
+				api: api,
+				store: store,
+				showWindow: false,
+				preferences: isolated.prefs
+			)
+			defer { coordinator.stop() }
+			let space = coordinator.activeSpace!
+			let originalName = space.name
 
-		var state = SidebarSpaceRenameState()
-		state.begin(space: space)
-		state.draftName = "  Explore Renamed  "
-		let committed = state.commitName(for: space)!
-		coordinator.sidebarView.model.renameSpace(space.id, name: committed)
+			var state = SidebarSpaceRenameState()
+			state.begin(space: space)
+			state.draftName = "  Explore Renamed  "
+			let committed = state.commitName(for: space)!
+			coordinator.sidebarView.model.renameSpace(space.id, name: committed)
 
-		precondition(coordinator.activeSpace?.name == "Explore Renamed",
-		             "inline Space rename must persist trimmed name")
-		precondition(coordinator.undoWorkspaceAction(), "Space rename must be undoable")
-		precondition(coordinator.activeSpace?.name == originalName,
-		             "undo must restore previous Space name")
-		precondition(coordinator.redoWorkspaceAction(), "Space rename must be redoable")
-		precondition(coordinator.activeSpace?.name == "Explore Renamed",
-		             "redo must reapply renamed Space name")
+			precondition(coordinator.activeSpace?.name == "Explore Renamed",
+			             "inline Space rename must persist trimmed name")
+			precondition(coordinator.undoWorkspaceAction(), "Space rename must be undoable")
+			precondition(coordinator.activeSpace?.name == originalName,
+			             "undo must restore previous Space name")
+			precondition(coordinator.redoWorkspaceAction(), "Space rename must be redoable")
+			precondition(coordinator.activeSpace?.name == "Explore Renamed",
+			             "redo must reapply renamed Space name")
+		}
 
 		let reloaded = try! WorkspaceStore(databaseURL: paths.dbURL).loadSnapshot()
 		let reloadedActive = reloaded.spaces.first(where: { $0.id == reloaded.activeSpaceID })

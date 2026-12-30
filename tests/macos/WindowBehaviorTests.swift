@@ -40,95 +40,6 @@ enum WindowBehaviorTests {
 		}
 	}
 
-	private enum MockWindowSDK {
-		static var eventCallback: ri_event_callback?
-		static var eventContext: UnsafeMutableRawPointer?
-		static var nextProfileHandle: ri_handle = 100
-		static var nextTabHandle: ri_handle = 500
-		static var createdTabs: [ri_handle: String] = [:]
-		static var closedTabs: [ri_handle] = []
-		static var quitCount = 0
-
-		static func reset() {
-			eventCallback = nil
-			eventContext = nil
-			nextProfileHandle = 100
-			nextTabHandle = 500
-			createdTabs = [:]
-			closedTabs = []
-			quitCount = 0
-		}
-
-		static func makeAPI() -> ri_api_v2 {
-			var api = ri_api_v2()
-			api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-			api.api_version = RI_API_VERSION_2
-			api.set_event_callback = { callback, context in
-				MockWindowSDK.eventCallback = callback
-				MockWindowSDK.eventContext = context
-				return RI_OK
-			}
-			api.profile_open = { _, outHandle in
-				MockWindowSDK.nextProfileHandle += 1
-				outHandle?.pointee = MockWindowSDK.nextProfileHandle
-				return RI_OK
-			}
-			api.profile_close = { _ in RI_OK }
-			api.tab_create = { _, cURL, outHandle in
-				MockWindowSDK.nextTabHandle += 1
-				let handle = MockWindowSDK.nextTabHandle
-				MockWindowSDK.createdTabs[handle] = cURL.map { String(cString: $0) } ?? ""
-				outHandle?.pointee = handle
-				return RI_OK
-			}
-			api.tab_close = { handle in
-				MockWindowSDK.closedTabs.append(handle)
-				MockWindowSDK.createdTabs.removeValue(forKey: handle)
-				return RI_OK
-			}
-			api.tab_attach = { _, _ in RI_OK }
-			api.tab_detach = { _ in RI_OK }
-			api.tab_set_visible = { _, _ in RI_OK }
-			api.tab_focus = { _ in RI_OK }
-			api.tab_resign_focus = { _ in RI_OK }
-			api.tab_navigate = { handle, cURL in
-				MockWindowSDK.createdTabs[handle] = cURL.map { String(cString: $0) } ?? ""
-				return RI_OK
-			}
-			api.request_quit = {
-				MockWindowSDK.quitCount += 1
-				return RI_OK
-			}
-			return api
-		}
-
-		static func emitProfileReady(profile: ri_handle) {
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_PROFILE_READY
-			event.profile = profile
-			event.code = Int32(RI_OK.rawValue)
-			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-		}
-
-		static func emitPopup(profile: ri_handle, url: String) -> ri_handle {
-			nextTabHandle += 1
-			let handle = nextTabHandle
-			createdTabs[handle] = url
-			url.withCString { cURL in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_POPUP_CREATED
-				event.profile = profile
-				event.tab = 0
-				event.related_tab = handle
-				event.url = cURL
-				withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-			}
-			return handle
-		}
-	}
-
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
 		let suiteName = "com.riarc.tests.windowbehavior.\(UUID().uuidString)"
 		let defaults = UserDefaults(suiteName: suiteName)!
@@ -305,10 +216,9 @@ enum WindowBehaviorTests {
 		defer { defaults.removePersistentDomain(forName: suiteName) }
 		let prefs = BrowserPreferences(userDefaults: defaults)
 
-		MockWindowSDK.reset()
-		var api = MockWindowSDK.makeAPI()
+		let host = TestSDKHost()
 		let store = try! WorkspaceStore.inMemory()
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -395,8 +305,7 @@ enum WindowBehaviorTests {
 		let prefs = BrowserPreferences(userDefaults: defaults)
 		prefs.warnBeforeQuitting = false
 
-		MockWindowSDK.reset()
-		var api = MockWindowSDK.makeAPI()
+		let host = TestSDKHost()
 		let store = try! WorkspaceStore.inMemory()
 		let closeMenuItem = NSMenuItem(
 			title: "Archive Tab",
@@ -405,7 +314,7 @@ enum WindowBehaviorTests {
 		)
 		closeMenuItem.representedObject = BrowserCommand.closeTab()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -414,7 +323,7 @@ enum WindowBehaviorTests {
 			)
 			defer { coordinator.stop() }
 			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
-			MockWindowSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 			let cmdW = makeKeyEvent("w", modifiers: .command, keyCode: 13, windowNumber: coordinator.window.windowNumber)
 
 			// 1. Empty Space: Cmd+W validates as "Close Window" and closes via standard window close path.
@@ -423,20 +332,20 @@ enum WindowBehaviorTests {
 			precondition(coordinator.validateMenuItem(closeMenuItem))
 			precondition(closeMenuItem.title == "Close Window")
 			precondition(coordinator.window.performKeyEquivalent(with: cmdW))
-			precondition(MockWindowSDK.quitCount == 1,
+			precondition(host.quitRequestCount == 1,
 			             "Cmd+W on empty Space with warnBeforeQuitting=false must follow window close path")
 
 			// 1b. With warnBeforeQuitting=true, Cmd+W presents the quit confirmation modal instead of quitting.
 			prefs.warnBeforeQuitting = true
 			precondition(coordinator.window.performKeyEquivalent(with: cmdW))
-			precondition(MockWindowSDK.quitCount == 1)
+			precondition(host.quitRequestCount == 1)
 			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation,
 			             "Cmd+W on empty Space with warnBeforeQuitting=true must present quit confirmation modal")
 			ArcModalPresenter.dismiss(in: coordinator.window, notify: false)
 			prefs.warnBeforeQuitting = false
 
 			// 2. Active Today tab: Cmd+W closes tab first; second Cmd+W closes window.
-			let tab1 = MockWindowSDK.emitPopup(profile: profileHandle, url: "https://one.example/")
+			let tab1 = host.emitPopupCreated(profile: profileHandle, url: "https://one.example/")
 			precondition(coordinator.state.activeAttachedHandle == tab1)
 			precondition(coordinator.validateMenuItem(closeMenuItem) && closeMenuItem.title == "Archive Tab")
 
@@ -444,7 +353,7 @@ enum WindowBehaviorTests {
 			coordinator.perform(.editLocation)
 			precondition(!coordinator.layout.commandBar.isHidden)
 			precondition(coordinator.window.performKeyEquivalent(with: cmdW))
-			precondition(coordinator.layout.commandBar.isHidden && coordinator.state.activeAttachedHandle == tab1 && MockWindowSDK.quitCount == 1,
+			precondition(coordinator.layout.commandBar.isHidden && coordinator.state.activeAttachedHandle == tab1 && host.quitRequestCount == 1,
 			             "Cmd+W must dismiss Command Bar before closing tab or window")
 
 			// 2b. Peek takes precedence over active tab.
@@ -459,36 +368,36 @@ enum WindowBehaviorTests {
 			)
 			precondition(peekHandle != 0 && coordinator.state.activePeek != nil)
 			precondition(coordinator.window.performKeyEquivalent(with: cmdW))
-			precondition(coordinator.state.activePeek == nil && coordinator.state.activeAttachedHandle == tab1 && MockWindowSDK.quitCount == 1,
+			precondition(coordinator.state.activePeek == nil && coordinator.state.activeAttachedHandle == tab1 && host.quitRequestCount == 1,
 			             "Cmd+W must dismiss Peek before closing tab or window")
 
 			// 2c. Closing the only Today tab archives it without closing the window.
 			precondition(coordinator.window.performKeyEquivalent(with: cmdW))
-			precondition(coordinator.state.activeAttachedHandle == nil && MockWindowSDK.quitCount == 1,
+			precondition(coordinator.state.activeAttachedHandle == nil && host.quitRequestCount == 1,
 			             "Cmd+W with an active Today tab must close that tab first")
 
 			// 2d. Pressing Cmd+W again when no tab remains open closes the window.
 			precondition(coordinator.validateMenuItem(closeMenuItem) && closeMenuItem.title == "Close Window")
 			precondition(coordinator.window.performKeyEquivalent(with: cmdW))
-			precondition(MockWindowSDK.quitCount == 2,
+			precondition(host.quitRequestCount == 2,
 			             "second Cmd+W after closing last tab must close the browser window")
 
 			// 3. Loaded Pinned tab: first Cmd+W unloads to dormant; second Cmd+W closes window.
-			let pinnedTab = MockWindowSDK.emitPopup(profile: profileHandle, url: "https://pinned.example/")
+			let pinnedTab = host.emitPopupCreated(profile: profileHandle, url: "https://pinned.example/")
 			let pinnedItemID = coordinator.activeItem!.id
 			coordinator.pinItem(pinnedItemID)
 			precondition(coordinator.state.activeAttachedHandle == pinnedTab)
 			precondition(coordinator.validateMenuItem(closeMenuItem) && closeMenuItem.title == "Close Tab")
 
 			precondition(coordinator.window.performKeyEquivalent(with: cmdW))
-			precondition(coordinator.state.activeAttachedHandle == nil && MockWindowSDK.quitCount == 2,
+			precondition(coordinator.state.activeAttachedHandle == nil && host.quitRequestCount == 2,
 			             "Cmd+W on loaded Pinned tab must unload it first without closing window")
 			precondition(coordinator.snapshot.items.contains { $0.id == pinnedItemID },
 			             "unloading Pinned tab must keep sidebar item")
 
 			precondition(coordinator.validateMenuItem(closeMenuItem) && closeMenuItem.title == "Close Window")
 			precondition(coordinator.window.performKeyEquivalent(with: cmdW))
-			precondition(MockWindowSDK.quitCount == 3,
+			precondition(host.quitRequestCount == 3,
 			             "Cmd+W with only dormant Pinned tab and no open tab must close the browser window")
 		}
 	}
@@ -572,10 +481,9 @@ enum WindowBehaviorTests {
 			prefs.setWindowFrameDescriptor(savedDescriptor)
 			prefs.setWindowZoomed(true)
 
-			MockWindowSDK.reset()
-			var api = MockWindowSDK.makeAPI()
+			let host = TestSDKHost()
 			let store = try! WorkspaceStore.inMemory()
-			withUnsafePointer(to: &api) { ptr in
+			host.withAPI { ptr in
 				let coordinator = BrowserSessionCoordinator(
 					api: ptr,
 					store: store,
@@ -637,10 +545,9 @@ enum WindowBehaviorTests {
 			let prefs = BrowserPreferences(userDefaults: defaults)
 			prefs.setWindowZoomed(true)
 
-			MockWindowSDK.reset()
-			var api = MockWindowSDK.makeAPI()
+			let host = TestSDKHost()
 			let store = try! WorkspaceStore.inMemory()
-			withUnsafePointer(to: &api) { ptr in
+			host.withAPI { ptr in
 				let coordinator = BrowserSessionCoordinator(
 					api: ptr,
 					store: store,
@@ -669,10 +576,9 @@ enum WindowBehaviorTests {
 			prefs.setWindowFrameDescriptor(savedDescriptor)
 			prefs.setWindowZoomed(false)
 
-			MockWindowSDK.reset()
-			var api = MockWindowSDK.makeAPI()
+			let host = TestSDKHost()
 			let store = try! WorkspaceStore.inMemory()
-			withUnsafePointer(to: &api) { ptr in
+			host.withAPI { ptr in
 				let coordinator = BrowserSessionCoordinator(
 					api: ptr,
 					store: store,

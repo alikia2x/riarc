@@ -21,6 +21,88 @@ enum WorkspaceSplitViewTests {
 		testPageThemeColorEventsQuerySplitSyncAndClearOnNavigationClose()
 	}
 
+	private static var nextPopupHandle: ri_handle = 90_000
+
+	@discardableResult
+	private static func emitPopup(
+		host: TestSDKHost,
+		profile: ri_handle,
+		sourceTab: ri_handle,
+		dispositionCode: Int32,
+		url: String
+	) -> ri_handle {
+		let handle = nextPopupHandle
+		nextPopupHandle += 1
+		host.registerLiveTab(handle, profile: profile)
+		host.emit(
+			RI_POPUP_CREATED,
+			profile: profile,
+			tab: sourceTab,
+			relatedTab: handle,
+			code: dispositionCode,
+			url: url
+		)
+		return handle
+	}
+
+	private static func emitNavState(
+		host: TestSDKHost,
+		profile: ri_handle,
+		tab: ri_handle,
+		canBack: Bool,
+		canForward: Bool,
+		isLoading: Bool
+	) {
+		var code: UInt32 = 0
+		if canBack { code |= UInt32(RI_NAV_CAN_GO_BACK) }
+		if canForward { code |= UInt32(RI_NAV_CAN_GO_FORWARD) }
+		if isLoading { code |= UInt32(RI_NAV_IS_LOADING) }
+		host.emit(
+			RI_NAV_STATE_CHANGED,
+			profile: profile,
+			tab: tab,
+			code: Int32(bitPattern: code)
+		)
+	}
+
+	private static func makeThemeColor(
+		hasColor: Bool,
+		r: UInt8 = 0,
+		g: UInt8 = 0,
+		b: UInt8 = 0,
+		a: UInt8 = 0
+	) -> ri_theme_color {
+		var color = ri_theme_color()
+		color.struct_size = UInt32(MemoryLayout<ri_theme_color>.size)
+		color.has_color = hasColor ? 1 : 0
+		color.r = r
+		color.g = g
+		color.b = b
+		color.a = a
+		return color
+	}
+
+	private static func emitThemeColor(
+		host: TestSDKHost,
+		profile: ri_handle,
+		tab: ri_handle,
+		hasColor: Bool,
+		r: UInt8 = 0,
+		g: UInt8 = 0,
+		b: UInt8 = 0,
+		a: UInt8 = 0
+	) {
+		var color = makeThemeColor(hasColor: hasColor, r: r, g: g, b: b, a: a)
+		withUnsafePointer(to: &color) { colorPtr in
+			host.emitEvent { event in
+				event.type = RI_THEME_COLOR_CHANGED
+				event.profile = profile
+				event.tab = tab
+				event.theme_color = colorPtr
+			}
+		}
+	}
+
 	private static func makeTempDir() -> URL {
 		let dir = FileManager.default.temporaryDirectory
 			.appendingPathComponent("riarc-split-tests-\(UUID().uuidString)", isDirectory: true)
@@ -498,13 +580,12 @@ enum WorkspaceSplitViewTests {
 		precondition(BrowserCommand(event: newSplitEvent) == .newSplit)
 		precondition(BrowserCommand.newSplit.title == "New Split")
 
-		MockSplitSDK.reset()
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
-			let (store, _, _, _) = makeStoreFixture()
+		let host = TestSDKHost()
+		host.withAPI { ptr in
+			let (store, splitProfile, _, _) = makeStoreFixture()
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			host.emitProfileReady(session.profileHandle(for: splitProfile.id)!)
 
 			let viewMenu = NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "View" }
 			precondition(viewMenu?.items.contains(where: { ($0.representedObject as? BrowserCommand) == .newSplit && $0.title == "Add Split View" }) == true,
@@ -520,13 +601,12 @@ enum WorkspaceSplitViewTests {
 	// MARK: - 6. Full Split Undo/Redo & SQLite Write Failure Rollback
 
 	static func testSplitUndoRedoAndSQLiteFailureRollback() {
-		MockSplitSDK.reset()
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
-			let (store, _, _, items) = makeStoreFixture()
+		let host = TestSDKHost()
+		host.withAPI { ptr in
+			let (store, profile, _, items) = makeStoreFixture()
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			host.emitProfileReady(session.profileHandle(for: profile.id)!)
 
 			session.activateItem(items[0].id)
 			let group = session.splitItems([items[0].id, items[1].id])!
@@ -596,7 +676,7 @@ enum WorkspaceSplitViewTests {
 			precondition(session.stageView.paneViews.count == 2)
 			let handle0 = session.liveHandle(for: items[0].id)!
 			let handle1 = session.liveHandle(for: items[1].id)!
-			precondition(MockSplitSDK.attachedHandles.contains(handle0) && MockSplitSDK.attachedHandles.contains(handle1),
+			precondition(host.attachedTabs.contains(handle0) && host.attachedTabs.contains(handle1),
 			             "returning to split group must attach both split handles via tab_attach")
 			store.onWrite = nil
 			session.flushPendingActivationPersistence()
@@ -608,9 +688,9 @@ enum WorkspaceSplitViewTests {
 	// MARK: - 7. Link Peek Navigation Policy Routing & Host Policy
 
 	static func testLinkPeekNavigationPolicyRoutingAndHostPolicy() {
-		MockSplitSDK.reset()
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost()
+		SplitPSLOverride.reset()
+		host.withAPI(customize: { SplitPSLOverride.install(on: &$0) }) { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 			let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
@@ -641,24 +721,26 @@ enum WorkspaceSplitViewTests {
 
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = session.profileHandle(for: profile.id)!
+			host.emitProfileReady(profileHandle)
 
 			session.activateItem(pinned.id)
 			let pinnedHandle = session.liveHandle(for: pinned.id)!
 
 			// Same registrable parent domain (gist.github.com) stays in-tab via SDK PSL comparison.
-			MockSplitSDK.sameRegistrableDomainQueries.removeAll()
-			MockSplitSDK.emitNavigationPolicy(
+			SplitPSLOverride.queries.removeAll()
+			host.emit(
+				RI_NAVIGATION_POLICY_REQUESTED,
+				profile: profileHandle,
 				tab: pinnedHandle,
-				reqID: 101,
+				code: 0,
+				requestID: 101,
 				url: "https://gist.github.com/user/123",
-				isUserGesture: true,
-				isRendererInitiated: true,
-				disposition: 0
+				booleanFlag: true
 			)
-			precondition(!MockSplitSDK.sameRegistrableDomainQueries.isEmpty,
+			precondition(!SplitPSLOverride.queries.isEmpty,
 			             "Link Peek host policy must delegate PSL comparison to SDK url_same_registrable_domain")
-			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_ALLOW,
+			precondition(host.navigationPolicyResponses.last?.decision == RI_NAV_DECISION_ALLOW,
 			             "same registrable domain on pinned tab must stay in-tab")
 			precondition(session.state.activePeek == nil)
 
@@ -689,43 +771,46 @@ enum WorkspaceSplitViewTests {
 			)
 
 			// External host on pinned tab routes to Peek and responds RI_NAV_DECISION_OPEN_IN_PEEK.
-			MockSplitSDK.emitNavigationPolicy(
+			host.emit(
+				RI_NAVIGATION_POLICY_REQUESTED,
+				profile: profileHandle,
 				tab: pinnedHandle,
-				reqID: 102,
+				code: 0,
+				requestID: 102,
 				url: "https://developer.apple.com/documentation",
-				isUserGesture: true,
-				isRendererInitiated: true,
-				disposition: 0
+				booleanFlag: true
 			)
-			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_OPEN_IN_PEEK,
+			precondition(host.navigationPolicyResponses.last?.decision == RI_NAV_DECISION_OPEN_IN_PEEK,
 			             "external host link click from pinned tab must respond OPEN_IN_PEEK")
 			precondition(session.state.activePeek?.url == "https://developer.apple.com/documentation")
 			precondition(!session.stageView.peekContainerView.isHidden)
 
 			// Unknown tab handle must be cancelled cleanly.
-			MockSplitSDK.emitNavigationPolicy(
+			host.emit(
+				RI_NAVIGATION_POLICY_REQUESTED,
+				profile: profileHandle,
 				tab: 9999,
-				reqID: 103,
+				code: 0,
+				requestID: 103,
 				url: "https://example.com/",
-				isUserGesture: true,
-				isRendererInitiated: true,
-				disposition: 0
+				booleanFlag: true
 			)
-			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_CANCEL)
+			precondition(host.navigationPolicyResponses.last?.decision == RI_NAV_DECISION_CANCEL)
 
 			// Today tab external navigation stays in-tab.
 			session.activateItem(today.id)
 			precondition(session.state.activePeek == nil, "activating another item must dismiss Peek")
 			let todayHandle = session.liveHandle(for: today.id)!
-			MockSplitSDK.emitNavigationPolicy(
+			host.emit(
+				RI_NAVIGATION_POLICY_REQUESTED,
+				profile: profileHandle,
 				tab: todayHandle,
-				reqID: 104,
+				code: 0,
+				requestID: 104,
 				url: "https://example.org/article",
-				isUserGesture: true,
-				isRendererInitiated: true,
-				disposition: 0
+				booleanFlag: true
 			)
-			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_ALLOW)
+			precondition(host.navigationPolicyResponses.last?.decision == RI_NAV_DECISION_ALLOW)
 			precondition(session.state.activePeek == nil)
 		}
 	}
@@ -733,9 +818,8 @@ enum WorkspaceSplitViewTests {
 	// MARK: - 8. Link Peek Popups, Context Menu, Non-Sidebar Events & Live Promotion
 
 	static func testLinkPeekPopupsContextMenuNonSidebarEventsAndPromotions() {
-		MockSplitSDK.reset()
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
+		host.withAPI { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 			let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
@@ -767,12 +851,15 @@ enum WorkspaceSplitViewTests {
 
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = session.profileHandle(for: profile.id)!
+			host.emitProfileReady(profileHandle)
 			session.activateItem(fav.id)
 			let favHandle = session.liveHandle(for: fav.id)!
 
 			// 1. Shift-click (NEW_WINDOW = 3) opens popup in Peek instead of Today tabs.
-			let shiftPopup = MockSplitSDK.emitPopup(
+			let shiftPopup = emitPopup(
+				host: host,
+				profile: profileHandle,
 				sourceTab: favHandle,
 				dispositionCode: 3,
 				url: "https://docs.swift.org/"
@@ -783,9 +870,9 @@ enum WorkspaceSplitViewTests {
 			precondition(session.snapshot.items.count == 2, "Shift-click Peek must not create a Today sidebar item yet")
 
 			// 2. Non-sidebar Peek ri_handle receives URL/title/nav-state/permission events and context menu.
-			MockSplitSDK.emitTabString(RI_NAVIGATION_STARTED, tab: shiftPopup, text: "https://docs.swift.org/swift-book")
-			MockSplitSDK.emitTabString(RI_TITLE_CHANGED, tab: shiftPopup, text: "The Swift Book")
-			MockSplitSDK.emitNavState(tab: shiftPopup, canBack: true, canForward: false, isLoading: false)
+			host.emit(RI_NAVIGATION_STARTED, profile: profileHandle, tab: shiftPopup, url: "https://docs.swift.org/swift-book")
+			host.emitTitleChanged(profile: profileHandle, tab: shiftPopup, title: "The Swift Book")
+			emitNavState(host: host, profile: profileHandle, tab: shiftPopup, canBack: true, canForward: false, isLoading: false)
 			precondition(session.stageView.peekModel.urlString == "https://docs.swift.org/swift-book")
 			precondition(session.stageView.peekModel.title == "The Swift Book")
 			precondition(session.stageView.peekModel.canGoBack)
@@ -798,9 +885,9 @@ enum WorkspaceSplitViewTests {
 			             "context menu on active Peek ri_handle must anchor to peekHostView")
 
 			// 3. Expand to Tab promotes live Peek ri_handle without creating another tab_create handle.
-			let createsBeforeExpand = MockSplitSDK.tabCreateCount
+			let createsBeforeExpand = host.createdTabs.count
 			let promotedToday = session.promotePeekToTodayTab()!
-			precondition(MockSplitSDK.tabCreateCount == createsBeforeExpand,
+			precondition(host.createdTabs.count == createsBeforeExpand,
 			             "Expand to Tab must reuse the live Peek ri_handle without reload")
 			precondition(session.liveHandle(for: promotedToday.id) == shiftPopup)
 			precondition(session.activeItem?.id == promotedToday.id)
@@ -809,7 +896,9 @@ enum WorkspaceSplitViewTests {
 			// 4. target="_blank" (code = 0) external link from Pinned opens in Peek, and Open in Split promotes live.
 			session.activateItem(pinned.id)
 			let pinnedHandle = session.liveHandle(for: pinned.id)!
-			let blankPopup = MockSplitSDK.emitPopup(
+			let blankPopup = emitPopup(
+				host: host,
+				profile: profileHandle,
 				sourceTab: pinnedHandle,
 				dispositionCode: 0,
 				url: "https://example.net/issue"
@@ -817,9 +906,9 @@ enum WorkspaceSplitViewTests {
 			precondition(session.state.activePeek?.handle == blankPopup)
 			precondition(session.stageView.peekModel.canOpenInSplit)
 
-			let createsBeforeSplit = MockSplitSDK.tabCreateCount
+			let createsBeforeSplit = host.createdTabs.count
 			let splitItem = session.promotePeekToSplit()!
-			precondition(MockSplitSDK.tabCreateCount == createsBeforeSplit,
+			precondition(host.createdTabs.count == createsBeforeSplit,
 			             "Open in Split must reuse the live Peek ri_handle without reload")
 			precondition(session.liveHandle(for: splitItem.id) == blankPopup)
 			precondition(session.snapshot.splitGroups.count == 1)
@@ -839,7 +928,15 @@ enum WorkspaceSplitViewTests {
 				_ = peekItem.target?.perform(peekItem.action, with: peekItem)
 				precondition(receiver.selectedOpenInPeek && receiver.selectedAction == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
 
-				MockSplitSDK.newTabOnExecute = 777
+				var executedAction: ri_context_menu_action?
+				host.onTabContextMenuExecute = { call, outTab in
+					executedAction = call.action
+					if call.action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB {
+						host.registerLiveTab(777, profile: profileHandle)
+						outTab?.pointee = 777
+					}
+					return RI_OK
+				}
 				let itemCountBeforeMenuPeek = session.snapshot.items.count
 				session.executeContextMenuAction(
 					tabHandle: favHandle,
@@ -848,7 +945,7 @@ enum WorkspaceSplitViewTests {
 					linkURL: peekLinkURL,
 					openInPeek: receiver.selectedOpenInPeek
 				)
-				precondition(MockSplitSDK.contextMenuExecuted?.2 == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
+				precondition(executedAction == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
 				precondition(session.state.activePeek?.handle == 777)
 				precondition(session.snapshot.items.count == itemCountBeforeMenuPeek,
 				             "Peek Link context menu action must not create a Today sidebar item")
@@ -859,42 +956,40 @@ enum WorkspaceSplitViewTests {
 	// MARK: - 9. Peek Dismissal, Cmd+W Priority, Space Switch & RI_BUSY-Free Profile Close
 
 	static func testLinkPeekDismissalCmdWAndProfileCloseTeardown() {
-		MockSplitSDK.reset()
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost()
+		host.withAPI { ptr in
 			let (store, profile, _, items) = makeStoreFixture()
 			let space2 = SpaceRecord(profileID: profile.id, name: "Personal", theme: .sunset, sortOrder: 1)
 			try! store.createSpace(space2)
 
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = session.profileHandle(for: profile.id)!
+			host.emitProfileReady(profileHandle)
 
 			session.activateItem(items[0].id)
 			let handle0 = session.liveHandle(for: items[0].id)!
-			let peek1 = MockSplitSDK.emitPopup(sourceTab: handle0, dispositionCode: 3, url: "https://peek1.example/")
+			let peek1 = emitPopup(host: host, profile: profileHandle, sourceTab: handle0, dispositionCode: 3, url: "https://peek1.example/")
 			precondition(session.state.activePeek?.handle == peek1)
 
 			// Cmd+W dismisses Peek first, preserving the underlying active tab.
 			session.perform(.closeTab())
 			precondition(session.state.activePeek == nil)
-			precondition(!MockSplitSDK.live.contains(peek1), "dismissing Peek must close its ri_handle")
+			precondition(!host.liveTabs.contains(peek1), "dismissing Peek must close its ri_handle")
 			precondition(session.activeItem?.id == items[0].id && session.liveHandle(for: items[0].id) == handle0)
 
 			// Switching space dismisses active Peek cleanly.
-			let peek2 = MockSplitSDK.emitPopup(sourceTab: handle0, dispositionCode: 3, url: "https://peek2.example/")
+			let peek2 = emitPopup(host: host, profile: profileHandle, sourceTab: handle0, dispositionCode: 3, url: "https://peek2.example/")
 			session.switchToSpace(space2.id)
-			precondition(session.state.activePeek == nil && !MockSplitSDK.live.contains(peek2))
+			precondition(session.state.activePeek == nil && !host.liveTabs.contains(peek2))
 
 			// Stopping session with active Peek closes Peek handle BEFORE profile_close (no RI_BUSY).
 			session.switchToSpace(session.snapshot.spaces[0].id)
-			let peek3 = MockSplitSDK.emitPopup(sourceTab: handle0, dispositionCode: 3, url: "https://peek3.example/")
+			let peek3 = emitPopup(host: host, profile: profileHandle, sourceTab: handle0, dispositionCode: 3, url: "https://peek3.example/")
 			precondition(session.state.activePeek?.handle == peek3)
 
-			MockSplitSDK.enforceNoLiveTabsOnProfileClose = true
 			session.stop()
-			precondition(MockSplitSDK.closedProfiles.contains(1),
+			precondition(host.closedProfiles.contains(profileHandle) && host.liveTabs.isEmpty,
 			             "stop() must close active Peek handle before profile_close to prevent RI_BUSY")
-			precondition(MockSplitSDK.profileCloseReturnedBusy == false)
 		}
 	}
 
@@ -902,9 +997,8 @@ enum WorkspaceSplitViewTests {
 
 	static func testChallengerAndReviewerRegressions() {
 		// A. BUG 1 & BUG 5: Disallow Favorite cross-section split groups, hide Open in Split, and guarantee deleteSpace+undo integrity.
-		MockSplitSDK.reset()
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let hostA = TestSDKHost()
+		hostA.withAPI { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 			let space1 = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
@@ -934,7 +1028,8 @@ enum WorkspaceSplitViewTests {
 
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = session.profileHandle(for: profile.id)!
+			hostA.emitProfileReady(profileHandle)
 
 			session.activateItem(fav.id)
 			precondition(!session.sidebarView.model.snapshot.canCreateSplit)
@@ -948,7 +1043,7 @@ enum WorkspaceSplitViewTests {
 			session.sidebarView.model.finishDrag()
 
 			let favHandle = session.liveHandle(for: fav.id)!
-			let peekOnFav = MockSplitSDK.emitPopup(sourceTab: favHandle, dispositionCode: 3, url: "https://ext.example/")
+			let peekOnFav = emitPopup(host: hostA, profile: profileHandle, sourceTab: favHandle, dispositionCode: 3, url: "https://ext.example/")
 			precondition(!session.stageView.peekModel.canOpenInSplit)
 			let promoted = session.promotePeekToSplit()!
 			precondition(promoted.section == .today && promoted.spaceID == space1.id,
@@ -974,8 +1069,8 @@ enum WorkspaceSplitViewTests {
 		}
 
 		// B. BUG 2: redoTidyTabs() detaches split groups cleanly.
-		MockSplitSDK.reset()
-		withUnsafePointer(to: &api) { ptr in
+		let hostB = TestSDKHost()
+		hostB.withAPI { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 			let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
@@ -992,7 +1087,7 @@ enum WorkspaceSplitViewTests {
 
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			hostB.emitProfileReady(session.profileHandle(for: profile.id)!)
 			_ = session.splitItems([tabs[0].id, tabs[2].id])
 			precondition(session.snapshot.splitGroups.count == 1)
 
@@ -1006,8 +1101,8 @@ enum WorkspaceSplitViewTests {
 		}
 
 		// C. BUG 3, Review #4 (addedItemToSplit undo/redo), BUG 7 client guard, & StageSplitDividerView hover tint retention.
-		MockSplitSDK.reset()
-		withUnsafePointer(to: &api) { ptr in
+		let hostC = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
+		hostC.withAPI { ptr in
 			let store = try! WorkspaceStore.inMemory()
 			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 			let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
@@ -1021,7 +1116,8 @@ enum WorkspaceSplitViewTests {
 
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = session.profileHandle(for: profile.id)!
+			hostC.emitProfileReady(profileHandle)
 
 			session.activateItem(p1.id)
 			_ = session.splitItems([p1.id, p2.id])
@@ -1050,7 +1146,7 @@ enum WorkspaceSplitViewTests {
 
 			// BUG 7 client guard: aborted RI_NAVIGATION_FINISHED (-3) does not overwrite currentURL.
 			let p2Handle = session.liveHandle(for: p2.id)!
-			MockSplitSDK.emitNavigationFinished(tab: p2Handle, url: "https://aborted-external.example/", code: -3)
+			hostC.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: p2Handle, code: -3, url: "https://aborted-external.example/")
 			precondition(session.snapshot.items.first(where: { $0.id == p2.id })?.currentURL != "https://aborted-external.example/",
 			             "aborted navigation (netError == -3) must not overwrite currentURL")
 
@@ -1063,11 +1159,11 @@ enum WorkspaceSplitViewTests {
 			precondition(session.stageView.paneViews.count == 3)
 
 			// BUG 3: Unloading live Pinned split pane removes it from split without re-creating handle.
-			let createsBeforeUnload = MockSplitSDK.tabCreateCount
+			let createsBeforeUnload = hostC.createdTabs.count
 			session.activateItem(p1.id)
 			session.perform(.closeTab())
 			precondition(session.liveHandle(for: p1.id) == nil, "unloaded Pinned split pane must stay unloaded")
-			precondition(MockSplitSDK.tabCreateCount == createsBeforeUnload,
+			precondition(hostC.createdTabs.count == createsBeforeUnload,
 			             "unloading Pinned split pane must not re-create its handle")
 			precondition(session.stageView.paneViews.count == 2)
 
@@ -1090,11 +1186,11 @@ enum WorkspaceSplitViewTests {
 		try! seed1.applyImport(profiles: [p1], spaces: [s1], items: [t1, t2], setActiveSpaceID: s1.id)
 		seed1.close()
 
-		MockSplitSDK.reset()
+		let hostD1 = TestSDKHost()
 		let store1 = try! WorkspaceStore(databaseURL: db1URL)
-		withUnsafePointer(to: &api) { ptr in
+		hostD1.withAPI { ptr in
 			let session = BrowserSessionCoordinator(api: ptr, store: store1, showWindow: false)
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			hostD1.emitProfileReady(session.profileHandle(for: p1.id)!)
 			session.activateItem(t1.id)
 			session.flushPendingActivationPersistence()
 
@@ -1124,13 +1220,13 @@ enum WorkspaceSplitViewTests {
 		try! seed2.applyImport(profiles: [p1], spaces: [s1], items: [t1, t2], setActiveSpaceID: s1.id)
 		seed2.close()
 
-		MockSplitSDK.reset()
+		let hostD2 = TestSDKHost()
 		let store2 = try! WorkspaceStore(databaseURL: db2URL)
-		withUnsafePointer(to: &api) { ptr in
+		hostD2.withAPI { ptr in
 			let session = BrowserSessionCoordinator(api: ptr, store: store2, showWindow: false)
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			hostD2.emitProfileReady(session.profileHandle(for: p1.id)!)
 			session.activateItem(t1.id)
-			let liveBefore = MockSplitSDK.live
+			let liveBefore = hostD2.liveTabs
 
 			store2.onWrite = { op in
 				if op == "setActiveItem" {
@@ -1141,7 +1237,7 @@ enum WorkspaceSplitViewTests {
 			store2.onWrite = nil
 			precondition(session.snapshot.splitGroups.isEmpty)
 			precondition(session.stageView.paneViews.isEmpty)
-			precondition(MockSplitSDK.live == liveBefore, "failed createNewSplitPane must close newly created handles")
+			precondition(hostD2.liveTabs == liveBefore, "failed createNewSplitPane must close newly created handles")
 			session.stop()
 		}
 		let verify2 = try! WorkspaceStore(databaseURL: db2URL)
@@ -1156,14 +1252,15 @@ enum WorkspaceSplitViewTests {
 		try! seed3.applyImport(profiles: [p1], spaces: [s1], items: [t1], setActiveSpaceID: s1.id)
 		seed3.close()
 
-		MockSplitSDK.reset()
+		let hostD3 = TestSDKHost()
 		let store3 = try! WorkspaceStore(databaseURL: db3URL)
-		withUnsafePointer(to: &api) { ptr in
+		hostD3.withAPI { ptr in
 			let session = BrowserSessionCoordinator(api: ptr, store: store3, showWindow: false)
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = session.profileHandle(for: p1.id)!
+			hostD3.emitProfileReady(profileHandle)
 			session.activateItem(t1.id)
 			let t1Handle = session.liveHandle(for: t1.id)!
-			let peekHandle = MockSplitSDK.emitPopup(sourceTab: t1Handle, dispositionCode: 3, url: "https://peek-fail.example/")
+			let peekHandle = emitPopup(host: hostD3, profile: profileHandle, sourceTab: t1Handle, dispositionCode: 3, url: "https://peek-fail.example/")
 
 			store3.onWrite = { op in
 				if op == "setActiveItem" {
@@ -1175,9 +1272,8 @@ enum WorkspaceSplitViewTests {
 			precondition(session.state.activePeek?.handle == peekHandle,
 			             "failed promotePeekToSplit must keep activePeek intact without leaking peekHandle")
 
-			MockSplitSDK.enforceNoLiveTabsOnProfileClose = true
 			session.stop()
-			precondition(!MockSplitSDK.profileCloseReturnedBusy,
+			precondition(hostD3.closedProfiles.contains(profileHandle) && hostD3.liveTabs.isEmpty,
 			             "stop() must still close activePeek handle after failed promotion")
 		}
 		let verify3 = try! WorkspaceStore(databaseURL: db3URL)
@@ -1191,14 +1287,15 @@ enum WorkspaceSplitViewTests {
 		try! seed4.applyImport(profiles: [p1], spaces: [s1], items: [t1], setActiveSpaceID: s1.id)
 		seed4.close()
 
-		MockSplitSDK.reset()
+		let hostD4 = TestSDKHost()
 		let store4 = try! WorkspaceStore(databaseURL: db4URL)
-		withUnsafePointer(to: &api) { ptr in
+		hostD4.withAPI { ptr in
 			let session = BrowserSessionCoordinator(api: ptr, store: store4, showWindow: false)
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = session.profileHandle(for: p1.id)!
+			hostD4.emitProfileReady(profileHandle)
 			session.activateItem(t1.id)
 			let t1Handle = session.liveHandle(for: t1.id)!
-			let peekHandle = MockSplitSDK.emitPopup(sourceTab: t1Handle, dispositionCode: 3, url: "https://peek-today-fail.example/")
+			let peekHandle = emitPopup(host: hostD4, profile: profileHandle, sourceTab: t1Handle, dispositionCode: 3, url: "https://peek-today-fail.example/")
 
 			store4.onWrite = { op in
 				if op == "setActiveItem" {
@@ -1210,9 +1307,8 @@ enum WorkspaceSplitViewTests {
 			precondition(session.state.activePeek?.handle == peekHandle,
 			             "failed promotePeekToTodayTab must keep activePeek intact without leaking peekHandle")
 
-			MockSplitSDK.enforceNoLiveTabsOnProfileClose = true
 			session.stop()
-			precondition(!MockSplitSDK.profileCloseReturnedBusy)
+			precondition(hostD4.closedProfiles.contains(profileHandle) && hostD4.liveTabs.isEmpty)
 		}
 		let verify4 = try! WorkspaceStore(databaseURL: db4URL)
 		let snap4 = try! verify4.loadSnapshot()
@@ -1249,14 +1345,14 @@ enum WorkspaceSplitViewTests {
 		             "lower third (0.70) must reorder after rather than split")
 
 		// 3. reloadItem recreating a crashed/unloaded handle inside a Split View preserves sibling panes.
-		MockSplitSDK.reset()
-		MockSplitSDK.failNextReload = true
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
-			let (store, _, _, splitItemsList) = makeStoreFixture()
+		let host = TestSDKHost()
+		SplitReloadFailureOverride.reset()
+		SplitReloadFailureOverride.failNextReload = true
+		host.withAPI(customize: { SplitReloadFailureOverride.install(on: &$0) }) { ptr in
+			let (store, profile, _, splitItemsList) = makeStoreFixture()
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			host.emitProfileReady(session.profileHandle(for: profile.id)!)
 
 			session.activateItem(splitItemsList[0].id)
 			_ = session.splitItems([splitItemsList[0].id, splitItemsList[1].id])
@@ -1335,13 +1431,13 @@ enum WorkspaceSplitViewTests {
 		precondition(SidebarSplitGroupContextMenuContent.orientationMenuTitle(for: .vertical) == "Convert to Horizontal Split View")
 
 		// 3. Coordinator per-pane nav state propagation, toolbar actions, and orientation toggle.
-		MockSplitSDK.reset()
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
-			let (store, _, _, items) = makeStoreFixture()
+		let host = TestSDKHost()
+		host.withAPI { ptr in
+			let (store, profile, _, items) = makeStoreFixture()
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = session.profileHandle(for: profile.id)!
+			host.emitProfileReady(profileHandle)
 
 			session.activateItem(items[0].id)
 			let group = session.splitItems([items[0].id, items[1].id])!
@@ -1350,8 +1446,8 @@ enum WorkspaceSplitViewTests {
 
 			let h0 = session.liveHandle(for: items[0].id)!
 			let h1 = session.liveHandle(for: items[1].id)!
-			MockSplitSDK.emitNavState(tab: h0, canBack: true, canForward: false, isLoading: false)
-			MockSplitSDK.emitNavState(tab: h1, canBack: false, canForward: true, isLoading: true)
+			emitNavState(host: host, profile: profileHandle, tab: h0, canBack: true, canForward: false, isLoading: false)
+			emitNavState(host: host, profile: profileHandle, tab: h1, canBack: false, canForward: true, isLoading: true)
 
 			let pane0 = session.stageView.paneView(for: items[0].id)!
 			let pane1 = session.stageView.paneView(for: items[1].id)!
@@ -1359,14 +1455,14 @@ enum WorkspaceSplitViewTests {
 			precondition(!pane1.headerModel.canGoBack && pane1.headerModel.canGoForward && pane1.headerModel.isLoading)
 
 			pane0.headerModel.onBack?()
-			precondition(MockSplitSDK.backHandles == [h0], "pane Back button must invoke tab_back on that pane's handle")
+			precondition(host.backTabs == [h0], "pane Back button must invoke tab_back on that pane's handle")
 			pane1.headerModel.onForward?()
-			precondition(MockSplitSDK.forwardHandles == [h1], "pane Forward button must invoke tab_forward on that pane's handle")
+			precondition(host.forwardTabs == [h1], "pane Forward button must invoke tab_forward on that pane's handle")
 			precondition(session.activeItem?.id == items[1].id, "interacting with pane 1 toolbar must focus pane 1")
 			pane1.headerModel.onReload?()
-			precondition(MockSplitSDK.stopHandles == [h1], "Reload button while loading must invoke tab_stop")
+			precondition(host.stoppedTabs == [h1], "Reload button while loading must invoke tab_stop")
 			pane0.headerModel.onReload?()
-			precondition(MockSplitSDK.reloadedHandles == [h0], "Reload button while idle must invoke tab_reload")
+			precondition(host.reloadedCalls.map(\.tab) == [h0], "Reload button while idle must invoke tab_reload")
 
 			pane1.headerModel.onEditURL?()
 			precondition(session.activeItem?.id == items[1].id, "clicking pane URL must focus that pane")
@@ -1537,13 +1633,12 @@ enum WorkspaceSplitViewTests {
 		precondition(container.paneBezelProgressViews.isEmpty)
 
 		// 7. SidebarSnapshot.isActiveTabInSplitView hides sidebar nav buttons during Split View.
-		let (store, _, space, items) = makeStoreFixture()
-		MockSplitSDK.reset()
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let (store, profile, space, items) = makeStoreFixture()
+		let host = TestSDKHost()
+		host.withAPI { ptr in
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			host.emitProfileReady(session.profileHandle(for: profile.id)!)
 			session.activateItem(items[0].id)
 			precondition(!session.sidebarView.model.snapshot.isActiveTabInSplitView)
 			_ = session.splitItems([items[0].id, items[1].id])
@@ -1554,7 +1649,7 @@ enum WorkspaceSplitViewTests {
 	}
 
 	static func testPageThemeColorEventsQuerySplitSyncAndClearOnNavigationClose() {
-		let (store, _, space, _) = makeStoreFixture()
+		let (store, profile, space, _) = makeStoreFixture()
 		let pinnedDark = SidebarItemRecord(
 			profileID: space.profileID,
 			spaceID: space.id,
@@ -1580,22 +1675,38 @@ enum WorkspaceSplitViewTests {
 		_ = try! store.createSplitGroup(itemIDs: [pinnedDark.id, pinnedLight.id], ratios: [0.5, 0.5])
 		try! store.setActiveItem(spaceID: space.id, itemID: pinnedDark.id)
 
-		MockSplitSDK.reset()
-		MockSplitSDK.reportedCapabilities = UInt64(RI_CAP_FAVICON | RI_CAP_THEME_COLOR)
-		// First created tab handle is 10 (pinnedDark), second is 11 (pinnedLight).
-		MockSplitSDK.themeColorsByTab[10] = (true, 20, 22, 28, 255)
-		MockSplitSDK.themeColorsByTab[11] = (true, 250, 250, 252, 255)
+		let host = TestSDKHost(capabilities: UInt64(RI_CAP_FAVICON | RI_CAP_THEME_COLOR))
+		host.onTabGetThemeColor = { handle, outColor in
+			guard host.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
+			var color = ri_theme_color()
+			color.struct_size = UInt32(MemoryLayout<ri_theme_color>.size)
+			if let configured = host.themeColorByTab[handle] {
+				color = configured
+				color.struct_size = UInt32(MemoryLayout<ri_theme_color>.size)
+			} else if host.createdTabs.first?.handle == handle {
+				color.has_color = 1; color.r = 20; color.g = 22; color.b = 28; color.a = 255
+			} else if host.createdTabs.count >= 2 && host.createdTabs[1].handle == handle {
+				color.has_color = 1; color.r = 250; color.g = 250; color.b = 252; color.a = 255
+			}
+			outColor.pointee = color
+			return RI_OK
+		}
 
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { pointer in
+		host.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			precondition(coordinator.hasThemeColorAPI)
-			MockSplitSDK.emit(RI_PROFILE_READY)
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			host.emitProfileReady(profileHandle)
 
 			let darkHandle = coordinator.liveHandle(for: pinnedDark.id)!
 			let lightHandle = coordinator.liveHandle(for: pinnedLight.id)!
-			precondition(darkHandle == 10 && lightHandle == 11)
+			precondition(
+				darkHandle != lightHandle
+					&& host.createdTabs.count >= 2
+					&& darkHandle == host.createdTabs[0].handle
+					&& lightHandle == host.createdTabs[1].handle
+			)
 
 			// 1. Initial split attach queries tab_get_theme_color and syncs into WorkspaceSessionState + StagePaneView.
 			precondition(coordinator.pageThemeColor(for: pinnedDark.id) != nil,
@@ -1610,8 +1721,8 @@ enum WorkspaceSplitViewTests {
 			             "light page theme color must adapt right split pane top bar to light surface")
 
 			// 2. Live RI_THEME_COLOR_CHANGED dynamically flips pane polarity independently.
-			MockSplitSDK.emitThemeColor(tab: darkHandle, hasColor: true, r: 248, g: 249, b: 250, a: 255)
-			MockSplitSDK.emitThemeColor(tab: lightHandle, hasColor: true, r: 16, g: 18, b: 24, a: 255)
+			emitThemeColor(host: host, profile: profileHandle, tab: darkHandle, hasColor: true, r: 248, g: 249, b: 250, a: 255)
+			emitThemeColor(host: host, profile: profileHandle, tab: lightHandle, hasColor: true, r: 16, g: 18, b: 24, a: 255)
 			precondition(!darkPane.headerModel.resolvedHeaderTheme.isDarkSurface,
 			             "RI_THEME_COLOR_CHANGED with light color must flip pane header to light surface")
 			precondition(lightPane.headerModel.resolvedHeaderTheme.isDarkSurface,
@@ -1622,21 +1733,21 @@ enum WorkspaceSplitViewTests {
 			//    RI_RENDERER_TERMINATED clears pageThemeColor.
 			let retainedColorBeforeSPA = coordinator.pageThemeColor(for: pinnedLight.id)
 			precondition(retainedColorBeforeSPA != nil)
-			MockSplitSDK.emitTabString(RI_NAVIGATION_STARTED, tab: lightHandle, text: "https://light.example/spa-route")
+			host.emit(RI_NAVIGATION_STARTED, profile: profileHandle, tab: lightHandle, url: "https://light.example/spa-route")
 			precondition(coordinator.pageThemeColor(for: pinnedLight.id) == retainedColorBeforeSPA,
 			             "RI_NAVIGATION_STARTED must preserve pageThemeColor during SPA navigation")
 			precondition(lightPane.headerModel.pageThemeColor == retainedColorBeforeSPA,
 			             "RI_NAVIGATION_STARTED must preserve StagePaneView pageThemeColor")
 
 			// Same-document SPA finish with unchanged tab_get_theme_color keeps themed surface.
-			MockSplitSDK.themeColorsByTab[lightHandle] = (true, 16, 18, 24, 255)
-			MockSplitSDK.emitTabString(RI_NAVIGATION_FINISHED, tab: lightHandle, text: "https://light.example/spa-route")
+			host.themeColorByTab[lightHandle] = makeThemeColor(hasColor: true, r: 16, g: 18, b: 24, a: 255)
+			host.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: lightHandle, url: "https://light.example/spa-route")
 			precondition(coordinator.pageThemeColor(for: pinnedLight.id) != nil && lightPane.headerModel.resolvedHeaderTheme.isDarkSurface,
 			             "SPA RI_NAVIGATION_FINISHED must retain theme color from tab_get_theme_color")
 
 			// Cross-document finish to an unthemed page clears pageThemeColor via tab_get_theme_color.
-			MockSplitSDK.themeColorsByTab[lightHandle] = (false, 0, 0, 0, 0)
-			MockSplitSDK.emitTabString(RI_NAVIGATION_FINISHED, tab: lightHandle, text: "https://plain.example/")
+			host.themeColorByTab[lightHandle] = makeThemeColor(hasColor: false)
+			host.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: lightHandle, url: "https://plain.example/")
 			precondition(coordinator.pageThemeColor(for: pinnedLight.id) == nil,
 			             "RI_NAVIGATION_FINISHED on unthemed document must clear pageThemeColor")
 			precondition(lightPane.headerModel.pageThemeColor == nil,
@@ -1668,15 +1779,15 @@ enum WorkspaceSplitViewTests {
 			             "focused and unfocused themed light pane headers must preserve distinct background contrast")
 
 			// 4. Renderer termination and tab unloading clear pageThemeColor.
-			MockSplitSDK.emitThemeColor(tab: darkHandle, hasColor: true, r: 18, g: 20, b: 24, a: 255)
+			emitThemeColor(host: host, profile: profileHandle, tab: darkHandle, hasColor: true, r: 18, g: 20, b: 24, a: 255)
 			precondition(coordinator.pageThemeColor(for: pinnedDark.id) != nil)
-			MockSplitSDK.emit(RI_RENDERER_TERMINATED, tab: darkHandle, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
+			host.emit(RI_RENDERER_TERMINATED, profile: profileHandle, tab: darkHandle, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
 			precondition(coordinator.pageThemeColor(for: pinnedDark.id) == nil,
 			             "RI_RENDERER_TERMINATED must clear pageThemeColor")
 			precondition(darkPane.headerModel.pageThemeColor == nil,
 			             "RI_RENDERER_TERMINATED must clear StagePaneView pageThemeColor")
 
-			MockSplitSDK.emitThemeColor(tab: darkHandle, hasColor: true, r: 18, g: 20, b: 24, a: 255)
+			emitThemeColor(host: host, profile: profileHandle, tab: darkHandle, hasColor: true, r: 18, g: 20, b: 24, a: 255)
 			precondition(coordinator.pageThemeColor(for: pinnedDark.id) != nil)
 			coordinator.closeLiveHandleOnly(for: pinnedDark.id)
 			precondition(coordinator.pageThemeColor(for: pinnedDark.id) == nil,
@@ -1705,7 +1816,6 @@ enum WorkspaceSplitViewTests {
 	}
 
 	static func testCrossProfileStageSplitDropPreservesAnchorAndUndo() {
-		MockSplitSDK.reset()
 		let store = try! WorkspaceStore.inMemory()
 		let profile1 = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 0)
 		let profile2 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
@@ -1742,17 +1852,12 @@ enum WorkspaceSplitViewTests {
 		try! store.setActiveItem(spaceID: space1.id, itemID: sourceToday.id)
 		try! store.setActiveItem(spaceID: space2.id, itemID: targetPinned.id)
 
-		var api = MockSplitSDK.makeAPI()
-		withUnsafePointer(to: &api) { ptr in
+		let host = TestSDKHost()
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			if let p2Handle = coordinator.profileHandle(for: profile2.id) {
-				var readyEvent = ri_event()
-				readyEvent.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				readyEvent.type = RI_PROFILE_READY
-				readyEvent.profile = p2Handle
-				readyEvent.code = Int32(RI_OK.rawValue)
-				withUnsafePointer(to: &readyEvent) { MockSplitSDK.callback?(MockSplitSDK.context, $0) }
+				host.emitProfileReady(p2Handle)
 			}
 
 			// Drop Profile 1 Today tab onto Profile 2 Pinned tab as a split pane.
@@ -1788,334 +1893,56 @@ enum WorkspaceSplitViewTests {
 	}
 }
 
-private enum MockSplitSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var live: Set<ri_handle> = []
-	static var attachedHandles: Set<ri_handle> = []
-	static var nextHandle: ri_handle = 10
-	static var tabCreateCount = 0
-	static var navPolicyResponses: [(UInt64, ri_navigation_policy_decision)] = []
-	static var contextMenuExecuted: (ri_handle, UInt64, ri_context_menu_action)?
-	static var contextMenuDismissed: (ri_handle, UInt64)?
-	static var newTabOnExecute: ri_handle?
-	static var enforceNoLiveTabsOnProfileClose = false
-	static var closedProfiles: [ri_handle] = []
-	static var profileCloseReturnedBusy = false
-	static var failNextReload = false
-	static var sameRegistrableDomainQueries: [(String, String)] = []
-	static var backHandles: [ri_handle] = []
-	static var forwardHandles: [ri_handle] = []
-	static var reloadedHandles: [ri_handle] = []
-	static var stopHandles: [ri_handle] = []
-	static var reportedCapabilities: UInt64? = nil
-	static var themeColorsByTab: [ri_handle: (hasColor: Bool, r: UInt8, g: UInt8, b: UInt8, a: UInt8)] = [:]
-
-	static func simulateChromiumSameDomainOrHost(_ urlA: String, _ urlB: String) -> Bool {
-		guard let hostA = URLComponents(string: urlA)?.host?.lowercased(), !hostA.isEmpty,
-		      let hostB = URLComponents(string: urlB)?.host?.lowercased(), !hostB.isEmpty else {
-			return false
-		}
-		if hostA == hostB { return true }
-		func registrable(_ host: String) -> String {
-			let parts = host.split(separator: ".").map(String.init)
-			guard parts.count >= 2 else { return host }
-			let lastTwo = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
-			if ["co.uk", "github.io"].contains(lastTwo), parts.count >= 3 {
-				return parts.suffix(3).joined(separator: ".")
-			}
-			return lastTwo
-		}
-		return registrable(hostA) == registrable(hostB)
-	}
+private enum SplitPSLOverride {
+	static var queries: [(String, String)] = []
 
 	static func reset() {
-		callback = nil
-		context = nil
-		live.removeAll()
-		attachedHandles.removeAll()
-		nextHandle = 10
-		tabCreateCount = 0
-		navPolicyResponses.removeAll()
-		contextMenuExecuted = nil
-		contextMenuDismissed = nil
-		newTabOnExecute = nil
-		enforceNoLiveTabsOnProfileClose = false
-		closedProfiles.removeAll()
-		profileCloseReturnedBusy = false
-		failNextReload = false
-		sameRegistrableDomainQueries.removeAll()
-		backHandles.removeAll()
-		forwardHandles.removeAll()
-		reloadedHandles.removeAll()
-		stopHandles.removeAll()
-		reportedCapabilities = nil
-		themeColorsByTab.removeAll()
+		queries.removeAll()
 	}
 
-	static func emitThemeColor(tab: ri_handle, hasColor: Bool, r: UInt8 = 0, g: UInt8 = 0, b: UInt8 = 0, a: UInt8 = 0) {
-		var color = ri_theme_color()
-		color.struct_size = UInt32(MemoryLayout<ri_theme_color>.size)
-		color.has_color = hasColor ? 1 : 0
-		color.r = r
-		color.g = g
-		color.b = b
-		color.a = a
-		withUnsafePointer(to: &color) { colorPtr in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_THEME_COLOR_CHANGED
-			event.profile = 1
-			event.tab = tab
-			event.theme_color = colorPtr
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = type
-		event.profile = 1
-		event.tab = tab
-		event.code = code
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	@discardableResult
-	static func emitPopup(sourceTab: ri_handle, dispositionCode: Int32, url: String) -> ri_handle {
-		let handle = nextHandle
-		nextHandle += 1
-		live.insert(handle)
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_POPUP_CREATED
-			event.profile = 1
-			event.tab = sourceTab
-			event.related_tab = handle
-			event.code = dispositionCode
-			event.url = cURL
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-		return handle
-	}
-
-	static func emitNavigationPolicy(
-		tab: ri_handle,
-		reqID: UInt64,
-		url: String,
-		isUserGesture: Bool,
-		isRendererInitiated: Bool,
-		disposition: Int32
-	) {
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_NAVIGATION_POLICY_REQUESTED
-			event.profile = 1
-			event.tab = tab
-			event.request_id = reqID
-			event.url = cURL
-			event.boolean_flag = isUserGesture ? 1 : 0
-			event.code = isRendererInitiated ? disposition : -1
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func emitNavigationFinished(tab: ri_handle, url: String, code: Int32) {
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_NAVIGATION_FINISHED
-			event.profile = 1
-			event.tab = tab
-			event.url = cURL
-			event.code = code
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func emitTabString(_ type: ri_event_type, tab: ri_handle, text: String) {
-		text.withCString { cText in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = type
-			event.profile = 1
-			event.tab = tab
-			if type == RI_NAVIGATION_STARTED || type == RI_NAVIGATION_FINISHED {
-				event.url = cText
-			} else {
-				event.text = cText
-			}
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func emitNavState(tab: ri_handle, canBack: Bool, canForward: Bool, isLoading: Bool) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_NAV_STATE_CHANGED
-		event.profile = 1
-		event.tab = tab
-		var code: UInt32 = 0
-		if canBack { code |= UInt32(RI_NAV_CAN_GO_BACK) }
-		if canForward { code |= UInt32(RI_NAV_CAN_GO_FORWARD) }
-		if isLoading { code |= UInt32(RI_NAV_IS_LOADING) }
-		event.code = Int32(bitPattern: code)
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func emitContextMenu(tab: ri_handle, reqID: UInt64, linkURL: String) {
-		linkURL.withCString { link in
-			var data = ri_context_menu_data()
-			data.x = 120
-			data.y = 140
-			data.link_url = link
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_CONTEXT_MENU_REQUESTED
-			event.profile = 1
-			event.tab = tab
-			event.request_id = reqID
-			withUnsafePointer(to: &data) { dataPtr in
-				event.context_menu = dataPtr
-				withUnsafePointer(to: &event) { eventPtr in
-					callback?(context, eventPtr)
-				}
-			}
-		}
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		if MockSplitSDK.reportedCapabilities != nil {
-			api.get_info = { outInfo in
-				guard let outInfo, Int(outInfo.pointee.struct_size) >= MemoryLayout<ri_sdk_info>.size else {
-					return RI_INVALID_ARGUMENT
-				}
-				outInfo.pointee.api_version = RI_API_VERSION_2
-				outInfo.pointee.capabilities = MockSplitSDK.reportedCapabilities ?? 0
-				return RI_OK
-			}
-		}
-		api.tab_get_theme_color = { tab, outColor in
-			guard let outColor, Int(outColor.pointee.struct_size) >= MemoryLayout<ri_theme_color>.size else {
-				return RI_INVALID_ARGUMENT
-			}
-			guard MockSplitSDK.live.contains(tab) else { return RI_INVALID_HANDLE }
-			var result = ri_theme_color()
-			result.struct_size = UInt32(MemoryLayout<ri_theme_color>.size)
-			if let entry = MockSplitSDK.themeColorsByTab[tab] {
-				result.has_color = entry.hasColor ? 1 : 0
-				result.r = entry.r
-				result.g = entry.g
-				result.b = entry.b
-				result.a = entry.a
-			}
-			outColor.pointee = result
-			return RI_OK
-		}
-		api.set_event_callback = { callback, context in
-			MockSplitSDK.callback = callback
-			MockSplitSDK.context = context
-			return RI_OK
-		}
-		api.profile_open = { _, profile in profile?.pointee = 1; return RI_OK }
-		api.profile_close = { handle in
-			if MockSplitSDK.enforceNoLiveTabsOnProfileClose && !MockSplitSDK.live.isEmpty {
-				MockSplitSDK.profileCloseReturnedBusy = true
-				return RI_BUSY
-			}
-			MockSplitSDK.closedProfiles.append(handle)
-			return RI_OK
-		}
-		api.omnibar_open = { _, _, _, session in session?.pointee = 99; return RI_OK }
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.tab_create = { _, _, tab in
-			let handle = MockSplitSDK.nextHandle
-			MockSplitSDK.nextHandle += 1
-			MockSplitSDK.tabCreateCount += 1
-			MockSplitSDK.live.insert(handle)
-			tab?.pointee = handle
-			return RI_OK
-		}
-		api.tab_close = { handle in
-			precondition(MockSplitSDK.live.contains(handle))
-			MockSplitSDK.live.remove(handle)
-			MockSplitSDK.attachedHandles.remove(handle)
-			return RI_OK
-		}
-		api.tab_attach = { handle, _ in
-			precondition(MockSplitSDK.live.contains(handle))
-			MockSplitSDK.attachedHandles.insert(handle)
-			return RI_OK
-		}
-		api.tab_detach = { handle in
-			precondition(MockSplitSDK.live.contains(handle))
-			MockSplitSDK.attachedHandles.remove(handle)
-			return RI_OK
-		}
-		api.tab_set_visible = { handle, _ in
-			precondition(MockSplitSDK.live.contains(handle))
-			return RI_OK
-		}
-		api.tab_focus = { handle in
-			precondition(MockSplitSDK.live.contains(handle))
-			return RI_OK
-		}
-		api.tab_back = { handle in
-			MockSplitSDK.backHandles.append(handle)
-			return RI_OK
-		}
-		api.tab_forward = { handle in
-			MockSplitSDK.forwardHandles.append(handle)
-			return RI_OK
-		}
-		api.tab_stop = { handle in
-			MockSplitSDK.stopHandles.append(handle)
-			return RI_OK
-		}
-		api.tab_reload = { handle, _ in
-			if MockSplitSDK.failNextReload {
-				MockSplitSDK.failNextReload = false
-				return RI_FAILED
-			}
-			MockSplitSDK.reloadedHandles.append(handle)
-			return RI_OK
-		}
-		api.tab_respond_navigation_policy = { reqID, decision in
-			MockSplitSDK.navPolicyResponses.append((reqID, decision))
-			return RI_OK
-		}
-		api.tab_context_menu_execute = { tab, reqID, action, _, outTab in
-			MockSplitSDK.contextMenuExecuted = (tab, reqID, action)
-			if action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB {
-				let handle = MockSplitSDK.newTabOnExecute ?? MockSplitSDK.nextHandle
-				if MockSplitSDK.newTabOnExecute == nil {
-					MockSplitSDK.nextHandle += 1
-				}
-				MockSplitSDK.live.insert(handle)
-				outTab?.pointee = handle
-			}
-			return RI_OK
-		}
-		api.tab_context_menu_dismiss = { tab, reqID in
-			MockSplitSDK.contextMenuDismissed = (tab, reqID)
-			return RI_OK
-		}
+	static func install(on api: inout ri_api_v2) {
 		api.url_same_registrable_domain = { urlAPtr, urlBPtr, outSame in
 			guard let urlAPtr, let urlBPtr, let outSame else { return RI_INVALID_ARGUMENT }
 			let urlA = String(cString: urlAPtr)
 			let urlB = String(cString: urlBPtr)
-			MockSplitSDK.sameRegistrableDomainQueries.append((urlA, urlB))
-			let same = MockSplitSDK.simulateChromiumSameDomainOrHost(urlA, urlB)
-			outSame.pointee = same ? 1 : 0
+			SplitPSLOverride.queries.append((urlA, urlB))
+			guard let hostA = URLComponents(string: urlA)?.host?.lowercased(), !hostA.isEmpty,
+			      let hostB = URLComponents(string: urlB)?.host?.lowercased(), !hostB.isEmpty else {
+				outSame.pointee = 0
+				return RI_OK
+			}
+			let registrable: (String) -> String = { host in
+				let parts = host.split(separator: ".").map(String.init)
+				guard parts.count >= 2 else { return host }
+				let lastTwo = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
+				if ["co.uk", "github.io"].contains(lastTwo), parts.count >= 3 {
+					return parts.suffix(3).joined(separator: ".")
+				}
+				return lastTwo
+			}
+			outSame.pointee = (hostA == hostB || registrable(hostA) == registrable(hostB)) ? 1 : 0
 			return RI_OK
 		}
-		return api
+	}
+}
+
+private enum SplitReloadFailureOverride {
+	static var failNextReload = false
+	static var baseReload: (@convention(c) (ri_handle, Int32) -> ri_status)?
+
+	static func reset() {
+		failNextReload = false
+		baseReload = nil
+	}
+
+	static func install(on api: inout ri_api_v2) {
+		baseReload = api.tab_reload
+		api.tab_reload = { handle, ignoreCache in
+			if SplitReloadFailureOverride.failNextReload {
+				SplitReloadFailureOverride.failNextReload = false
+				return RI_FAILED
+			}
+			return SplitReloadFailureOverride.baseReload?(handle, ignoreCache) ?? RI_OK
+		}
 	}
 }

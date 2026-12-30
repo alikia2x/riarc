@@ -28,23 +28,6 @@ enum SettingsAndMenuTests {
 		return (defaults, suiteName)
 	}
 
-	private static func makeMinimalSDKAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.set_event_callback = { _, _ in RI_OK }
-		api.profile_open = { _, outHandle in
-			outHandle?.pointee = 1
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.tab_close = { _ in RI_OK }
-		api.tab_create = { _, _, outHandle in
-			outHandle?.pointee = 10
-			return RI_OK
-		}
-		return api
-	}
-
 	// MARK: - 1. BrowserPreferences Persistence & Reset
 
 	static func testBrowserPreferencesPersistenceAndReset() {
@@ -362,7 +345,7 @@ enum SettingsAndMenuTests {
 		let previousMainMenu = NSApp.mainMenu
 		defer { NSApp.mainMenu = previousMainMenu }
 
-		var api = makeMinimalSDKAPI()
+		let host = TestSDKHost()
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
 		let store = try! WorkspaceStore.inMemory()
@@ -404,7 +387,7 @@ enum SettingsAndMenuTests {
 			archivedAt: Date(timeIntervalSince1970: 1000)
 		)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -540,11 +523,6 @@ enum SettingsAndMenuTests {
 
 	// MARK: - 6. Coordinator Wiring (Settings, Markdown, Peek, Quit, Split, Create Profile)
 
-	private enum WiringMockState {
-		static var quitCount = 0
-		static var nextTabHandle: ri_handle = 100
-	}
-
 	static func testCoordinatorSettingsPeekQuitSplitAndCreateProfileWiring() {
 		let (defaults, suiteName) = makeIsolatedDefaults()
 		defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -553,23 +531,8 @@ enum SettingsAndMenuTests {
 		let previousMainMenu = NSApp.mainMenu
 		defer { NSApp.mainMenu = previousMainMenu }
 
-		WiringMockState.quitCount = 0
-		WiringMockState.nextTabHandle = 100
-
-		var api = makeMinimalSDKAPI()
-		api.tab_create = { _, _, outHandle in
-			WiringMockState.nextTabHandle += 1
-			outHandle?.pointee = WiringMockState.nextTabHandle
-			return RI_OK
-		}
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.request_quit = {
-			WiringMockState.quitCount += 1
-			return RI_OK
-		}
+		let host = TestSDKHost()
+		host.registerLiveTab(500)
 
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
@@ -616,7 +579,7 @@ enum SettingsAndMenuTests {
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -688,16 +651,16 @@ enum SettingsAndMenuTests {
 			coordinator.perform(.quit)
 			precondition(broughtWindowToFrontCount == 1,
 			             "presentQuitConfirmationModal must bring main window to front even when another window is key")
-			precondition(WiringMockState.quitCount == 0, "first Cmd+Q with warnBeforeQuitting must show modal without quitting")
+			precondition(host.quitRequestCount == 0, "first Cmd+Q with warnBeforeQuitting must show modal without quitting")
 			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation,
 			             "warnBeforeQuitting must present the unified Arc Quit confirmation modal")
 			coordinator.perform(.quit)
 			precondition(broughtWindowToFrontCount == 2,
 			             "repeated Cmd+Q while Quit modal is open must still bring main window to front")
-			precondition(WiringMockState.quitCount == 0, "repeated Cmd+Q while Quit modal is open must not bypass confirmation")
+			precondition(host.quitRequestCount == 0, "repeated Cmd+Q while Quit modal is open must not bypass confirmation")
 			precondition(coordinator.handleEscapeKey(), "ESC must dismiss Quit confirmation modal")
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
-			precondition(WiringMockState.quitCount == 0, "ESC on Quit modal must cancel without quitting")
+			precondition(host.quitRequestCount == 0, "ESC on Quit modal must cancel without quitting")
 			coordinator.keyWindowProvider = { coordinator.window }
 
 			coordinator.perform(.quit)
@@ -716,7 +679,7 @@ enum SettingsAndMenuTests {
 			)!
 			coordinator.window.sendEvent(returnEvent)
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
-			precondition(WiringMockState.quitCount == 1, "Return on Quit modal must confirm quit")
+			precondition(host.quitRequestCount == 1, "Return on Quit modal must confirm quit")
 			precondition(prefs.warnBeforeQuitting == true, "standard Quit confirmation must keep warnBeforeQuitting enabled")
 
 			coordinator.perform(.quit)
@@ -726,12 +689,12 @@ enum SettingsAndMenuTests {
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 			precondition(prefs.warnBeforeQuitting == false,
 			             "'Quit, and don't ask again' must disable warnBeforeQuitting")
-			precondition(WiringMockState.quitCount == 2,
+			precondition(host.quitRequestCount == 2,
 			             "'Quit, and don't ask again' must immediately quit")
 
 			coordinator.perform(.quit)
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
-			precondition(WiringMockState.quitCount == 3, "Cmd+Q without warnBeforeQuitting must quit immediately")
+			precondition(host.quitRequestCount == 3, "Cmd+Q without warnBeforeQuitting must quit immediately")
 
 			// 5. Slot-indexed split insertion and .toggleSplitOrientation persistence.
 			precondition(!coordinator.canPerform(.toggleSplitOrientation))
@@ -796,22 +759,6 @@ enum SettingsAndMenuTests {
 
 		override func performClose(_ sender: Any?) {
 			performCloseCount += 1
-		}
-	}
-
-	private enum RegressionMockState {
-		static var createdURLsByProfile: [(ri_handle, String)] = []
-		static var eventCallback: ri_event_callback?
-		static var eventContext: UnsafeMutableRawPointer?
-		static var nextProfileHandle: ri_handle = 50
-		static var nextTabHandle: ri_handle = 200
-
-		static func reset() {
-			createdURLsByProfile = []
-			eventCallback = nil
-			eventContext = nil
-			nextProfileHandle = 50
-			nextTabHandle = 200
 		}
 	}
 
@@ -899,37 +846,7 @@ enum SettingsAndMenuTests {
 		// 5. Coordinator tests: Cmd+W in Settings, Shift+Cmd+L toggle & Escape priority,
 		// ArcLayoutContainerView Cmd+S with Library open, multi-menu newSpace sync,
 		// profile settings routing, and offset-based ABI checks.
-		RegressionMockState.reset()
-
-		var api = makeMinimalSDKAPI()
-		api.set_event_callback = { cb, ctx in
-			RegressionMockState.eventCallback = cb
-			RegressionMockState.eventContext = ctx
-			return RI_OK
-		}
-		api.profile_open = { _, outHandle in
-			RegressionMockState.nextProfileHandle += 1
-			outHandle?.pointee = RegressionMockState.nextProfileHandle
-			return RI_OK
-		}
-		api.tab_create = { profileHandle, cURL, outHandle in
-			RegressionMockState.nextTabHandle += 1
-			outHandle?.pointee = RegressionMockState.nextTabHandle
-			RegressionMockState.createdURLsByProfile.append((profileHandle, cURL.map { String(cString: $0) } ?? ""))
-			return RI_OK
-		}
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_stop_find = { _, _ in RI_OK }
-		api.profile_clear_site_data = { _, _ in RI_OK }
-		api.profile_clear_site_cache = { _, _ in RI_OK }
-		api.profile_clear_site_cookies = { _, _ in RI_OK }
-		api.tab_is_devtools_open = { _, outOpen in
-			outOpen?.pointee = 1
-			return RI_OK
-		}
+		let host = TestSDKHost(initialHandle: 50)
 
 		let store = try! WorkspaceStore.inMemory()
 		let profile1 = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
@@ -954,7 +871,7 @@ enum SettingsAndMenuTests {
 			setActiveSpaceID: space1.id
 		)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -964,12 +881,7 @@ enum SettingsAndMenuTests {
 			defer { coordinator.stop() }
 
 			let p1Handle = coordinator.profileHandle(for: profile1.id)!
-			var readyEvent = ri_event()
-			readyEvent.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			readyEvent.type = RI_PROFILE_READY
-			readyEvent.profile = p1Handle
-			readyEvent.code = Int32(RI_OK.rawValue)
-			withUnsafePointer(to: &readyEvent) { RegressionMockState.eventCallback?(RegressionMockState.eventContext, $0) }
+			host.emitProfileReady(p1Handle)
 
 			// 5a. Cmd+W when Settings window is key closes Settings without closing browser tab.
 			let fakeSettingsWindow = TrackingClosableWindow(
@@ -1055,34 +967,30 @@ enum SettingsAndMenuTests {
 			             "both File -> New Tab… and Tabs -> New Tab… must stay in sync on custom shortcut overrides")
 
 			// 5e. openInternalSettingsURL refuses 0-space profile and queues non-ready profile until RI_PROFILE_READY.
-			let beforeCount = RegressionMockState.createdURLsByProfile.count
+			let beforeCount = host.createdTabs.count
 			coordinator.openInternalSettingsURL("chrome://settings/privacy", inProfileID: profile3.id)
-			precondition(RegressionMockState.createdURLsByProfile.count == beforeCount && coordinator.activeSpace?.id == space1.id,
+			precondition(host.createdTabs.count == beforeCount && coordinator.activeSpace?.id == space1.id,
 			             "profile with no Space must never silently open settings in another profile")
 
 			coordinator.openInternalSettingsURL("chrome://settings/privacy", inProfileID: profile2.id)
 			precondition(coordinator.activeSpace?.id == space2.id,
 			             "opening settings for another profile must switch to that profile's Space")
-			precondition(RegressionMockState.createdURLsByProfile.count == beforeCount,
+			precondition(host.createdTabs.count == beforeCount,
 			             "unready profile must queue internal settings URL until RI_PROFILE_READY")
 			let p2Handle = coordinator.profileHandle(for: profile2.id)!
-			var p2Ready = ri_event()
-			p2Ready.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			p2Ready.type = RI_PROFILE_READY
-			p2Ready.profile = p2Handle
-			p2Ready.code = Int32(RI_OK.rawValue)
-			withUnsafePointer(to: &p2Ready) { RegressionMockState.eventCallback?(RegressionMockState.eventContext, $0) }
-			precondition(RegressionMockState.createdURLsByProfile.last?.0 == p2Handle && RegressionMockState.createdURLsByProfile.last?.1 == "chrome://settings/privacy",
+			host.emitProfileReady(p2Handle)
+			precondition(host.createdTabs.last?.profile == p2Handle && host.createdTabs.last?.url == "chrome://settings/privacy",
 			             "RI_PROFILE_READY must open queued internal settings URL in the requested profile")
 		}
 
 		// 6. Offset-based ABI checks allow older struct_size up to profile_clear_site_data while gating granular clearing.
-		var truncatedAPI = api
-		let clearSiteDataEnd = MemoryLayout<ri_api_v2>.offset(of: \.profile_clear_site_data)! + MemoryLayout.size(ofValue: truncatedAPI.profile_clear_site_data)
-		truncatedAPI.struct_size = UInt32(clearSiteDataEnd)
 		let abiStore = try! WorkspaceStore.inMemory()
 		try! abiStore.bootstrapIfNeeded()
-		withUnsafePointer(to: &truncatedAPI) { ptr in
+		let abiHost = TestSDKHost()
+		abiHost.withAPI(customize: { truncatedAPI in
+			let clearSiteDataEnd = MemoryLayout<ri_api_v2>.offset(of: \.profile_clear_site_data)! + MemoryLayout.size(ofValue: truncatedAPI.profile_clear_site_data)
+			truncatedAPI.struct_size = UInt32(clearSiteDataEnd)
+		}) { ptr in
 			let abiCoordinator = BrowserSessionCoordinator(api: ptr, store: abiStore, showWindow: false, preferences: prefs)
 			defer { abiCoordinator.stop() }
 			precondition(abiCoordinator.hasDevToolsStateAPI, "fields within struct_size must remain enabled")
@@ -1120,25 +1028,26 @@ enum SettingsAndMenuTests {
 		             "ShortcutBinding(event:) must fall back to ANSI physical keyCode for non-ASCII characters")
 
 		// 2. Truncated ri_api_v2 at omnibar_accept safely gates FaviconStore and Context Menu API calls.
-		var floorAPI = makeMinimalSDKAPI()
-		let omnibarAcceptEnd = MemoryLayout<ri_api_v2>.offset(of: \.omnibar_accept)! + MemoryLayout.size(ofValue: floorAPI.omnibar_accept)
-		floorAPI.struct_size = UInt32(omnibarAcceptEnd)
-		floorAPI.favicon_open = { _, _, _, _ in
-			preconditionFailure("favicon_open must not be invoked when outside struct_size")
-		}
-		floorAPI.favicon_close = { _ in
-			preconditionFailure("favicon_close must not be invoked when outside struct_size")
-		}
-		floorAPI.favicon_query = { _, _, _ in
-			preconditionFailure("favicon_query must not be invoked when outside struct_size")
-		}
-		floorAPI.tab_context_menu_execute = { _, _, _, _, _ in
-			preconditionFailure("tab_context_menu_execute must not be invoked when outside struct_size")
-		}
-		floorAPI.tab_context_menu_dismiss = { _, _ in
-			preconditionFailure("tab_context_menu_dismiss must not be invoked when outside struct_size")
-		}
-		withUnsafePointer(to: &floorAPI) { ptr in
+		let floorHost = TestSDKHost()
+		floorHost.withAPI(customize: { floorAPI in
+			let omnibarAcceptEnd = MemoryLayout<ri_api_v2>.offset(of: \.omnibar_accept)! + MemoryLayout.size(ofValue: floorAPI.omnibar_accept)
+			floorAPI.struct_size = UInt32(omnibarAcceptEnd)
+			floorAPI.favicon_open = { _, _, _, _ in
+				preconditionFailure("favicon_open must not be invoked when outside struct_size")
+			}
+			floorAPI.favicon_close = { _ in
+				preconditionFailure("favicon_close must not be invoked when outside struct_size")
+			}
+			floorAPI.favicon_query = { _, _, _ in
+				preconditionFailure("favicon_query must not be invoked when outside struct_size")
+			}
+			floorAPI.tab_context_menu_execute = { _, _, _, _, _ in
+				preconditionFailure("tab_context_menu_execute must not be invoked when outside struct_size")
+			}
+			floorAPI.tab_context_menu_dismiss = { _, _ in
+				preconditionFailure("tab_context_menu_dismiss must not be invoked when outside struct_size")
+			}
+		}) { ptr in
 			let favStore = FaviconStore(api: ptr, profile: 1)
 			favStore.open()
 			precondition(!favStore.isSupported, "FaviconStore must stay unsupported when favicon_open exceeds struct_size")
@@ -1158,28 +1067,7 @@ enum SettingsAndMenuTests {
 		// 3. Full coordinator tests: ArcWindow title, modal shortcut blocking, Library Escape from search field,
 		// alternate menu clearing/restoring, stripTrackingParametersOnCopy, Markdown copy, Library refresh,
 		// per-pane Site Controls callback, and SettingsWindowController detachAndClose on stop().
-		RegressionMockState.reset()
-		var api = makeMinimalSDKAPI()
-		api.set_event_callback = { cb, ctx in
-			RegressionMockState.eventCallback = cb
-			RegressionMockState.eventContext = ctx
-			return RI_OK
-		}
-		api.profile_open = { _, outHandle in
-			RegressionMockState.nextProfileHandle += 1
-			outHandle?.pointee = RegressionMockState.nextProfileHandle
-			return RI_OK
-		}
-		api.tab_create = { _, _, outHandle in
-			RegressionMockState.nextTabHandle += 1
-			outHandle?.pointee = RegressionMockState.nextTabHandle
-			return RI_OK
-		}
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_close = { _ in RI_OK }
+		let host = TestSDKHost()
 
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
@@ -1223,7 +1111,7 @@ enum SettingsAndMenuTests {
 
 		let clipboard = IsolatedTestClipboard()
 		defer { clipboard.release() }
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -1564,60 +1452,9 @@ enum SettingsAndMenuTests {
 		try! store.insertItem(pinned)
 		try! store.insertItem(today)
 
-		enum ModalMenuMockState {
-			static var closedHandles: [ri_handle] = []
-			static var navigated: [(ri_handle, String)] = []
-			static var nextTabHandle: ri_handle = 100
-			static var nextProfileHandle: ri_handle = 1
-			static var eventCallback: ri_event_callback?
-			static var eventContext: UnsafeMutableRawPointer?
+		let host = TestSDKHost()
 
-			static func reset() {
-				closedHandles.removeAll()
-				navigated.removeAll()
-				nextTabHandle = 100
-				nextProfileHandle = 1
-				eventCallback = nil
-				eventContext = nil
-			}
-		}
-		ModalMenuMockState.reset()
-
-		var api = makeMinimalSDKAPI()
-		api.set_event_callback = { cb, ctx in
-			ModalMenuMockState.eventCallback = cb
-			ModalMenuMockState.eventContext = ctx
-			return RI_OK
-		}
-		api.profile_open = { _, outHandle in
-			let h = ModalMenuMockState.nextProfileHandle
-			ModalMenuMockState.nextProfileHandle += 1
-			outHandle?.pointee = h
-			return RI_OK
-		}
-		api.tab_create = { _, _, outHandle in
-			let h = ModalMenuMockState.nextTabHandle
-			ModalMenuMockState.nextTabHandle += 1
-			outHandle?.pointee = h
-			return RI_OK
-		}
-		api.tab_close = { handle in
-			ModalMenuMockState.closedHandles.append(handle)
-			return RI_OK
-		}
-		api.tab_navigate = { handle, rawURL in
-			if let rawURL {
-				ModalMenuMockState.navigated.append((handle, String(cString: rawURL)))
-			}
-			return RI_OK
-		}
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_resign_focus = { _ in RI_OK }
-
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -1627,10 +1464,7 @@ enum SettingsAndMenuTests {
 			defer { coordinator.stop() }
 
 			if let defaultProfileHandle = coordinator.profileHandle(for: defaultProfile.id) {
-				var ready = ri_event()
-				ready.type = RI_PROFILE_READY
-				ready.profile = defaultProfileHandle
-				ModalMenuMockState.eventCallback?(ModalMenuMockState.eventContext, &ready)
+				host.emitProfileReady(defaultProfileHandle)
 			}
 
 			// 5a. handleEscapeKey invokes overlay.onEscape?() so onCancel runs on ArcModalPresenter modals.
@@ -1673,8 +1507,8 @@ enum SettingsAndMenuTests {
 			precondition(coordinator.activeItem?.id == today.id)
 			coordinator.sidebarResetToAnchor(pinned.id)
 			precondition(
-				ModalMenuMockState.navigated.last?.0 == pinnedHandle
-					&& ModalMenuMockState.navigated.last?.1 == "https://docs.example/",
+				host.navigatedCalls.last?.tab == pinnedHandle
+					&& host.navigatedCalls.last?.url == "https://docs.example/",
 				"resetting a live pinned tab navigated away must navigate back to anchorURL"
 			)
 			precondition(coordinator.activeItem?.id == pinned.id,
@@ -1682,10 +1516,10 @@ enum SettingsAndMenuTests {
 			precondition(coordinator.snapshot.items.first(where: { $0.id == pinned.id })?.isAwayFromAnchor == false)
 
 			// Already at anchor: calling sidebarResetToAnchor again must not issue a redundant tab_navigate.
-			let navCountAtAnchor = ModalMenuMockState.navigated.count
+			let navCountAtAnchor = host.navigatedCalls.count
 			coordinator.sidebarResetToAnchor(pinned.id)
 			precondition(
-				ModalMenuMockState.navigated.count == navCountAtAnchor,
+				host.navigatedCalls.count == navCountAtAnchor,
 				"clicking/resetting a live pinned tab already at anchorURL must not needlessly reload"
 			)
 
@@ -1693,7 +1527,7 @@ enum SettingsAndMenuTests {
 			coordinator.activateItem(fav.id)
 			let oldFavHandle = coordinator.liveHandle(for: fav.id)!
 			coordinator.sidebarMoveFavorite(fav.id, toProfile: workProfile.id)
-			precondition(ModalMenuMockState.closedHandles.contains(oldFavHandle),
+			precondition(host.closedTabs.contains(oldFavHandle),
 			             "moving a Favorite across profiles must close its old profile's live WebContents")
 			precondition(coordinator.liveHandle(for: fav.id) == nil,
 			             "moved Favorite must not retain a live tab handle from the old profile")
@@ -1772,12 +1606,12 @@ enum SettingsAndMenuTests {
 		precondition(!reloaded.isShortcutModified(commandID: "newSplit"))
 
 		// 3. Conflict priority routes web-focused key equivalents deterministically (preferRiArc, preferWebsite, useBoth).
-		var api = makeMinimalSDKAPI()
+		let host = TestSDKHost()
 		let store = try! WorkspaceStore.inMemory()
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
 		var virtualNow = Date(timeIntervalSince1970: 10_000)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -1834,13 +1668,6 @@ enum SettingsAndMenuTests {
 
 	// MARK: - 11. Search Engine Settings & End-to-End Omnibar Routing
 
-	private enum SearchRoutingMockSDK {
-		static var createdURLs: [String] = []
-		static var navigatedURLs: [String] = []
-		static var omnibarAcceptedCount = 0
-		static var nextHandle: ri_handle = 500
-	}
-
 	static func testSearchEngineSettingsAndEndToEndOmnibarRouting() {
 		let (defaults, suiteName) = makeIsolatedDefaults()
 		defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -1893,42 +1720,18 @@ enum SettingsAndMenuTests {
 		precondition(settingsVM.selectedTab == .general)
 
 		// End-to-end Command Bar live omnibar search candidate + fallback search routing.
-		SearchRoutingMockSDK.createdURLs = []
-		SearchRoutingMockSDK.navigatedURLs = []
-		SearchRoutingMockSDK.omnibarAcceptedCount = 0
-		SearchRoutingMockSDK.nextHandle = 500
-
-		var api = makeMinimalSDKAPI()
-		api.tab_create = { _, urlPtr, outHandle in
-			SearchRoutingMockSDK.createdURLs.append(urlPtr.map { String(cString: $0) } ?? "")
-			SearchRoutingMockSDK.nextHandle += 1
-			outHandle?.pointee = SearchRoutingMockSDK.nextHandle
-			return RI_OK
-		}
-		api.tab_navigate = { _, urlPtr in
-			SearchRoutingMockSDK.navigatedURLs.append(urlPtr.map { String(cString: $0) } ?? "")
-			return RI_OK
-		}
-		api.tab_attach = { _, _ in RI_OK }
-		api.omnibar_open = { _, _, _, outHandle in
-			outHandle?.pointee = 900
-			return RI_OK
-		}
-		api.omnibar_query = { _, _, _, _, _ in RI_OK }
-		api.omnibar_accept = { _, _, _, _, outHandle in
-			SearchRoutingMockSDK.omnibarAcceptedCount += 1
-			outHandle?.pointee = 999
-			return RI_OK
-		}
-		api.omnibar_cancel = { _ in RI_OK }
-		api.omnibar_close = { _ in RI_OK }
+		let host = TestSDKHost(initialHandle: 500)
 
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let space = SpaceRecord(profileID: profile.id, name: "Home", sortOrder: 0)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI(customize: { api in
+			api.omnibar_accept = { _, _, _, _, _ in
+				preconditionFailure("non-Google search engine must bypass Chromium's hardcoded Google omnibar_accept")
+			}
+		}) { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -1936,11 +1739,9 @@ enum SettingsAndMenuTests {
 				preferences: reloaded
 			)
 			defer { coordinator.stop() }
-			var readyEvent = ri_event()
-			readyEvent.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			readyEvent.type = RI_PROFILE_READY
-			readyEvent.profile = 1
-			coordinator.handleProfileReady(readyEvent)
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			host.emitProfileReady(profileHandle)
+			let omnibarSession = host.omnibarProfiles.keys.first!
 
 			// 1. Live omnibar search candidate routes to configured custom search engine instead of Chromium Google default.
 			coordinator.perform(.newTab)
@@ -1960,7 +1761,7 @@ enum SettingsAndMenuTests {
 							candidate.category = RI_OMNIBAR_CATEGORY_SEARCH
 							withUnsafePointer(to: &candidate) { candPtr in
 								var snap = ri_omnibar_snapshot()
-								snap.session = 900
+								snap.session = omnibarSession
 								snap.request_id = coordinator.queryID
 								snap.generation = 1
 								snap.candidates = candPtr
@@ -1977,12 +1778,8 @@ enum SettingsAndMenuTests {
 
 			coordinator.commandBarSubmit("riarc shortcuts", newTab: true)
 			precondition(
-				SearchRoutingMockSDK.omnibarAcceptedCount == 0,
-				"non-Google search engine must bypass Chromium's hardcoded Google omnibar_accept"
-			)
-			precondition(
-				SearchRoutingMockSDK.createdURLs.last == "https://kagi.example/search?q=riarc%20shortcuts&lang=en",
-				"Command Bar search must open configured custom search URL; got \(SearchRoutingMockSDK.createdURLs)"
+				host.createdTabs.last?.url == "https://kagi.example/search?q=riarc%20shortcuts&lang=en",
+				"Command Bar search must open configured custom search URL; got \(host.createdTabs.map(\.url))"
 			)
 
 			// 2. Switching to Brave Search routes subsequent current-tab searches through Brave.
@@ -2004,7 +1801,7 @@ enum SettingsAndMenuTests {
 							candidate.category = RI_OMNIBAR_CATEGORY_SEARCH
 							withUnsafePointer(to: &candidate) { candPtr in
 								var snap = ri_omnibar_snapshot()
-								snap.session = 900
+								snap.session = omnibarSession
 								snap.request_id = coordinator.queryID
 								snap.generation = 2
 								snap.candidates = candPtr
@@ -2020,7 +1817,7 @@ enum SettingsAndMenuTests {
 			}
 			coordinator.commandBarSubmit("macos swiftui", newTab: false)
 			precondition(
-				SearchRoutingMockSDK.navigatedURLs.last == "https://search.brave.com/search?q=macos%20swiftui",
+				host.navigatedCalls.last?.url == "https://search.brave.com/search?q=macos%20swiftui",
 				"current-tab search must navigate active tab to configured Brave Search URL"
 			)
 		}
@@ -2032,99 +1829,6 @@ enum SettingsAndMenuTests {
 	}
 
 	// MARK: - 12. Original Arc Menu Bar Fidelity, Dynamic Updates & Command Routing
-
-	private enum MenuFidelityMockSDK {
-		static var nextProfileHandle: ri_handle = 400
-		static var nextTabHandle: ri_handle = 800
-		static var createdURLs: [String] = []
-		static var clearedCookiesOrigins: [String] = []
-		static var clearedCacheOrigins: [String] = []
-		static var reloads: [(tab: ri_handle, ignoreCache: Bool)] = []
-		static var devToolsActions: [(tab: ri_handle, action: ri_devtools_action)] = []
-		static var captureModes: [ri_capture_mode] = []
-		static var eventCallback: ri_event_callback?
-		static var eventContext: UnsafeMutableRawPointer?
-
-		static func reset() {
-			nextProfileHandle = 400
-			nextTabHandle = 800
-			createdURLs = []
-			clearedCookiesOrigins = []
-			clearedCacheOrigins = []
-			reloads = []
-			devToolsActions = []
-			captureModes = []
-			eventCallback = nil
-			eventContext = nil
-		}
-
-		static func makeAPI() -> ri_api_v2 {
-			var api = ri_api_v2()
-			api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-			api.set_event_callback = { cb, ctx in
-				MenuFidelityMockSDK.eventCallback = cb
-				MenuFidelityMockSDK.eventContext = ctx
-				return RI_OK
-			}
-			api.profile_open = { _, outHandle in
-				MenuFidelityMockSDK.nextProfileHandle += 1
-				outHandle?.pointee = MenuFidelityMockSDK.nextProfileHandle
-				return RI_OK
-			}
-			api.profile_close = { _ in RI_OK }
-			api.tab_create = { _, rawURL, outHandle in
-				MenuFidelityMockSDK.nextTabHandle += 1
-				outHandle?.pointee = MenuFidelityMockSDK.nextTabHandle
-				if let rawURL {
-					MenuFidelityMockSDK.createdURLs.append(String(cString: rawURL))
-				}
-				return RI_OK
-			}
-			api.tab_close = { _ in RI_OK }
-			api.tab_attach = { _, _ in RI_OK }
-			api.tab_detach = { _ in RI_OK }
-			api.tab_set_visible = { _, _ in RI_OK }
-			api.tab_focus = { _ in RI_OK }
-			api.tab_resign_focus = { _ in RI_OK }
-			api.tab_navigate = { _, _ in RI_OK }
-			api.tab_reload = { tab, ignoreCache in
-				MenuFidelityMockSDK.reloads.append((tab, ignoreCache != 0))
-				return RI_OK
-			}
-			api.profile_clear_site_cookies = { _, rawOrigin in
-				if let rawOrigin {
-					MenuFidelityMockSDK.clearedCookiesOrigins.append(String(cString: rawOrigin))
-				}
-				return RI_OK
-			}
-			api.profile_clear_site_cache = { _, rawOrigin in
-				if let rawOrigin {
-					MenuFidelityMockSDK.clearedCacheOrigins.append(String(cString: rawOrigin))
-				}
-				return RI_OK
-			}
-			api.tab_devtools_action = { tab, action in
-				MenuFidelityMockSDK.devToolsActions.append((tab, action))
-				return RI_OK
-			}
-			api.tab_capture_page = { _, _, options, _, _ in
-				if let mode = options?.pointee.mode {
-					MenuFidelityMockSDK.captureModes.append(mode)
-				}
-				return RI_OK
-			}
-			return api
-		}
-
-		static func emitProfileReady(_ profileHandle: ri_handle) {
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_PROFILE_READY
-			event.profile = profileHandle
-			event.code = Int32(RI_OK.rawValue)
-			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-		}
-	}
 
 	private final class ExtensionsMockMenuDelegate: MainMenuActionDelegate {
 		var extensions: [InstalledExtensionItem] = []
@@ -2161,8 +1865,11 @@ enum SettingsAndMenuTests {
 		])
 
 		// 2. Full menu structure, hierarchy, absence of unbuilt stubs, dynamic updates, validation, and routing.
-		MenuFidelityMockSDK.reset()
-		var api = MenuFidelityMockSDK.makeAPI()
+		let menuCapabilities = (TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
+			| EngineCapabilities.devTools
+			| EngineCapabilities.devToolsPanels
+			| EngineCapabilities.siteData
+		let host = TestSDKHost(capabilities: menuCapabilities, initialHandle: 400)
 
 		let store = try! WorkspaceStore.inMemory()
 		let profile1 = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
@@ -2240,7 +1947,7 @@ enum SettingsAndMenuTests {
 			)
 		)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
@@ -2249,7 +1956,7 @@ enum SettingsAndMenuTests {
 			)
 			defer { coordinator.stop() }
 			let p1Handle = coordinator.profileHandle(for: profile1.id)!
-			MenuFidelityMockSDK.emitProfileReady(p1Handle)
+			host.emitProfileReady(p1Handle)
 
 			let menu = coordinator.mainMenuController!
 			let topTitles = menu.mainMenu.items.compactMap { $0.submenu?.title }
@@ -2298,7 +2005,7 @@ enum SettingsAndMenuTests {
 			let capturePortraitItem = menu.fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .capturePortrait }!
 			precondition(coordinator.validateMenuItem(capturePortraitItem))
 			coordinator.performMenuCommand(capturePortraitItem)
-			precondition(MenuFidelityMockSDK.captureModes.last == RI_CAPTURE_PORTRAIT)
+			precondition(host.capturePageCalls.last?.mode == RI_CAPTURE_PORTRAIT)
 
 			// New Profile opens centered Create Profile modal cleanly and creates a standalone profile.
 			let newProfileItem = menu.fileMenu.items.first { $0.title == "New Profile" }!
@@ -2348,11 +2055,11 @@ enum SettingsAndMenuTests {
 			precondition(coordinator.validateMenuItem(clearCookiesItem))
 			precondition(coordinator.validateMenuItem(clearCacheItem))
 			coordinator.performMenuCommand(clearCookiesItem)
-			precondition(MenuFidelityMockSDK.clearedCookiesOrigins.last == "https://video.example.com")
-			precondition(MenuFidelityMockSDK.reloads.last?.ignoreCache == false)
+			precondition(host.clearedSiteCookiesCalls.last?.origin == "https://video.example.com")
+			precondition(host.reloadedCalls.last?.ignoreCache == false)
 			coordinator.performMenuCommand(clearCacheItem)
-			precondition(MenuFidelityMockSDK.clearedCacheOrigins.last == "https://video.example.com")
-			precondition(MenuFidelityMockSDK.reloads.last?.ignoreCache == true)
+			precondition(host.clearedSiteCacheCalls.last?.origin == "https://video.example.com")
+			precondition(host.reloadedCalls.last?.ignoreCache == true)
 
 			// View -> Split View items validate disabled outside split, then enable and route inside split.
 			let closeSplitItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .closeSplitPane }!
@@ -2395,13 +2102,13 @@ enum SettingsAndMenuTests {
 			precondition(viewSourceItem.keyEquivalent == "u" && viewSourceItem.keyEquivalentModifierMask == [.command, .option])
 			precondition(coordinator.validateMenuItem(viewSourceItem))
 			coordinator.performMenuCommand(viewSourceItem)
-			precondition(MenuFidelityMockSDK.createdURLs.last == "view-source:https://video.example.com/watch?v=1")
+			precondition(host.createdTabs.last?.url == "view-source:https://video.example.com/watch?v=1")
 			coordinator.activateItem(todayTabA.id)
 
 			let networkItem = menu.developerMenu.items.first { ($0.representedObject as? BrowserCommand) == .showNetworkInspector }!
 			precondition(coordinator.validateMenuItem(networkItem))
 			coordinator.performMenuCommand(networkItem)
-			precondition(MenuFidelityMockSDK.devToolsActions.last?.action == RI_DEVTOOLS_ACTION_SHOW_NETWORK)
+			precondition(host.devtoolsActionCalls.last?.action == RI_DEVTOOLS_ACTION_SHOW_NETWORK)
 
 			let devModeItem = menu.developerMenu.items.first { ($0.representedObject as? BrowserCommand) == .toggleDeveloperMode }!
 			precondition(devModeItem.keyEquivalent == "d" && devModeItem.keyEquivalentModifierMask == .control)
@@ -2499,9 +2206,9 @@ enum SettingsAndMenuTests {
 
 			// Extensions menu: Add Extension… and Manage Extensions… route to Chrome Web Store and chrome://extensions.
 			menu.addExtension(nil)
-			precondition(MenuFidelityMockSDK.createdURLs.last == "https://chromewebstore.google.com/")
+			precondition(host.createdTabs.last?.url == "https://chromewebstore.google.com/")
 			menu.manageExtensions(nil)
-			precondition(MenuFidelityMockSDK.createdURLs.last == "chrome://extensions")
+			precondition(host.createdTabs.last?.url == "chrome://extensions")
 
 			// Dynamic Extensions menu via delegate verifies extension rows + click routing + Share routing.
 			let extDelegate = ExtensionsMockMenuDelegate()
@@ -2547,11 +2254,6 @@ enum SettingsAndMenuTests {
 
 	// MARK: - 13. Software Update Menu, Preferences & Settings Integration
 
-	private enum UpdateMenuMockSDK {
-		static let engineName = strdup("chromium")!
-		static let engineVersion = strdup("155.0.8059.84")!
-	}
-
 	static func testSoftwareUpdateMenuSettingsAndPreferencesIntegration() {
 		let (defaults, suiteName) = makeIsolatedDefaults()
 		defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -2576,22 +2278,16 @@ enum SettingsAndMenuTests {
 		let previousMainMenu = NSApp.mainMenu
 		defer { NSApp.mainMenu = previousMainMenu }
 
-		var api = makeMinimalSDKAPI()
-		api.get_info = { outInfo in
-			guard let outInfo else { return RI_INVALID_ARGUMENT }
-			outInfo.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			outInfo.pointee.api_version = RI_API_VERSION_2
-			outInfo.pointee.engine = UnsafePointer(UpdateMenuMockSDK.engineName)
-			outInfo.pointee.engine_version = UnsafePointer(UpdateMenuMockSDK.engineVersion)
-			return RI_OK
-		}
+		let host = TestSDKHost()
+		host.engineName = "chromium"
+		host.engineVersion = "155.0.8059.84"
 
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,

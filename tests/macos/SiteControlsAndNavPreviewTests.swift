@@ -245,21 +245,33 @@ enum SiteControlsAndNavPreviewTests {
 
 	private static func testCoordinatorCertificatePresentationAndHooks() {
 		let certDER = validTestCertificateDER
-		SiteControlsNavMockSDK.reset(certDER: certDER)
-		var api = SiteControlsNavMockSDK.makeAPI()
+		let host = TestSDKHost(
+			capabilities: UInt64(RI_CAP_DEVTOOLS_PANELS)
+				| UInt64(RI_CAP_PAGE_CAPTURE)
+				| UInt64(RI_CAP_SECURITY_INFO)
+				| UInt64(RI_CAP_NAVIGATION_STACK),
+			initialHandle: 800
+		)
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
-			SiteControlsNavMockSDK.emitProfileReady(profile: profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			coordinator.openHistoryURL("https://test.riarc.invalid/docs")
 			let tabHandle = coordinator.liveHandle(for: coordinator.activeItem!.id)!
 			precondition(coordinator.state.activeAttachedHandle == tabHandle)
+
+			host.securityInfoByTab[tabHandle] = SDKSecurityInfo(
+				state: .secure,
+				subjectName: "test.riarc.invalid",
+				issuerName: "test.riarc.invalid",
+				derCertificates: [certDER]
+			)
 
 			// Authoritative security info populates snapshot lazily when Site Controls opens.
 			coordinator.sidebarRefreshSiteControls()
@@ -295,8 +307,12 @@ enum SiteControlsAndNavPreviewTests {
 			)
 
 			// Local/HTTP page without certs handles cleanly with .unavailableNoCertificates.
-			SiteControlsNavMockSDK.securityState = RI_SECURITY_STATE_LOCAL
-			SiteControlsNavMockSDK.includeCertificate = false
+			host.securityInfoByTab[tabHandle] = SDKSecurityInfo(
+				state: .local,
+				subjectName: "test.riarc.invalid",
+				issuerName: "test.riarc.invalid",
+				derCertificates: []
+			)
 			coordinator.refresh()
 			let noCertResult = coordinator.presentCertificatePanel(
 				for: coordinator.activeTabSecurityInfo(),
@@ -312,12 +328,22 @@ enum SiteControlsAndNavPreviewTests {
 			precondition(!coordinator.sidebarView.model.snapshot.isDeveloperModeEnabled)
 
 			// Settings "More" URL opens chrome://settings/content cleanly.
-			let countBefore = SiteControlsNavMockSDK.createdTabURLs.count
+			let countBefore = host.createdTabs.count
 			coordinator.sidebarView.model.openHistoryURL(SidebarSiteControlsView.allContentSettingsURL)
-			precondition(SiteControlsNavMockSDK.createdTabURLs.count == countBefore + 1)
-			precondition(SiteControlsNavMockSDK.createdTabURLs.last == "chrome://settings/content")
+			precondition(host.createdTabs.count == countBefore + 1)
+			precondition(host.createdTabs.last?.url == "chrome://settings/content")
 
 			// Coordinator immediate navigation preview resolves back/forward entries.
+			let activeHandle = coordinator.liveHandle(for: coordinator.activeItem!.id)!
+			host.navigationStackByTab[activeHandle] = SDKNavigationStack(
+				currentIndex: 2,
+				entries: [
+					SDKNavigationEntry(index: 0, title: "Start", url: "https://example.com/"),
+					SDKNavigationEntry(index: 1, title: "Docs Home", url: "https://test.riarc.invalid/"),
+					SDKNavigationEntry(index: 2, title: "Current", url: "https://test.riarc.invalid/docs"),
+					SDKNavigationEntry(index: 3, title: "Release Notes", url: "https://test.riarc.invalid/releases")
+				]
+			)
 			let immediateBack = coordinator.immediateNavigationHistoryPreview(for: .back)
 			precondition(immediateBack?.index == 1 && immediateBack?.title == "Docs Home")
 			let immediateForward = coordinator.immediateNavigationHistoryPreview(for: .forward)
@@ -422,174 +448,5 @@ enum SiteControlsAndNavPreviewTests {
 			onEmptyCacheAndHardReload: {}
 		)
 		precondition(disabledMenu.items.allSatisfy { !$0.isEnabled })
-	}
-}
-
-private enum SiteControlsNavMockSDK {
-	static var certDER = Data()
-	static var securityState: ri_security_state = RI_SECURITY_STATE_SECURE
-	static var includeCertificate = true
-	static var eventCallback: ri_event_callback?
-	static var eventContext: UnsafeMutableRawPointer?
-	static var nextHandle: ri_handle = 800
-	static var createdTabURLs: [String] = []
-	static var navJumps: [(tab: ri_handle, index: Int32)] = []
-
-	static func reset(certDER: Data) {
-		self.certDER = certDER
-		self.securityState = RI_SECURITY_STATE_SECURE
-		self.includeCertificate = true
-		self.eventCallback = nil
-		self.eventContext = nil
-		self.nextHandle = 800
-		self.createdTabURLs = []
-		self.navJumps = []
-	}
-
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
-	}
-
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		api.get_info = { info in
-			guard let info else { return RI_INVALID_ARGUMENT }
-			info.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			info.pointee.api_version = RI_API_VERSION_2
-			info.pointee.capabilities =
-				UInt64(RI_CAP_DEVTOOLS_PANELS)
-				| UInt64(RI_CAP_PAGE_CAPTURE)
-				| UInt64(RI_CAP_SECURITY_INFO)
-				| UInt64(RI_CAP_NAVIGATION_STACK)
-			return RI_OK
-		}
-		api.set_event_callback = { cb, ctx in
-			SiteControlsNavMockSDK.eventCallback = cb
-			SiteControlsNavMockSDK.eventContext = ctx
-			return RI_OK
-		}
-		api.profile_open = { _, outProfile in
-			SiteControlsNavMockSDK.nextHandle += 1
-			outProfile?.pointee = SiteControlsNavMockSDK.nextHandle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, outSession in
-			SiteControlsNavMockSDK.nextHandle += 1
-			outSession?.pointee = SiteControlsNavMockSDK.nextHandle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.tab_create = { _, urlPtr, outTab in
-			SiteControlsNavMockSDK.nextHandle += 1
-			if let urlPtr {
-				SiteControlsNavMockSDK.createdTabURLs.append(String(cString: urlPtr))
-			}
-			outTab?.pointee = SiteControlsNavMockSDK.nextHandle
-			return RI_OK
-		}
-		api.tab_close = { _ in RI_OK }
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_resign_focus = { _ in RI_OK }
-		api.tab_reload = { _, _ in RI_OK }
-		api.tab_get_security_info = { _, callback, context in
-			guard let callback else { return RI_INVALID_ARGUMENT }
-			var subject = Array("test.riarc.invalid\0".utf8)
-			var issuer = Array("test.riarc.invalid\0".utf8)
-			var derBytes = Array(SiteControlsNavMockSDK.certDER)
-			subject.withUnsafeMutableBufferPointer { subjBuf in
-				issuer.withUnsafeMutableBufferPointer { issBuf in
-					derBytes.withUnsafeMutableBufferPointer { derBuf in
-						let certs: [ri_der_certificate] = SiteControlsNavMockSDK.includeCertificate
-							? [ri_der_certificate(der: derBuf.baseAddress, der_size: derBuf.count)]
-							: []
-						certs.withUnsafeBufferPointer { certsBuf in
-							var info = ri_security_info()
-							info.struct_size = UInt32(MemoryLayout<ri_security_info>.size)
-							info.state = SiteControlsNavMockSDK.securityState
-							info.subject_name = UnsafePointer<CChar>(OpaquePointer(subjBuf.baseAddress))
-							info.issuer_name = UnsafePointer<CChar>(OpaquePointer(issBuf.baseAddress))
-							info.certificates = certsBuf.isEmpty ? nil : certsBuf.baseAddress
-							info.cert_count = certsBuf.count
-							callback(context, &info)
-						}
-					}
-				}
-			}
-			return RI_OK
-		}
-		api.tab_get_navigation_stack = { _, callback, context in
-			guard let callback else { return RI_INVALID_ARGUMENT }
-			var t0 = Array("Start\0".utf8)
-			var u0 = Array("https://example.com/\0".utf8)
-			var t1 = Array("Docs Home\0".utf8)
-			var u1 = Array("https://test.riarc.invalid/\0".utf8)
-			var t2 = Array("Current\0".utf8)
-			var u2 = Array("https://test.riarc.invalid/docs\0".utf8)
-			var t3 = Array("Release Notes\0".utf8)
-			var u3 = Array("https://test.riarc.invalid/releases\0".utf8)
-			t0.withUnsafeMutableBufferPointer { t0b in
-				u0.withUnsafeMutableBufferPointer { u0b in
-					t1.withUnsafeMutableBufferPointer { t1b in
-						u1.withUnsafeMutableBufferPointer { u1b in
-							t2.withUnsafeMutableBufferPointer { t2b in
-								u2.withUnsafeMutableBufferPointer { u2b in
-									t3.withUnsafeMutableBufferPointer { t3b in
-										u3.withUnsafeMutableBufferPointer { u3b in
-											let entries = [
-												ri_navigation_entry(
-													index: 0,
-													title: UnsafePointer<CChar>(OpaquePointer(t0b.baseAddress)),
-													url: UnsafePointer<CChar>(OpaquePointer(u0b.baseAddress))
-												),
-												ri_navigation_entry(
-													index: 1,
-													title: UnsafePointer<CChar>(OpaquePointer(t1b.baseAddress)),
-													url: UnsafePointer<CChar>(OpaquePointer(u1b.baseAddress))
-												),
-												ri_navigation_entry(
-													index: 2,
-													title: UnsafePointer<CChar>(OpaquePointer(t2b.baseAddress)),
-													url: UnsafePointer<CChar>(OpaquePointer(u2b.baseAddress))
-												),
-												ri_navigation_entry(
-													index: 3,
-													title: UnsafePointer<CChar>(OpaquePointer(t3b.baseAddress)),
-													url: UnsafePointer<CChar>(OpaquePointer(u3b.baseAddress))
-												)
-											]
-											entries.withUnsafeBufferPointer { buf in
-												var stack = ri_navigation_stack()
-												stack.struct_size = UInt32(MemoryLayout<ri_navigation_stack>.size)
-												stack.current_index = 2
-												stack.entries = buf.baseAddress
-												stack.entry_count = buf.count
-												callback(context, &stack)
-											}
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-			return RI_OK
-		}
-		api.tab_go_to_navigation_index = { tab, index in
-			SiteControlsNavMockSDK.navJumps.append((tab: tab, index: index))
-			return RI_OK
-		}
-		return api
 	}
 }

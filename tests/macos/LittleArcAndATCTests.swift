@@ -2,172 +2,18 @@ import AppKit
 import Foundation
 
 enum LittleArcAndATCTests {
-	private enum MockSDK {
-		static var callback: ri_event_callback?
-		static var context: UnsafeMutableRawPointer?
-		static var nextProfileHandle: ri_handle = 100
-		static var nextTabHandle: ri_handle = 1000
-
-		static var createdTabs: [(profile: ri_handle, url: String, handle: ri_handle)] = []
-		static var attachedTabs: [(handle: ri_handle, host: UnsafeMutableRawPointer?)] = []
-		static var detachedTabs: [ri_handle] = []
-		static var closedTabs: [ri_handle] = []
-		static var navigatedTabs: [(handle: ri_handle, url: String)] = []
-		static var reloadedTabs: [(handle: ri_handle, ignoreCache: Int32)] = []
-		static var backTabs: [ri_handle] = []
-		static var forwardTabs: [ri_handle] = []
-		static var stoppedTabs: [ri_handle] = []
-		static var navPolicyDecisions: [(requestID: UInt64, decision: ri_navigation_policy_decision)] = []
-
-		static func reset() {
-			callback = nil
-			context = nil
-			nextProfileHandle = 100
-			nextTabHandle = 1000
-			createdTabs.removeAll()
-			attachedTabs.removeAll()
-			detachedTabs.removeAll()
-			closedTabs.removeAll()
-			navigatedTabs.removeAll()
-			reloadedTabs.removeAll()
-			backTabs.removeAll()
-			forwardTabs.removeAll()
-			stoppedTabs.removeAll()
-			navPolicyDecisions.removeAll()
-		}
-
-		static func makeAPI() -> ri_api_v2 {
-			var api = ri_api_v2()
-			api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-			api.api_version = RI_API_VERSION_2
-			api.set_event_callback = { cb, ctx in
-				MockSDK.callback = cb
-				MockSDK.context = ctx
-				return RI_OK
-			}
-			api.profile_open = { _, outHandle in
-				let h = MockSDK.nextProfileHandle
-				MockSDK.nextProfileHandle += 1
-				outHandle?.pointee = h
-				return RI_OK
-			}
-			api.profile_close = { _ in RI_OK }
-			api.tab_create = { profile, urlPtr, outHandle in
-				let h = MockSDK.nextTabHandle
-				MockSDK.nextTabHandle += 1
-				let url = urlPtr.map { String(cString: $0) } ?? ""
-				MockSDK.createdTabs.append((profile, url, h))
-				outHandle?.pointee = h
-				return RI_OK
-			}
-			api.tab_attach = { handle, host in
-				MockSDK.attachedTabs.append((handle, host))
-				return RI_OK
-			}
-			api.tab_detach = { handle in
-				MockSDK.detachedTabs.append(handle)
-				return RI_OK
-			}
-			api.tab_close = { handle in
-				MockSDK.closedTabs.append(handle)
-				return RI_OK
-			}
-			api.tab_set_visible = { _, _ in RI_OK }
-			api.tab_focus = { _ in RI_OK }
-			api.tab_resign_focus = { _ in RI_OK }
-			api.tab_navigate = { handle, urlPtr in
-				let url = urlPtr.map { String(cString: $0) } ?? ""
-				MockSDK.navigatedTabs.append((handle, url))
-				return RI_OK
-			}
-			api.tab_reload = { handle, ignoreCache in
-				MockSDK.reloadedTabs.append((handle, ignoreCache))
-				return RI_OK
-			}
-			api.tab_back = { handle in
-				MockSDK.backTabs.append(handle)
-				return RI_OK
-			}
-			api.tab_forward = { handle in
-				MockSDK.forwardTabs.append(handle)
-				return RI_OK
-			}
-			api.tab_stop = { handle in
-				MockSDK.stoppedTabs.append(handle)
-				return RI_OK
-			}
-			api.tab_respond_navigation_policy = { reqID, decision in
-				MockSDK.navPolicyDecisions.append((reqID, decision))
-				return RI_OK
-			}
-			return api
-		}
-
-		static func emitProfileReady(_ profileHandle: ri_handle) {
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_PROFILE_READY
-			event.profile = profileHandle
-			event.code = Int32(RI_OK.rawValue)
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-
-		static func emitOpenURL(_ urlString: String) {
-			urlString.withCString { ptr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_OPEN_URL_REQUESTED
-				event.url = ptr
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-		}
-
-		static func emitNavigationCommitted(tab: ri_handle, url: String) {
-			url.withCString { ptr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_NAVIGATION_COMMITTED
-				event.tab = tab
-				event.url = ptr
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-		}
-
-		static func emitTitleChanged(tab: ri_handle, title: String) {
-			title.withCString { ptr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_TITLE_CHANGED
-				event.tab = tab
-				event.text = ptr
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-		}
-
-		static func emitNavState(tab: ri_handle, canGoBack: Bool, canGoForward: Bool, isLoading: Bool) {
-			var flags: Int32 = 0
-			if canGoBack { flags |= Int32(RI_NAV_CAN_GO_BACK) }
-			if canGoForward { flags |= Int32(RI_NAV_CAN_GO_FORWARD) }
-			if isLoading { flags |= Int32(RI_NAV_IS_LOADING) }
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_NAV_STATE_CHANGED
-			event.tab = tab
-			event.code = flags
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-
-		static func emitNavigationPolicyRequest(tab: ri_handle, requestID: UInt64, url: String) {
-			url.withCString { ptr in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_NAVIGATION_POLICY_REQUESTED
-				event.tab = tab
-				event.request_id = requestID
-				event.url = ptr
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-		}
+	private static func emitNavState(
+		on host: TestSDKHost,
+		tab: ri_handle,
+		canGoBack: Bool,
+		canGoForward: Bool,
+		isLoading: Bool
+	) {
+		var flags: Int32 = 0
+		if canGoBack { flags |= Int32(RI_NAV_CAN_GO_BACK) }
+		if canGoForward { flags |= Int32(RI_NAV_CAN_GO_FORWARD) }
+		if isLoading { flags |= Int32(RI_NAV_IS_LOADING) }
+		host.emit(RI_NAV_STATE_CHANGED, tab: tab, code: flags)
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -363,7 +209,6 @@ enum LittleArcAndATCTests {
 	// MARK: - 3. External URL Routing (Target Space / Profile vs Little Arc)
 
 	static func testExternalURLRoutingToSpacesProfilesAndLittleArc() {
-		MockSDK.reset()
 		let (defaults, suiteName) = makeIsolatedDefaults()
 		defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -389,9 +234,9 @@ enum LittleArcAndATCTests {
 			AirTrafficControlRule(pattern: "arxiv.org/*", destination: .space(spaceResearch.id))
 		)
 
-		var api = MockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 		let clipboard = IsolatedTestClipboard()
-		withUnsafePointer(to: &api) { apiPtr in
+		host.withAPI { apiPtr in
 			let coordinator = BrowserSessionCoordinator(
 				api: apiPtr,
 				store: store,
@@ -402,41 +247,40 @@ enum LittleArcAndATCTests {
 			defer { coordinator.stop() }
 
 			let personalHandle = coordinator.profileHandle(for: profilePersonal.id)!
-			MockSDK.emitProfileReady(personalHandle)
+			host.emitProfileReady(personalHandle)
 
 			// 1. Unmatched external URL follows default destination (.littleArc) without polluting workspace SQLite.
 			let itemsBeforeLittleArc = try! store.loadItems().count
-			MockSDK.emitOpenURL("https://news.ycombinator.com/item?id=1")
+			host.emit(RI_OPEN_URL_REQUESTED, url: "https://news.ycombinator.com/item?id=1")
 			precondition(coordinator.littleArcWindows.count == 1, "unmatched URL with Little Arc default must open Little Arc")
 			precondition(try! store.loadItems().count == itemsBeforeLittleArc, "Little Arc must not insert items into workspace DB")
 			precondition(!coordinator.undoStack.canUndo, "Little Arc must not pollute Undo stack")
 
 			// 2. External URL matching same-profile non-active Space (Research) routes specifically to Research, NOT Personal.
-			MockSDK.emitOpenURL("https://arxiv.org/abs/2501.00001")
+			host.emit(RI_OPEN_URL_REQUESTED, url: "https://arxiv.org/abs/2501.00001")
 			precondition(coordinator.activeSpace?.id == spaceResearch.id, "ATC rule must switch to Research Space")
 			precondition(coordinator.activeItem?.spaceID == spaceResearch.id, "tab must be inserted into Research Space")
 			precondition(coordinator.activeItem?.effectiveURL == "https://arxiv.org/abs/2501.00001")
 
 			// 3. External URL matching a Space in a DIFFERENT (not-yet-ready) Profile opens that Profile and drains on RI_PROFILE_READY.
-			let tabsBeforeWorkRoute = MockSDK.createdTabs.count
-			MockSDK.emitOpenURL("https://github.com/riarc/riarc")
+			let tabsBeforeWorkRoute = host.createdTabs.count
+			host.emit(RI_OPEN_URL_REQUESTED, url: "https://github.com/riarc/riarc")
 			let workProfileHandle = coordinator.profileHandle(for: profileWork.id)
 			precondition(workProfileHandle != nil, "routing to Work Space must start opening Work profile")
-			precondition(MockSDK.createdTabs.count == tabsBeforeWorkRoute, "unready profile must queue routed URL until RI_PROFILE_READY")
+			precondition(host.createdTabs.count == tabsBeforeWorkRoute, "unready profile must queue routed URL until RI_PROFILE_READY")
 
-			MockSDK.emitProfileReady(workProfileHandle!)
+			host.emitProfileReady(workProfileHandle!)
 			precondition(coordinator.activeSpace?.id == spaceWork.id, "queued ATC route must activate Work Space on RI_PROFILE_READY")
 			precondition(coordinator.activeItem?.profileID == profileWork.id)
 			precondition(coordinator.activeItem?.spaceID == spaceWork.id)
 			precondition(coordinator.activeItem?.effectiveURL == "https://github.com/riarc/riarc")
-			precondition(MockSDK.createdTabs.last?.profile == workProfileHandle)
+			precondition(host.createdTabs.last?.profile == workProfileHandle)
 		}
 	}
 
 	// MARK: - 4. Live WebContents Promotion Without Reload & Ephemeral Teardown
 
 	static func testLittleArcPromotionWithoutReloadAndEphemeralTeardown() {
-		MockSDK.reset()
 		let (defaults, suiteName) = makeIsolatedDefaults()
 		defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -450,9 +294,9 @@ enum LittleArcAndATCTests {
 		try! store.createSpace(spaceStudio)
 		try! store.setActiveSpace(id: spacePersonal.id)
 
-		var api = MockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 		let clipboard = IsolatedTestClipboard()
-		withUnsafePointer(to: &api) { apiPtr in
+		host.withAPI { apiPtr in
 			let coordinator = BrowserSessionCoordinator(
 				api: apiPtr,
 				store: store,
@@ -463,7 +307,7 @@ enum LittleArcAndATCTests {
 			defer { coordinator.stop() }
 
 			let profileHandle = coordinator.profileHandle(for: profile.id)!
-			MockSDK.emitProfileReady(profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			// Open Little Arc on a real page.
 			let controller = coordinator.openLittleArc(
@@ -472,31 +316,37 @@ enum LittleArcAndATCTests {
 				preferredSpaceID: spaceStudio.id
 			)!
 			let liveHandle = controller.tabHandle.rawValue
-			MockSDK.emitNavigationCommitted(tab: liveHandle, url: "https://www.figma.com/file/xyz")
-			MockSDK.emitTitleChanged(tab: liveHandle, title: "Design System")
-			MockSDK.emitNavState(tab: liveHandle, canGoBack: true, canGoForward: false, isLoading: false)
+			host.emitNavigationCommitted(profile: profileHandle, tab: liveHandle, url: "https://www.figma.com/file/xyz")
+			host.emitTitleChanged(profile: profileHandle, tab: liveHandle, title: "Design System")
+			emitNavState(on: host, tab: liveHandle, canGoBack: true, canGoForward: false, isLoading: false)
 
 			// Navigation policy inside Little Arc must allow normal in-window navigation.
-			MockSDK.emitNavigationPolicyRequest(tab: liveHandle, requestID: 77, url: "https://www.figma.com/file/xyz/page-2")
-			precondition(MockSDK.navPolicyDecisions.last?.requestID == 77)
-			precondition(MockSDK.navPolicyDecisions.last?.decision == RI_NAV_DECISION_ALLOW)
+			host.emit(
+				RI_NAVIGATION_POLICY_REQUESTED,
+				profile: profileHandle,
+				tab: liveHandle,
+				requestID: 77,
+				url: "https://www.figma.com/file/xyz/page-2"
+			)
+			precondition(host.navigationPolicyResponses.last?.requestID == 77)
+			precondition(host.navigationPolicyResponses.last?.decision == RI_NAV_DECISION_ALLOW)
 
 			// Record counts BEFORE promoting to prove ZERO reload / ZERO tab recreation / ZERO tab close.
-			let createdBeforePromote = MockSDK.createdTabs.count
-			let navigatedBeforePromote = MockSDK.navigatedTabs.count
-			let reloadedBeforePromote = MockSDK.reloadedTabs.count
-			let closedBeforePromote = MockSDK.closedTabs.count
+			let createdBeforePromote = host.createdTabs.count
+			let navigatedBeforePromote = host.navigatedCalls.count
+			let reloadedBeforePromote = host.reloadedCalls.count
+			let closedBeforePromote = host.closedTabs.count
 
 			// Trigger Cmd+O promotion inside Little Arc window.
 			let cmdO = makeKeyEvent(characters: "o", modifiers: .command, keyCode: 31)
 			precondition(controller.handleKeyEquivalent(cmdO), "Cmd+O must promote Little Arc window")
 
 			precondition(coordinator.littleArcWindows.isEmpty, "Little Arc window must close after promotion")
-			precondition(MockSDK.createdTabs.count == createdBeforePromote, "promotion must NOT create a new WebContents")
-			precondition(MockSDK.navigatedTabs.count == navigatedBeforePromote, "promotion must NOT re-navigate")
-			precondition(MockSDK.reloadedTabs.count == reloadedBeforePromote, "promotion must NOT reload the page")
-			precondition(MockSDK.closedTabs.count == closedBeforePromote, "promotion must NOT close the live WebContents")
-			precondition(MockSDK.detachedTabs.contains(liveHandle), "promotion must detach WebContents from Little Arc host")
+			precondition(host.createdTabs.count == createdBeforePromote, "promotion must NOT create a new WebContents")
+			precondition(host.navigatedCalls.count == navigatedBeforePromote, "promotion must NOT re-navigate")
+			precondition(host.reloadedCalls.count == reloadedBeforePromote, "promotion must NOT reload the page")
+			precondition(host.closedTabs.count == closedBeforePromote, "promotion must NOT close the live WebContents")
+			precondition(host.detachCalls.contains(liveHandle), "promotion must detach WebContents from Little Arc host")
 
 			let promotedItem = coordinator.activeItem!
 			precondition(coordinator.activeSpace?.id == spaceStudio.id, "promotion must activate the target Space")
@@ -516,10 +366,10 @@ enum LittleArcAndATCTests {
 				preferredSpaceID: spacePersonal.id
 			)!
 			let liveHandle2 = controller2.tabHandle.rawValue
-			let createdBeforeShiftO = MockSDK.createdTabs.count
+			let createdBeforeShiftO = host.createdTabs.count
 			let cmdShiftO = makeKeyEvent(characters: "O", modifiers: [.command, .shift], keyCode: 31)
 			precondition(controller2.handleKeyEquivalent(cmdShiftO), "Cmd+Shift+O must promote Little Arc window")
-			precondition(MockSDK.createdTabs.count == createdBeforeShiftO)
+			precondition(host.createdTabs.count == createdBeforeShiftO)
 			precondition(coordinator.activeSpace?.id == spacePersonal.id)
 			precondition(coordinator.liveHandle(for: coordinator.activeItem!.id) == liveHandle2)
 
@@ -534,7 +384,7 @@ enum LittleArcAndATCTests {
 			precondition(ephemeral.handleKeyEquivalent(cmdW), "Cmd+W must close Little Arc")
 
 			precondition(coordinator.littleArcWindows[ephemeralHandle] == nil)
-			precondition(MockSDK.closedTabs.contains(ephemeralHandle), "closing Little Arc must destroy its ephemeral tab handle")
+			precondition(host.closedTabs.contains(ephemeralHandle), "closing Little Arc must destroy its ephemeral tab handle")
 			precondition(try! store.loadItems().count == itemsBeforeEphemeral, "closing Little Arc must not pollute workspace DB")
 			precondition(coordinator.state.streams.archives.count == archivesBeforeEphemeral, "closing Little Arc must not add to Archives")
 			precondition(coordinator.undoStack.undoActionName == undoNameBefore, "closing Little Arc must not push onto Undo stack")
@@ -544,7 +394,6 @@ enum LittleArcAndATCTests {
 	// MARK: - 5. Cmd+Opt+N, Esc on Empty, URL Input, Copy Link Isolation & Headless Safety
 
 	static func testLittleArcShortcutsInputCopyAndHeadlessSafety() {
-		MockSDK.reset()
 		let initialPasteboardChangeCount = NSPasteboard.general.changeCount
 		let (defaults, suiteName) = makeIsolatedDefaults()
 		defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -557,9 +406,9 @@ enum LittleArcAndATCTests {
 		let cmdOptN = makeKeyEvent(characters: "n", modifiers: [.command, .option], keyCode: 45)
 		precondition(BrowserCommand(event: cmdOptN) == .newLittleArc, "Cmd+Opt+N must map to .newLittleArc")
 
-		var api = MockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: TestSDKHost.allCapabilities)
 		let clipboard = IsolatedTestClipboard()
-		withUnsafePointer(to: &api) { apiPtr in
+		host.withAPI { apiPtr in
 			let coordinator = BrowserSessionCoordinator(
 				api: apiPtr,
 				store: store,
@@ -571,7 +420,7 @@ enum LittleArcAndATCTests {
 
 			let profileID = coordinator.activeSpace!.profileID
 			let profileHandle = coordinator.profileHandle(for: profileID)!
-			MockSDK.emitProfileReady(profileHandle)
+			host.emitProfileReady(profileHandle)
 
 			// Verify File -> New Little Arc Window exists with Cmd+Opt+N.
 			let menu = coordinator.mainMenuController!
@@ -592,17 +441,18 @@ enum LittleArcAndATCTests {
 			let escEvent = makeKeyEvent(characters: "\u{1B}", modifiers: [], keyCode: 53)
 			precondition(blankController.handleKeyEquivalent(escEvent), "Esc on empty Little Arc must close window")
 			precondition(coordinator.littleArcWindows.isEmpty)
-			precondition(MockSDK.closedTabs.contains(blankController.tabHandle.rawValue))
+			precondition(host.closedTabs.contains(blankController.tabHandle.rawValue))
 
 			// Open again, submit a domain, navigate, copy clean URL via isolated clipboard.
 			coordinator.perform(.newLittleArc)
 			let navController = coordinator.littleArcWindows.values.first!
 			navController.model.draftURL = "example.com/article?utm_source=newsletter&id=9"
 			navController.model.commitDraftURL()
-			precondition(MockSDK.navigatedTabs.last?.handle == navController.tabHandle.rawValue)
-			precondition(MockSDK.navigatedTabs.last?.url == "https://example.com/article?utm_source=newsletter&id=9")
+			precondition(host.navigatedCalls.last?.tab == navController.tabHandle.rawValue)
+			precondition(host.navigatedCalls.last?.url == "https://example.com/article?utm_source=newsletter&id=9")
 
-			MockSDK.emitNavigationCommitted(
+			host.emitNavigationCommitted(
+				profile: profileHandle,
 				tab: navController.tabHandle.rawValue,
 				url: "https://example.com/article?utm_source=newsletter&id=9"
 			)

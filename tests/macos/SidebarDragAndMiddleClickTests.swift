@@ -603,70 +603,70 @@ enum SidebarDragAndMiddleClickTests {
 		try! store.insertItem(todayThird)
 		try! store.setActiveItem(spaceID: space.id, itemID: pinnedAnchor.id)
 
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		let coordinator = withUnsafePointer(to: &api) { ptr in
-			BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
-		}
+		let host = TestSDKHost()
+		host.withAPI { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
 
-		// 1. Stage drop of Today tab onto LEFT half of active Pinned tab creates [todayLeft, pinnedAnchor]
-		//    and preserves target Pinned section rather than unpinning the anchor.
-		let ctx1 = coordinator.stageSplitDropContext(for: todayLeft.id, dragToken: nil)
-		precondition(ctx1 != nil && ctx1?.activePaneIDs == [pinnedAnchor.id])
-		precondition(coordinator.commitStageSplitDrop(
-			draggedItemID: todayLeft.id,
-			target: .createSplit(anchorItemID: pinnedAnchor.id, slotIndex: 0)
-		))
-		let group1 = coordinator.state.activeSplitGroup!
-		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, pinnedAnchor.id],
-		             "left-half stage split drop must place dragged tab at slot 0")
-		precondition(coordinator.state.item(for: pinnedAnchor.id)?.section == .pinned,
-		             "left-half stage split drop onto a Pinned tab must preserve the anchor's Pinned section")
-
-		// 2. Stage drop of a 3rd tab at slot 1 inserts between the two existing panes
-		precondition(coordinator.commitStageSplitDrop(
-			draggedItemID: todayThird.id,
-			target: .insertIntoSplit(groupID: group1.id, anchorItemID: todayLeft.id, slotIndex: 1)
-		))
-		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, todayThird.id, pinnedAnchor.id])
-
-		// 3. Stage drag-reorder moves pinnedAnchor (index 2) to index 0, and supports Undo & Redo cleanly
-		precondition(coordinator.commitStageSplitDrop(
-			draggedItemID: pinnedAnchor.id,
-			target: .reorderInSplit(groupID: group1.id, draggedItemID: pinnedAnchor.id, targetSlotIndex: 0)
-		))
-		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [pinnedAnchor.id, todayLeft.id, todayThird.id],
-		             "stage reorder drop must move pane to target slot index")
-
-		precondition(coordinator.undoWorkspaceAction(), "reordering a split group must be undoable")
-		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, todayThird.id, pinnedAnchor.id],
-		             "undo must restore previous split pane order")
-
-		precondition(coordinator.redoWorkspaceAction(), "reordering a split group must be redoable")
-		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [pinnedAnchor.id, todayLeft.id, todayThird.id],
-		             "redo must reapply reordered split pane order")
-
-		// 4. commitStageSplitDrop must verify draggedItemID and anchorItemID share the same non-nil split group
-		//    (an already-split dragged tab targeting an unsplit/invalid anchor must return false).
-		let favoriteAnchor = SidebarItemRecord(
-			profileID: profile.id,
-			spaceID: nil,
-			section: .favorite,
-			kind: .tab,
-			title: "Favorite",
-			anchorURL: "https://fav.example/",
-			currentURL: "https://fav.example/",
-			sortOrder: 0
-		)
-		try! store.insertItem(favoriteAnchor)
-		try! coordinator.reloadSnapshot()
-		precondition(
-			!coordinator.commitStageSplitDrop(
+			// 1. Stage drop of Today tab onto LEFT half of active Pinned tab creates [todayLeft, pinnedAnchor]
+			//    and preserves target Pinned section rather than unpinning the anchor.
+			let ctx1 = coordinator.stageSplitDropContext(for: todayLeft.id, dragToken: nil)
+			precondition(ctx1 != nil && ctx1?.activePaneIDs == [pinnedAnchor.id])
+			precondition(coordinator.commitStageSplitDrop(
 				draggedItemID: todayLeft.id,
-				target: .createSplit(anchorItemID: favoriteAnchor.id, slotIndex: 1)
-			),
-			"commitStageSplitDrop(.createSplit) must return false when dragged tab and anchor do not share a split group"
-		)
+				target: .createSplit(anchorItemID: pinnedAnchor.id, slotIndex: 0)
+			))
+			let group1 = coordinator.state.activeSplitGroup!
+			precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, pinnedAnchor.id],
+			             "left-half stage split drop must place dragged tab at slot 0")
+			precondition(coordinator.state.item(for: pinnedAnchor.id)?.section == .pinned,
+			             "left-half stage split drop onto a Pinned tab must preserve the anchor's Pinned section")
+
+			// 2. Stage drop of a 3rd tab at slot 1 inserts between the two existing panes
+			precondition(coordinator.commitStageSplitDrop(
+				draggedItemID: todayThird.id,
+				target: .insertIntoSplit(groupID: group1.id, anchorItemID: todayLeft.id, slotIndex: 1)
+			))
+			precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, todayThird.id, pinnedAnchor.id])
+
+			// 3. Stage drag-reorder moves pinnedAnchor (index 2) to index 0, and supports Undo & Redo cleanly
+			precondition(coordinator.commitStageSplitDrop(
+				draggedItemID: pinnedAnchor.id,
+				target: .reorderInSplit(groupID: group1.id, draggedItemID: pinnedAnchor.id, targetSlotIndex: 0)
+			))
+			precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [pinnedAnchor.id, todayLeft.id, todayThird.id],
+			             "stage reorder drop must move pane to target slot index")
+
+			precondition(coordinator.undoWorkspaceAction(), "reordering a split group must be undoable")
+			precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, todayThird.id, pinnedAnchor.id],
+			             "undo must restore previous split pane order")
+
+			precondition(coordinator.redoWorkspaceAction(), "reordering a split group must be redoable")
+			precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [pinnedAnchor.id, todayLeft.id, todayThird.id],
+			             "redo must reapply reordered split pane order")
+
+			// 4. commitStageSplitDrop must verify draggedItemID and anchorItemID share the same non-nil split group
+			//    (an already-split dragged tab targeting an unsplit/invalid anchor must return false).
+			let favoriteAnchor = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: nil,
+				section: .favorite,
+				kind: .tab,
+				title: "Favorite",
+				anchorURL: "https://fav.example/",
+				currentURL: "https://fav.example/",
+				sortOrder: 0
+			)
+			try! store.insertItem(favoriteAnchor)
+			try! coordinator.reloadSnapshot()
+			precondition(
+				!coordinator.commitStageSplitDrop(
+					draggedItemID: todayLeft.id,
+					target: .createSplit(anchorItemID: favoriteAnchor.id, slotIndex: 1)
+				),
+				"commitStageSplitDrop(.createSplit) must return false when dragged tab and anchor do not share a split group"
+			)
+		}
 	}
 
 	static func testDragProxyScalingAcrossSidebarDropZones() {

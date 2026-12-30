@@ -218,8 +218,7 @@ enum CommandBarTests {
 		)
 		workSpace.activeItemID = activeWorkTab.id
 
-		CommandBarMockSDK.reset()
-		var api = CommandBarMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seed = try WorkspaceStore(databaseURL: dbURL)
@@ -232,11 +231,18 @@ enum CommandBarTests {
 			seed.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			CommandBarOmnibarAcceptSpy.acceptedCandidateIDs = []
+			host.withAPI(customize: { api in
+				CommandBarOmnibarAcceptSpy.originalAccept = api.omnibar_accept
+				api.omnibar_accept = { session, generation, candidateID, targetTab, outTab in
+					CommandBarOmnibarAcceptSpy.acceptedCandidateIDs.append(candidateID)
+					return CommandBarOmnibarAcceptSpy.originalAccept?(session, generation, candidateID, targetTab, outTab) ?? RI_OK
+				}
+			}) { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				CommandBarMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let layout = window.contentView as! ArcLayoutContainerView
@@ -266,8 +272,9 @@ enum CommandBarTests {
 				precondition(commandBar.model.snapshot.suggestions.count == zeroRows.count,
 				             "keystroke must preserve previous suggestions until Chromium responds")
 
-				let queryID = CommandBarMockSDK.omnibarQueries.last!.requestID
-				CommandBarMockSDK.emitOmnibarSnapshot(
+				let queryID = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					on: host,
 					session: omnibarSession,
 					requestID: queryID,
 					generation: 1,
@@ -293,8 +300,9 @@ enum CommandBarTests {
 				for noisyQuery in ["https", "com"] {
 					commandBar.model.text = noisyQuery
 					commandBar.model.textChanged(noisyQuery)
-					let qid = CommandBarMockSDK.omnibarQueries.last!.requestID
-					CommandBarMockSDK.emitOmnibarSnapshot(
+					let qid = host.omnibarQueries.last!.requestID
+					emitOmnibarSnapshot(
+						on: host,
 						session: omnibarSession,
 						requestID: qid,
 						generation: 1,
@@ -311,8 +319,9 @@ enum CommandBarTests {
 				// 2c. matchTier outranks recency: prefix match beats a more recent substring match.
 				commandBar.model.text = "vocal"
 				commandBar.model.textChanged("vocal")
-				let vocalQueryID = CommandBarMockSDK.omnibarQueries.last!.requestID
-				CommandBarMockSDK.emitOmnibarSnapshot(
+				let vocalQueryID = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					on: host,
 					session: omnibarSession,
 					requestID: vocalQueryID,
 					generation: 1,
@@ -329,8 +338,9 @@ enum CommandBarTests {
 				// Query "g": Google Gemini Dashboard (prefix -> tier 3, t=100) must beat VocalSynth Training Dashboard (substring -> tier 1, t=200).
 				commandBar.model.text = "g"
 				commandBar.model.textChanged("g")
-				let gQueryID = CommandBarMockSDK.omnibarQueries.last!.requestID
-				CommandBarMockSDK.emitOmnibarSnapshot(
+				let gQueryID = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					on: host,
 					session: omnibarSession,
 					requestID: gQueryID,
 					generation: 1,
@@ -348,8 +358,9 @@ enum CommandBarTests {
 				// 2d. Exact typed-URL primary candidate must not suppress an already-open tab's Switch to Tab / Space badge.
 				commandBar.model.text = "https://dev.example/vocalsynth"
 				commandBar.model.textChanged("https://dev.example/vocalsynth")
-				let exactURLQueryID = CommandBarMockSDK.omnibarQueries.last!.requestID
-				CommandBarMockSDK.emitOmnibarSnapshot(
+				let exactURLQueryID = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					on: host,
 					session: omnibarSession,
 					requestID: exactURLQueryID,
 					generation: 1,
@@ -383,8 +394,9 @@ enum CommandBarTests {
 				coordinator.perform(.newTab)
 				commandBar.model.text = "dashboard"
 				commandBar.model.textChanged("dashboard")
-				let submitQueryID = CommandBarMockSDK.omnibarQueries.last!.requestID
-				CommandBarMockSDK.emitOmnibarSnapshot(
+				let submitQueryID = host.omnibarQueries.last!.requestID
+				emitOmnibarSnapshot(
+					on: host,
 					session: omnibarSession,
 					requestID: submitQueryID,
 					generation: 1,
@@ -393,9 +405,9 @@ enum CommandBarTests {
 					],
 					done: true
 				)
-				CommandBarMockSDK.acceptedCandidateIDs = []
+				CommandBarOmnibarAcceptSpy.acceptedCandidateIDs = []
 				commandBar.model.submit()
-				precondition(CommandBarMockSDK.acceptedCandidateIDs == [10],
+				precondition(CommandBarOmnibarAcceptSpy.acceptedCandidateIDs == [10],
 				             "Enter on typed query must accept primary omnibar row 0 instead of switching tabs")
 				precondition(coordinator.activeSpace?.id == workSpace.id,
 				             "Enter on typed query must not switch Spaces")
@@ -447,8 +459,7 @@ enum CommandBarTests {
 		)
 		space.activeItemID = todayOne.id
 
-		CommandBarMockSDK.reset()
-		var api = CommandBarMockSDK.makeAPI()
+		let host = TestSDKHost()
 
 		do {
 			let seed = try WorkspaceStore(databaseURL: dbURL)
@@ -461,11 +472,11 @@ enum CommandBarTests {
 			seed.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				CommandBarMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let layout = window.contentView as! ArcLayoutContainerView
@@ -474,11 +485,11 @@ enum CommandBarTests {
 
 				// 1. Deliver favicon for todayOne, then close and reopen via Cmd+Shift+T (reopenLastClosedTab).
 				let todayOneHandle = coordinator.liveHandle(for: todayOne.id)!
-				CommandBarMockSDK.emitFavicon(png, profile: pHandle, tab: todayOneHandle, iconURL: "https://docs.example/favicon.ico")
+				host.emitFaviconChanged(profile: pHandle, tab: todayOneHandle, pngData: png, iconURL: "https://docs.example/favicon.ico")
 				precondition(sidebarModel.todayNodes.first(where: { $0.id == todayOne.id })?.favicon != nil)
 
 				// Simulate Chromium DidStartNavigation empty RI_FAVICON_CHANGED: must NOT evict FaviconStore!
-				CommandBarMockSDK.emitFavicon(Data(), profile: pHandle, tab: todayOneHandle, iconURL: "")
+				host.emitFaviconChanged(profile: pHandle, tab: todayOneHandle, pngData: Data(), iconURL: nil)
 				precondition(coordinator.faviconStore(for: profile.id)?.image(forPageURL: "https://docs.example/guide") != nil,
 				             "empty RI_FAVICON_CHANGED on DidStartNavigation must not evict FaviconStore")
 
@@ -492,15 +503,15 @@ enum CommandBarTests {
 
 				// Even after Chromium emits empty RI_FAVICON_CHANGED + RI_NAVIGATION_STARTED, favicon persists.
 				let reopenedHandle = coordinator.liveHandle(for: reopened.id)!
-				CommandBarMockSDK.emitFavicon(Data(), profile: pHandle, tab: reopenedHandle, iconURL: "")
-				CommandBarMockSDK.emitNavigationStarted(profile: pHandle, tab: reopenedHandle, url: "https://docs.example/guide")
+				host.emitFaviconChanged(profile: pHandle, tab: reopenedHandle, pngData: Data(), iconURL: nil)
+				host.emit(RI_NAVIGATION_STARTED, profile: pHandle, tab: reopenedHandle, url: "https://docs.example/guide")
 				precondition(sidebarModel.todayNodes.first(where: { $0.id == reopened.id })?.favicon != nil,
 				             "reopened tab must retain cached favicon across DidStartNavigation")
 
 				// 2. Deliver favicon for background todayTwo, switch away, close todayTwo, and Undo (dormant restore).
 				coordinator.activateItem(todayTwo.id)
 				let todayTwoHandle = coordinator.liveHandle(for: todayTwo.id)!
-				CommandBarMockSDK.emitFavicon(png, profile: pHandle, tab: todayTwoHandle, iconURL: "https://bg.example/favicon.ico")
+				host.emitFaviconChanged(profile: pHandle, tab: todayTwoHandle, pngData: png, iconURL: "https://bg.example/favicon.ico")
 				coordinator.activateItem(reopened.id)
 				coordinator.closeItem(todayTwo.id)
 				precondition(coordinator.undoWorkspaceAction())
@@ -516,7 +527,7 @@ enum CommandBarTests {
 				// 4. Pinned tab with anchorURL != currentURL (same origin): receive favicon -> unload -> reactivate.
 				coordinator.activateItem(pinnedItem.id)
 				let pinnedHandle = coordinator.liveHandle(for: pinnedItem.id)!
-				CommandBarMockSDK.emitFavicon(png, profile: pHandle, tab: pinnedHandle, iconURL: "https://app.example/favicon.ico")
+				host.emitFaviconChanged(profile: pHandle, tab: pinnedHandle, pngData: png, iconURL: "https://app.example/favicon.ico")
 				precondition(coordinator.faviconStore(for: profile.id)?.image(forPageURL: "https://app.example/") != nil,
 				             "pinned tab favicon must also index same-origin anchorURL")
 				precondition(coordinator.unloadPinnedOrFavoriteItem(pinnedItem.id))
@@ -525,8 +536,8 @@ enum CommandBarTests {
 
 				coordinator.activateItem(pinnedItem.id)
 				let reactivatedHandle = coordinator.liveHandle(for: pinnedItem.id)!
-				CommandBarMockSDK.emitFavicon(Data(), profile: pHandle, tab: reactivatedHandle, iconURL: "")
-				CommandBarMockSDK.emitNavigationStarted(profile: pHandle, tab: reactivatedHandle, url: "https://app.example/")
+				host.emitFaviconChanged(profile: pHandle, tab: reactivatedHandle, pngData: Data(), iconURL: nil)
+				host.emit(RI_NAVIGATION_STARTED, profile: pHandle, tab: reactivatedHandle, url: "https://app.example/")
 				precondition(sidebarModel.pinnedNodes.first(where: { $0.id == pinnedItem.id })?.favicon != nil,
 				             "reactivated pinned tab must immediately display its cached favicon")
 			}
@@ -656,8 +667,7 @@ enum CommandBarTests {
 		)
 		space.activeItemID = rightTab.id
 
-		CommandBarMockSDK.reset()
-		var api = CommandBarMockSDK.makeAPI()
+		let host = TestSDKHost()
 		do {
 			let seed = try WorkspaceStore(databaseURL: dbURL)
 			try seed.applyImport(
@@ -670,11 +680,11 @@ enum CommandBarTests {
 			seed.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			host.withAPI { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let pHandle = coordinator.profileHandle(for: profile.id)!
-				CommandBarMockSDK.emitProfileReady(profile: pHandle)
+				host.emitProfileReady(pHandle)
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				window.setContentSize(NSSize(width: 1200, height: 800))
@@ -746,16 +756,21 @@ enum CommandBarTests {
 		seed.close()
 
 		// 2a. With RI_CAP_OMNIBAR_METADATA enabled and full candidate_struct_size.
-		CommandBarMockSDK.reset()
-		CommandBarMockSDK.reportedCapabilities = UInt64(RI_CAP_FAVICON | RI_CAP_OMNIBAR_METADATA)
-		var api = CommandBarMockSDK.makeAPI()
+		let host = TestSDKHost(capabilities: UInt64(RI_CAP_FAVICON | RI_CAP_OMNIBAR_METADATA))
 		let store = try! WorkspaceStore(databaseURL: dbURL)
-		withUnsafePointer(to: &api) { pointer in
+		CommandBarOmnibarAcceptSpy.acceptedCandidateIDs = []
+		host.withAPI(customize: { api in
+			CommandBarOmnibarAcceptSpy.originalAccept = api.omnibar_accept
+			api.omnibar_accept = { session, generation, candidateID, targetTab, outTab in
+				CommandBarOmnibarAcceptSpy.acceptedCandidateIDs.append(candidateID)
+				return CommandBarOmnibarAcceptSpy.originalAccept?(session, generation, candidateID, targetTab, outTab) ?? RI_OK
+			}
+		}) { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 			defer { coordinator.stop() }
 			precondition(coordinator.hasOmnibarMetadataAPI)
 			let pHandle = coordinator.profileHandle(for: profile.id)!
-			CommandBarMockSDK.emitProfileReady(profile: pHandle)
+			host.emitProfileReady(pHandle)
 			let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
 
 			coordinator.perform(.newTab)
@@ -764,8 +779,9 @@ enum CommandBarTests {
 			let model = layout.commandBar.model
 
 			model.textChanged("wa", isDeleting: false)
-			let reqID = CommandBarMockSDK.omnibarQueries.last!.requestID
-			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+			let reqID = host.omnibarQueries.last!.requestID
+			emitOmnibarSnapshotWithMetadata(
+				on: host,
 				session: omnibarSession,
 				requestID: reqID,
 				generation: 1,
@@ -886,16 +902,17 @@ enum CommandBarTests {
 			model.textChanged("wa", isDeleting: true)
 			precondition(model.inlineCompletionSuffix.isEmpty && model.didRejectInlineCompletion,
 			             "Backspace rejecting inline completion suffix must clear suffix and mark rejection")
-			CommandBarMockSDK.acceptedCandidateIDs.removeAll()
+			CommandBarOmnibarAcceptSpy.acceptedCandidateIDs.removeAll()
 			model.submit()
-			precondition(CommandBarMockSDK.acceptedCandidateIDs.last == 2,
-			             "pressing Enter after Backspace-rejecting inline completion must submit search candidate (id=2), not rejected URL (id=1); got \(CommandBarMockSDK.acceptedCandidateIDs)")
+			precondition(CommandBarOmnibarAcceptSpy.acceptedCandidateIDs.last == 2,
+			             "pressing Enter after Backspace-rejecting inline completion must submit search candidate (id=2), not rejected URL (id=1); got \(CommandBarOmnibarAcceptSpy.acceptedCandidateIDs)")
 
 			// Backspace-reject without any omnibar search candidate falls back to searching typed query.
 			coordinator.perform(.newTab)
 			model.textChanged("git", isDeleting: false)
-			let reqGit = CommandBarMockSDK.omnibarQueries.last!.requestID
-			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+			let reqGit = host.omnibarQueries.last!.requestID
+			emitOmnibarSnapshotWithMetadata(
+				on: host,
 				session: omnibarSession,
 				requestID: reqGit,
 				generation: 1,
@@ -916,19 +933,21 @@ enum CommandBarTests {
 			)
 			precondition(model.inlineCompletionSuffix == "hub.com")
 			model.textChanged("git", isDeleting: true)
-			CommandBarMockSDK.acceptedCandidateIDs.removeAll()
-			CommandBarMockSDK.createdTabURLs.removeAll()
+			CommandBarOmnibarAcceptSpy.acceptedCandidateIDs.removeAll()
+			let createdBeforeGitSubmit = host.createdTabs.count
 			model.submit()
-			precondition(CommandBarMockSDK.acceptedCandidateIDs.isEmpty,
+			precondition(CommandBarOmnibarAcceptSpy.acceptedCandidateIDs.isEmpty,
 			             "rejected URL candidate must not be accepted via omnibar_accept")
-			precondition(CommandBarMockSDK.createdTabURLs.last == "https://www.google.com/search?q=git",
-			             "rejected inline completion without omnibar search candidate must fall back to search URL; got \(CommandBarMockSDK.createdTabURLs)")
+			let createdGitURLs = host.createdTabs.dropFirst(createdBeforeGitSubmit).map(\.url)
+			precondition(createdGitURLs.last == "https://www.google.com/search?q=git",
+			             "rejected inline completion without omnibar search candidate must fall back to search URL; got \(createdGitURLs)")
 
 			// Caret movement / mid-text click clearing inline completion.
 			coordinator.perform(.newTab)
 			model.textChanged("wa", isDeleting: false)
-			let reqCaret = CommandBarMockSDK.omnibarQueries.last!.requestID
-			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+			let reqCaret = host.omnibarQueries.last!.requestID
+			emitOmnibarSnapshotWithMetadata(
+				on: host,
 				session: omnibarSession,
 				requestID: reqCaret,
 				generation: 1,
@@ -974,8 +993,9 @@ enum CommandBarTests {
 
 			// Explicit empty inline_autocompletion from Chromium prevents heuristic completion.
 			model.textChanged("wak", isDeleting: false)
-			let reqID2 = CommandBarMockSDK.omnibarQueries.last!.requestID
-			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+			let reqID2 = host.omnibarQueries.last!.requestID
+			emitOmnibarSnapshotWithMetadata(
+				on: host,
 				session: omnibarSession,
 				requestID: reqID2,
 				generation: 1,
@@ -999,16 +1019,14 @@ enum CommandBarTests {
 		}
 
 		// 2b. Without RI_CAP_OMNIBAR_METADATA capability bit: metadata is ignored cleanly and heuristic fallback works.
-		CommandBarMockSDK.reset()
-		CommandBarMockSDK.reportedCapabilities = UInt64(RI_CAP_FAVICON)
-		var legacyAPI = CommandBarMockSDK.makeAPI()
+		let legacyHost = TestSDKHost(capabilities: UInt64(RI_CAP_FAVICON))
 		let legacyStore = try! WorkspaceStore(databaseURL: dbURL)
-		withUnsafePointer(to: &legacyAPI) { pointer in
+		legacyHost.withAPI { pointer in
 			let coordinator = BrowserSessionCoordinator(api: pointer, store: legacyStore, showWindow: false)
 			defer { coordinator.stop() }
 			precondition(!coordinator.hasOmnibarMetadataAPI)
 			let pHandle = coordinator.profileHandle(for: profile.id)!
-			CommandBarMockSDK.emitProfileReady(profile: pHandle)
+			legacyHost.emitProfileReady(pHandle)
 			let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
 
 			coordinator.perform(.newTab)
@@ -1017,8 +1035,9 @@ enum CommandBarTests {
 			let model = layout.commandBar.model
 
 			model.textChanged("wa", isDeleting: false)
-			let reqID = CommandBarMockSDK.omnibarQueries.last!.requestID
-			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+			let reqID = legacyHost.omnibarQueries.last!.requestID
+			emitOmnibarSnapshotWithMetadata(
+				on: legacyHost,
 				session: omnibarSession,
 				requestID: reqID,
 				generation: 1,
@@ -1045,7 +1064,7 @@ enum CommandBarTests {
 			// 2c. Exact pre-extension C ABI layout (truncated ri_omnibar_snapshot + 2 pre-extension 48-byte candidates)
 			// must parse all candidates cleanly without overreading past struct bounds.
 			model.textChanged("ex", isDeleting: false)
-			let reqLegacy = CommandBarMockSDK.omnibarQueries.last!.requestID
+			let reqLegacy = legacyHost.omnibarQueries.last!.requestID
 			let preExtCandidateSize = MemoryLayout<ri_omnibar_candidate>.offset(of: \.inline_autocompletion)!
 			let preExtSnapshotSize = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.struct_size)!
 			let candBuf = UnsafeMutableRawPointer.allocate(byteCount: preExtCandidateSize * 2, alignment: 8)
@@ -1098,10 +1117,8 @@ enum CommandBarTests {
 									snapBuf.storeBytes(of: 2, toByteOffset: MemoryLayout<ri_omnibar_snapshot>.offset(of: \.count)!, as: Int.self)
 									snapBuf.storeBytes(of: Int32(1), toByteOffset: MemoryLayout<ri_omnibar_snapshot>.offset(of: \.done)!, as: Int32.self)
 
-									CommandBarMockSDK.omnibarCallback?(
-										CommandBarMockSDK.omnibarContext,
-										snapBuf.assumingMemoryBound(to: ri_omnibar_snapshot.self)
-									)
+									let (cb, ctx) = legacyHost.omnibarCallbacks[omnibarSession]!
+									cb(ctx, snapBuf.assumingMemoryBound(to: ri_omnibar_snapshot.self))
 								}
 							}
 						}
@@ -1130,14 +1147,13 @@ enum CommandBarTests {
 	}
 
 	static func testCommandBarAndProfileFaviconIsolationLifecycleAndAsyncHistoryArchives() {
-		CommandBarMockSDK.reset()
+		let host = TestSDKHost(capabilities: TestSDKHost.defaultCapabilities & ~SDKBridge.capabilityNavigationLifecycle)
 		let chatgptPNG = makeTestPNG(color: .systemGreen)
 		let wavwonderPNG = makeTestPNG(color: .systemOrange)
 		let workPNG = makeTestPNG(color: .systemPurple)
 		let historyPNG = makeTestPNG(color: .systemRed)
 		let archivePNG = makeTestPNG(color: .systemTeal)
 
-		var api = CommandBarMockSDK.makeAPI()
 		let store = try! WorkspaceStore.inMemory()
 
 		let defaultProfile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
@@ -1192,23 +1208,23 @@ enum CommandBarTests {
 			setActiveSpaceID: seededDefaultSpace.id
 		)
 
-		withUnsafePointer(to: &api) { ptr in
+		host.withAPI { ptr in
 			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { coordinator.stop() }
 
 			let defaultProfileHandle = coordinator.profileHandle(for: defaultProfile.id)!
-			CommandBarMockSDK.emitProfileReady(profile: defaultProfileHandle)
+			host.emitProfileReady(defaultProfileHandle)
 			coordinator.openProfileIfNeeded(workProfile.id)
 			let workProfileHandle = coordinator.profileHandle(for: workProfile.id)!
-			CommandBarMockSDK.emitProfileReady(profile: workProfileHandle)
+			host.emitProfileReady(workProfileHandle)
 
 			// Seed ChatGPT's live favicon on the active tab.
 			coordinator.activateItem(chatgptTab.id)
 			let chatgptHandle = coordinator.liveHandle(for: chatgptTab.id)!
-			CommandBarMockSDK.emitFavicon(
-				chatgptPNG,
+			host.emitFaviconChanged(
 				profile: defaultProfileHandle,
 				tab: chatgptHandle,
+				pngData: chatgptPNG,
 				iconURL: "https://chatgpt.com/favicon.ico"
 			)
 			let chatgptIcon = coordinator.faviconImage(for: chatgptTab.id)
@@ -1230,8 +1246,9 @@ enum CommandBarTests {
 				preconditionFailure("leading icon must not keep active tab's favicon after user types a new query")
 			}
 
-			let wavQuery = CommandBarMockSDK.omnibarQueries.last!
-			CommandBarMockSDK.emitOmnibarSnapshot(
+			let wavQuery = host.omnibarQueries.last!
+			emitOmnibarSnapshot(
+				on: host,
 				session: wavQuery.session,
 				requestID: wavQuery.requestID,
 				generation: 1,
@@ -1250,13 +1267,14 @@ enum CommandBarTests {
 			}
 
 			// 2. Async favicon lookup validation: stale query result is ignored; current query result is accepted.
-			let wavFavQuery = CommandBarMockSDK.faviconQueries.last(where: { $0.pageURL == wavKey })
+			let wavFavQuery = host.faviconQueries.last(where: { $0.pageURL == wavKey })
 			precondition(wavFavQuery != nil, "Command Bar must issue async Chromium favicon lookup for wavwonder.com")
 
 			// Advance query before stale wavwonder callback arrives.
 			cmdModel.textChanged("shared.example")
-			let sharedQuery = CommandBarMockSDK.omnibarQueries.last!
-			CommandBarMockSDK.emitOmnibarSnapshot(
+			let sharedQuery = host.omnibarQueries.last!
+			emitOmnibarSnapshot(
+				on: host,
 				session: sharedQuery.session,
 				requestID: sharedQuery.requestID,
 				generation: 1,
@@ -1266,7 +1284,8 @@ enum CommandBarTests {
 				done: true
 			)
 			if let stale = wavFavQuery {
-				CommandBarMockSDK.emitFaviconQueryResult(
+				emitFaviconQueryResult(
+					on: host,
 					session: stale.session,
 					requestID: stale.requestID,
 					png: wavwonderPNG,
@@ -1288,10 +1307,11 @@ enum CommandBarTests {
 				expectedWorkKey.hasPrefix("profile:\(workProfile.id.uuidString):"),
 				"cross-profile switchToTab candidate must scope its faviconKey by profileID"
 			)
-			let workSession = CommandBarMockSDK.faviconSessionByProfile[workProfileHandle]!
-			let defaultSession = CommandBarMockSDK.faviconSessionByProfile[defaultProfileHandle]!
-			if let workFavReq = CommandBarMockSDK.faviconQueries.last(where: { $0.session == workSession && $0.pageURL == "https://shared.example/app" }) {
-				CommandBarMockSDK.emitFaviconQueryResult(
+			let workSession = host.faviconProfiles.first(where: { $0.value == workProfileHandle })!.key
+			let defaultSession = host.faviconProfiles.first(where: { $0.value == defaultProfileHandle })!.key
+			if let workFavReq = host.faviconQueries.last(where: { $0.session == workSession && $0.pageURL == "https://shared.example/app" }) {
+				emitFaviconQueryResult(
+					on: host,
 					session: workFavReq.session,
 					requestID: workFavReq.requestID,
 					png: workPNG,
@@ -1397,15 +1417,16 @@ enum CommandBarTests {
 			let histURL = "https://history-async.example/article"
 			precondition(historyModel.cachedFavicon(for: histURL) == nil)
 			historyModel.requestFaviconIfNeeded(for: histURL)
-			let histReqCountBefore = CommandBarMockSDK.faviconQueries.filter { $0.session == defaultSession && $0.pageURL == histURL }.count
+			let histReqCountBefore = host.faviconQueries.filter { $0.session == defaultSession && $0.pageURL == histURL }.count
 			precondition(histReqCountBefore == 1, "History view must trigger async Chromium favicon lookup on cache miss")
 			historyModel.requestFaviconIfNeeded(for: histURL)
 			precondition(
-				CommandBarMockSDK.faviconQueries.filter { $0.session == defaultSession && $0.pageURL == histURL }.count == 1,
+				host.faviconQueries.filter { $0.session == defaultSession && $0.pageURL == histURL }.count == 1,
 				"History view must deduplicate repeated async favicon requests"
 			)
-			let histReq = CommandBarMockSDK.faviconQueries.last(where: { $0.session == defaultSession && $0.pageURL == histURL })!
-			CommandBarMockSDK.emitFaviconQueryResult(
+			let histReq = host.faviconQueries.last(where: { $0.session == defaultSession && $0.pageURL == histURL })!
+			emitFaviconQueryResult(
+				on: host,
 				session: histReq.session,
 				requestID: histReq.requestID,
 				png: historyPNG,
@@ -1420,9 +1441,10 @@ enum CommandBarTests {
 			let archURL = "https://archive-async.example/page"
 			precondition(sidebarModel.cachedFavicon(forURL: archURL) == nil)
 			sidebarModel.requestFaviconIfNeeded(forURL: archURL)
-			let archReq = CommandBarMockSDK.faviconQueries.last(where: { $0.session == defaultSession && $0.pageURL == archURL })
+			let archReq = host.faviconQueries.last(where: { $0.session == defaultSession && $0.pageURL == archURL })
 			precondition(archReq != nil, "Archives view must trigger async Chromium favicon lookup via SidebarViewModel")
-			CommandBarMockSDK.emitFaviconQueryResult(
+			emitFaviconQueryResult(
+				on: host,
 				session: archReq!.session,
 				requestID: archReq!.requestID,
 				png: archivePNG,
@@ -1453,45 +1475,15 @@ enum CommandBarTests {
 			)
 		}
 	}
-}
 
-private enum CommandBarMockSDK {
-	static var callback: ri_event_callback?
-	static var context: UnsafeMutableRawPointer?
-	static var omnibarCallback: ri_omnibar_callback?
-	static var omnibarContext: UnsafeMutableRawPointer?
-	static var faviconCallbacksBySession: [ri_handle: (callback: ri_favicon_callback?, context: UnsafeMutableRawPointer?)] = [:]
-	static var faviconSessionByProfile: [ri_handle: ri_handle] = [:]
-	static var faviconQueries: [(session: ri_handle, requestID: UInt64, pageURL: String)] = []
-	static var nextHandle: ri_handle = 500
-	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
-	static var acceptedCandidateIDs: [UInt64] = []
-	static var createdTabURLs: [String] = []
-	static var reportedCapabilities: UInt64? = nil
-
-	static func reset() {
-		callback = nil
-		context = nil
-		omnibarCallback = nil
-		omnibarContext = nil
-		faviconCallbacksBySession = [:]
-		faviconSessionByProfile = [:]
-		faviconQueries = []
-		nextHandle = 500
-		omnibarQueries = []
-		acceptedCandidateIDs = []
-		createdTabURLs = []
-		reportedCapabilities = nil
-	}
-
-	static func emitFaviconQueryResult(
+	private static func emitFaviconQueryResult(
+		on host: TestSDKHost,
 		session: ri_handle,
 		requestID: UInt64,
 		png: Data?,
 		iconURL: String = ""
 	) {
-		guard let entry = faviconCallbacksBySession[session],
-		      let cb = entry.callback else { return }
+		guard let (cb, ctx) = host.faviconCallbacks[session] else { return }
 		iconURL.withCString { cIconURL in
 			if let png, !png.isEmpty {
 				png.withUnsafeBytes { bytes in
@@ -1503,7 +1495,7 @@ private enum CommandBarMockSDK {
 					result.icon_url = iconURL.isEmpty ? nil : cIconURL
 					result.png = bytes.bindMemory(to: UInt8.self).baseAddress
 					result.png_size = bytes.count
-					withUnsafePointer(to: &result) { cb(entry.context, $0) }
+					withUnsafePointer(to: &result) { cb(ctx, $0) }
 				}
 			} else {
 				var result = ri_favicon_result()
@@ -1511,79 +1503,32 @@ private enum CommandBarMockSDK {
 				result.session = session
 				result.request_id = requestID
 				result.found = 0
-				withUnsafePointer(to: &result) { cb(entry.context, $0) }
+				withUnsafePointer(to: &result) { cb(ctx, $0) }
 			}
 		}
 	}
 
-	static func emitProfileReady(profile: ri_handle) {
-		var event = ri_event()
-		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-		event.type = RI_PROFILE_READY
-		event.profile = profile
-		event.code = Int32(RI_OK.rawValue)
-		withUnsafePointer(to: &event) { callback?(context, $0) }
-	}
-
-	static func emitFavicon(_ data: Data, profile: ri_handle, tab: ri_handle, iconURL: String) {
-		iconURL.withCString { cURL in
-			data.withUnsafeBytes { bytes in
-				var event = ri_event()
-				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-				event.type = RI_FAVICON_CHANGED
-				event.profile = profile
-				event.tab = tab
-				event.url = iconURL.isEmpty ? nil : cURL
-				event.favicon_png = bytes.bindMemory(to: UInt8.self).baseAddress
-				event.favicon_png_size = bytes.count
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
-		}
-	}
-
-	static func emitNavigationStarted(profile: ri_handle, tab: ri_handle, url: String) {
-		url.withCString { cURL in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_NAVIGATION_STARTED
-			event.profile = profile
-			event.tab = tab
-			event.url = cURL
-			withUnsafePointer(to: &event) { callback?(context, $0) }
-		}
-	}
-
-	static func emitOmnibarSnapshot(
+	private static func emitOmnibarSnapshot(
+		on host: TestSDKHost,
 		session: ri_handle,
 		requestID: UInt64,
 		generation: UInt64,
 		candidates: [(id: UInt64, url: String, contents: String, description: String, fillIntoEdit: String, isDefault: Bool, isSearch: Bool)],
 		done: Bool
 	) {
-		let cURLs = candidates.map { strdup($0.url) }
-		let cContents = candidates.map { strdup($0.contents) }
-		let cDescriptions = candidates.map { strdup($0.description) }
-		let cFills = candidates.map { strdup($0.fillIntoEdit) }
-		defer {
-			for ptr in cURLs { free(ptr) }
-			for ptr in cContents { free(ptr) }
-			for ptr in cDescriptions { free(ptr) }
-			for ptr in cFills { free(ptr) }
-		}
-
-		var rawCandidates: [ri_omnibar_candidate] = []
-		for i in candidates.indices {
+		guard let (cb, ctx) = host.omnibarCallbacks[session] else { return }
+		let arena = TestCStringArena()
+		let rawCandidates: [ri_omnibar_candidate] = candidates.map { entry in
 			var item = ri_omnibar_candidate()
-			item.candidate_id = candidates[i].id
-			item.url = UnsafePointer(cURLs[i])
-			item.contents = UnsafePointer(cContents[i])
-			item.description = UnsafePointer(cDescriptions[i])
-			item.fill_into_edit = UnsafePointer(cFills[i])
-			item.is_default = candidates[i].isDefault ? 1 : 0
-			item.is_search = candidates[i].isSearch ? 1 : 0
-			rawCandidates.append(item)
+			item.candidate_id = entry.id
+			item.url = arena.copy(entry.url)
+			item.contents = arena.copy(entry.contents)
+			item.description = arena.copy(entry.description)
+			item.fill_into_edit = arena.copy(entry.fillIntoEdit)
+			item.is_default = entry.isDefault ? 1 : 0
+			item.is_search = entry.isSearch ? 1 : 0
+			return item
 		}
-
 		rawCandidates.withUnsafeBufferPointer { buffer in
 			var snap = ri_omnibar_snapshot()
 			snap.session = session
@@ -1594,11 +1539,12 @@ private enum CommandBarMockSDK {
 			snap.count = buffer.count
 			snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
 			snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
-			withUnsafePointer(to: &snap) { omnibarCallback?(omnibarContext, $0) }
+			withUnsafePointer(to: &snap) { cb(ctx, $0) }
 		}
 	}
 
-	static func emitOmnibarSnapshotWithMetadata(
+	private static func emitOmnibarSnapshotWithMetadata(
+		on host: TestSDKHost,
 		session: ri_handle,
 		requestID: UInt64,
 		generation: UInt64,
@@ -1615,34 +1561,21 @@ private enum CommandBarMockSDK {
 		)],
 		done: Bool
 	) {
-		let cURLs = candidates.map { strdup($0.url) }
-		let cContents = candidates.map { strdup($0.contents) }
-		let cDescriptions = candidates.map { strdup($0.description) }
-		let cFills = candidates.map { strdup($0.fillIntoEdit) }
-		let cInlines = candidates.map { strdup($0.inlineAutocompletion) }
-		defer {
-			for ptr in cURLs { free(ptr) }
-			for ptr in cContents { free(ptr) }
-			for ptr in cDescriptions { free(ptr) }
-			for ptr in cFills { free(ptr) }
-			for ptr in cInlines { free(ptr) }
-		}
-
-		var rawCandidates: [ri_omnibar_candidate] = []
-		for i in candidates.indices {
+		guard let (cb, ctx) = host.omnibarCallbacks[session] else { return }
+		let arena = TestCStringArena()
+		let rawCandidates: [ri_omnibar_candidate] = candidates.map { entry in
 			var item = ri_omnibar_candidate()
-			item.candidate_id = candidates[i].id
-			item.url = UnsafePointer(cURLs[i])
-			item.contents = UnsafePointer(cContents[i])
-			item.description = UnsafePointer(cDescriptions[i])
-			item.fill_into_edit = UnsafePointer(cFills[i])
-			item.is_default = candidates[i].isDefault ? 1 : 0
-			item.is_search = candidates[i].isSearch ? 1 : 0
-			item.inline_autocompletion = UnsafePointer(cInlines[i])
-			item.category = candidates[i].category
-			rawCandidates.append(item)
+			item.candidate_id = entry.id
+			item.url = arena.copy(entry.url)
+			item.contents = arena.copy(entry.contents)
+			item.description = arena.copy(entry.description)
+			item.fill_into_edit = arena.copy(entry.fillIntoEdit)
+			item.is_default = entry.isDefault ? 1 : 0
+			item.is_search = entry.isSearch ? 1 : 0
+			item.inline_autocompletion = arena.copy(entry.inlineAutocompletion)
+			item.category = entry.category
+			return item
 		}
-
 		rawCandidates.withUnsafeBufferPointer { buffer in
 			var snap = ri_omnibar_snapshot()
 			snap.session = session
@@ -1653,95 +1586,12 @@ private enum CommandBarMockSDK {
 			snap.count = buffer.count
 			snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
 			snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
-			withUnsafePointer(to: &snap) { omnibarCallback?(omnibarContext, $0) }
+			withUnsafePointer(to: &snap) { cb(ctx, $0) }
 		}
 	}
+}
 
-	static func makeAPI() -> ri_api_v2 {
-		var api = ri_api_v2()
-		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
-		api.api_version = RI_API_VERSION_2
-		if CommandBarMockSDK.reportedCapabilities != nil {
-			api.get_info = { outInfo in
-				guard let outInfo, Int(outInfo.pointee.struct_size) >= MemoryLayout<ri_sdk_info>.size else {
-					return RI_INVALID_ARGUMENT
-				}
-				outInfo.pointee.api_version = RI_API_VERSION_2
-				outInfo.pointee.capabilities = CommandBarMockSDK.reportedCapabilities ?? 0
-				return RI_OK
-			}
-		}
-		api.set_event_callback = { callback, context in
-			CommandBarMockSDK.callback = callback
-			CommandBarMockSDK.context = context
-			return RI_OK
-		}
-		api.profile_open = { _, out in
-			let handle = CommandBarMockSDK.nextHandle
-			CommandBarMockSDK.nextHandle += 1
-			out?.pointee = handle
-			return RI_OK
-		}
-		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, callback, context, out in
-			CommandBarMockSDK.omnibarCallback = callback
-			CommandBarMockSDK.omnibarContext = context
-			let handle = CommandBarMockSDK.nextHandle
-			CommandBarMockSDK.nextHandle += 1
-			out?.pointee = handle
-			return RI_OK
-		}
-		api.omnibar_close = { _ in RI_OK }
-		api.omnibar_cancel = { _ in RI_OK }
-		api.omnibar_query = { session, requestID, text, _, _ in
-			let queryText = text.map { String(cString: $0) } ?? ""
-			CommandBarMockSDK.omnibarQueries.append((session, requestID, queryText))
-			return RI_OK
-		}
-		api.omnibar_accept = { _, _, candidateID, targetTab, outTab in
-			CommandBarMockSDK.acceptedCandidateIDs.append(candidateID)
-			if targetTab == 0 {
-				let handle = CommandBarMockSDK.nextHandle
-				CommandBarMockSDK.nextHandle += 1
-				outTab?.pointee = handle
-			} else {
-				outTab?.pointee = targetTab
-			}
-			return RI_OK
-		}
-		api.favicon_open = { profile, callback, context, out in
-			let handle = CommandBarMockSDK.nextHandle
-			CommandBarMockSDK.nextHandle += 1
-			CommandBarMockSDK.faviconSessionByProfile[profile] = handle
-			CommandBarMockSDK.faviconCallbacksBySession[handle] = (callback, context)
-			out?.pointee = handle
-			return RI_OK
-		}
-		api.favicon_close = { session in
-			CommandBarMockSDK.faviconCallbacksBySession.removeValue(forKey: session)
-			return RI_OK
-		}
-		api.favicon_query = { session, requestID, pageURL in
-			let url = pageURL.map { String(cString: $0) } ?? ""
-			CommandBarMockSDK.faviconQueries.append((session, requestID, url))
-			return RI_OK
-		}
-		api.tab_create = { _, url, out in
-			if let url {
-				CommandBarMockSDK.createdTabURLs.append(String(cString: url))
-			}
-			let handle = CommandBarMockSDK.nextHandle
-			CommandBarMockSDK.nextHandle += 1
-			out?.pointee = handle
-			return RI_OK
-		}
-		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
-		api.tab_set_visible = { _, _ in RI_OK }
-		api.tab_focus = { _ in RI_OK }
-		api.tab_resign_focus = { _ in RI_OK }
-		api.tab_close = { _ in RI_OK }
-		api.tab_navigate = { _, _ in RI_OK }
-		return api
-	}
+private enum CommandBarOmnibarAcceptSpy {
+	static var acceptedCandidateIDs: [UInt64] = []
+	static var originalAccept: (@convention(c) (ri_handle, UInt64, UInt64, ri_handle, UnsafeMutablePointer<ri_handle>?) -> ri_status)?
 }
