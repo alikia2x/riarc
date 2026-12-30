@@ -24,7 +24,11 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	weak var model: SidebarViewModel?
 	let nodeStore = SidebarOutlineNodeStore()
 	let drawerAnimator = SidebarFolderDrawerAnimator()
+	let rowAnimator = SidebarOutlineRowAnimator()
 	let menuController = SidebarOutlineMenuController()
+	var allowsOffscreenAnimationForTesting = false
+	private(set) var fullReloadCount: Int = 0
+	private var lastSyncedSpaceID: UUID?
 
 	private(set) var activeInlineRenameItemID: UUID?
 	private(set) var highlightedTarget: SidebarHighlightTarget?
@@ -71,6 +75,7 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	deinit {
+		rowAnimator.cancelAndSnapToFinalState()
 		drawerAnimator.cancelAndSnapToFinalState()
 		menuController.dismissPopovers()
 	}
@@ -85,6 +90,7 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	override func viewWillMove(toWindow newWindow: NSWindow?) {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
+			rowAnimator.cancelAndSnapToFinalState()
 			drawerAnimator.cancelAndSnapToFinalState()
 			menuController.dismissPopovers()
 			pendingLeftClick = nil
@@ -114,6 +120,14 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		guard let model else { return }
 		if model.hasActiveDrag { pendingLeftClick = nil }
 
+		let currentSpaceID = model.snapshot.activeSpaceID
+		let spaceChanged = (lastSyncedSpaceID != nil && lastSyncedSpaceID != currentSpaceID)
+		lastSyncedSpaceID = currentSpaceID
+		if spaceChanged {
+			rowAnimator.cancelAndSnapToFinalState()
+			drawerAnimator.cancelAndSnapToFinalState()
+		}
+
 		let nextContext = makeRenderContext(for: model)
 		cachedContext = nextContext
 
@@ -129,26 +143,73 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 		let structuralChanged = !reconcile.parentDiffs.isEmpty
 		if structuralChanged {
 			drawerAnimator.cancelAndSnapToFinalState()
-			applyStructuralDiffs(reconcile.parentDiffs)
-		}
+			let hasParentReload = reconcile.parentDiffs.contains(where: \.needsParentReload)
+			let canAnimateRows = animated
+				&& !spaceChanged
+				&& !hasParentReload
+				&& !DesignTokens.Motion.reduceMotion
+				&& !model.isFrozenSnapshot
+				&& !model.isSpaceSlideActive
+				&& !model.hasActiveDrag
+				&& model.snapshot.animated
+				&& window != nil
+				&& (window?.isVisible == true || allowsOffscreenAnimationForTesting)
 
-		let allowsDrawerAnim = animated && !model.isFrozenSnapshot && !model.isSpaceSlideActive && model.snapshot.animated && !structuralChanged
-		if !reconcile.folderCollapseChanges.isEmpty {
-			for change in reconcile.folderCollapseChanges {
-				let wantExpanded = !change.isCollapsed
-				if isItemExpanded(change.item) != wantExpanded {
-					drawerAnimator.animateToggle(item: change.item, isCollapsed: change.isCollapsed, in: self, animated: allowsDrawerAnim) { [weak self] in
-						guard let self else { return }
-						if change.isCollapsed { self.collapseFolderItem(change.item) }
-						else { self.expandItem(change.item, expandChildren: false) }
-					}
+			let preState: SidebarOutlineRowAnimator.PreMutationState?
+			if canAnimateRows {
+				preState = rowAnimator.capturePreMutationState(
+					in: self,
+					removedNodeIDs: reconcile.removedNodeIDs,
+					insertedNodeIDs: reconcile.insertedNodeIDs
+				)
+			} else {
+				preState = nil
+			}
+
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			if preState != nil {
+				rowAnimator.prepareForMutation()
+			} else {
+				rowAnimator.cancelAndSnapToFinalState()
+			}
+			applyStructuralDiffs(reconcile.parentDiffs)
+			clearRowHoverForStructuralChange()
+			reconfigureVisibleCells(with: nextContext)
+			layoutSubtreeIfNeeded()
+			CATransaction.commit()
+
+			if let preState {
+				rowAnimator.animatePostMutation(in: self, preState: preState, context: nextContext) { [weak self] in
+					self?.syncHoverToCurrentMouseLocation()
 				}
+			} else {
+				syncHoverToCurrentMouseLocation()
 			}
 		} else {
-			syncFolderExpansionStates(in: nodeStore.rootItems)
+			let allowsDrawerAnim = animated && !spaceChanged && !model.isFrozenSnapshot && !model.isSpaceSlideActive && model.snapshot.animated
+			if !reconcile.folderCollapseChanges.isEmpty {
+				rowAnimator.cancelAndSnapToFinalState()
+				for change in reconcile.folderCollapseChanges {
+					let wantExpanded = !change.isCollapsed
+					if isItemExpanded(change.item) != wantExpanded {
+						drawerAnimator.animateToggle(item: change.item, isCollapsed: change.isCollapsed, in: self, animated: allowsDrawerAnim) { [weak self] in
+							guard let self else { return }
+							if change.isCollapsed { self.collapseFolderItem(change.item) }
+							else { self.expandItem(change.item, expandChildren: false) }
+						}
+					}
+				}
+			} else {
+				syncFolderExpansionStates(in: nodeStore.rootItems)
+			}
+
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			reconfigureVisibleCells(with: nextContext)
+			CATransaction.commit()
 		}
 
-		reconfigureVisibleCells(with: nextContext)
 		consumePendingRenameIfNeeded()
 		publishFolderRowFrames()
 	}
@@ -156,9 +217,14 @@ final class SidebarOutlineView: NSOutlineView, NSOutlineViewDataSource, NSOutlin
 	private func applyStructuralDiffs(_ diffs: [SidebarOutlineParentDiff]) {
 		beginUpdates()
 		for diff in diffs {
+			if let parent = diff.parent, row(forItem: parent) < 0 { continue }
 			if diff.needsParentReload {
-				if let parent = diff.parent { reloadItem(parent, reloadChildren: true) }
-				else { reloadData() }
+				if let parent = diff.parent {
+					reloadItem(parent, reloadChildren: true)
+				} else {
+					fullReloadCount &+= 1
+					reloadData()
+				}
 			} else {
 				if !diff.removedIndices.isEmpty { removeItems(at: diff.removedIndices, inParent: diff.parent, withAnimation: []) }
 				if !diff.insertedIndices.isEmpty { insertItems(at: diff.insertedIndices, inParent: diff.parent, withAnimation: []) }

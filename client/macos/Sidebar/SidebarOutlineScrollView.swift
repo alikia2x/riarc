@@ -220,8 +220,8 @@ final class SidebarOutlineContainerView: NSView {
 					self?.outlineView.menuController.dismissPopovers()
 				}
 				.store(in: &cancellables)
+			syncFromModel(animated: false)
 		}
-		syncFromModel(animated: false)
 	}
 
 	func syncFromModel(animated: Bool) {

@@ -158,6 +158,8 @@ struct SidebarOutlineReconcileResult {
 	let parentDiffs: [SidebarOutlineParentDiff]
 	let folderCollapseChanges: [(item: OutlineRowItem, isCollapsed: Bool)]
 	let preservedRenameRowID: OutlineRowNodeID?
+	let removedNodeIDs: Set<OutlineRowNodeID>
+	let insertedNodeIDs: Set<OutlineRowNodeID>
 }
 
 final class SidebarOutlineNodeStore {
@@ -179,6 +181,7 @@ final class SidebarOutlineNodeStore {
 		hasActiveDrag: Bool,
 		activeInlineRenameItemID: UUID?
 	) -> SidebarOutlineReconcileResult {
+		let previousIDs = Set(itemsByID.keys)
 		var seenIDs: Set<OutlineRowNodeID> = []
 		var parentDiffs: [SidebarOutlineParentDiff] = []
 		var folderCollapseChanges: [(item: OutlineRowItem, isCollapsed: Bool)] = []
@@ -213,9 +216,10 @@ final class SidebarOutlineNodeStore {
 				switch entry {
 				case .single(let node):
 					if node.kind == .folder {
+						let existedBefore = (itemsByID[.folder(node.id)] != nil)
 						let item = obtainItem(for: .folder(node))
 						let newChildren = projectEntries(SidebarListEntry.group(node.children))
-						let diff = computeChildDiff(parent: item, old: item.children, new: newChildren)
+						let diff = existedBefore ? computeChildDiff(parent: item, old: item.children, new: newChildren) : nil
 						item.children = newChildren
 						if let diff { parentDiffs.append(diff) }
 						result.append(item)
@@ -252,13 +256,17 @@ final class SidebarOutlineNodeStore {
 		rootItems = nextRoots
 		if let rootDiff { parentDiffs.append(rootDiff) }
 
-		for key in Array(itemsByID.keys) where !seenIDs.contains(key) {
+		let removedNodeIDs = previousIDs.subtracting(seenIDs)
+		let insertedNodeIDs = seenIDs.subtracting(previousIDs)
+		for key in removedNodeIDs {
 			itemsByID.removeValue(forKey: key)
 		}
 		return SidebarOutlineReconcileResult(
 			parentDiffs: parentDiffs,
 			folderCollapseChanges: folderCollapseChanges,
-			preservedRenameRowID: preservedRenameRowID
+			preservedRenameRowID: preservedRenameRowID,
+			removedNodeIDs: removedNodeIDs,
+			insertedNodeIDs: insertedNodeIDs
 		)
 	}
 

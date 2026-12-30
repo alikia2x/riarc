@@ -75,6 +75,28 @@ extension SidebarOutlineView {
 		}
 	}
 
+	func clearRowHoverForStructuralChange() {
+		if hoveredRowIndex >= 0 && hoveredRowIndex < numberOfRows {
+			clearHoverOnRow(hoveredRowIndex)
+		}
+		hoveredRowIndex = -1
+		if let prev = hoveredFolderID {
+			hoveredFolderID = nil
+			model?.folderRowHoverChanged(folderID: prev, isCollapsed: true, hovered: false)
+		}
+	}
+
+	func syncHoverToCurrentMouseLocation() {
+		guard let window, window.isVisible, window.isKeyWindow else { return }
+		let locInWindow = window.mouseLocationOutsideOfEventStream
+		let localPoint = convert(locInWindow, from: nil)
+		guard visibleRect.contains(localPoint) else {
+			if hoveredRowIndex != -1 { clearRowHover() }
+			return
+		}
+		updateHover(at: localPoint)
+	}
+
 	override func mouseDown(with event: NSEvent) {
 		let localPoint = convert(event.locationInWindow, from: nil)
 		if event.modifierFlags.contains(.control) {

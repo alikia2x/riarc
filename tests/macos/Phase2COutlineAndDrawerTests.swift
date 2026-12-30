@@ -28,6 +28,7 @@ enum Phase2COutlineAndDrawerTests {
 		testOutlineViewDeferredActivationDragThresholdMiddleClickAndSplitSlotHitTesting()
 		testDualRegimeFolderDrawerAnimatorRapidDoubleToggleAndRowReuseReset()
 		testForwardingScrollViewFourPointAxisLockAndHoverBridge()
+		testTabCloseAndOpenDiffAnimationAtomicActiveTransferAndMidFlightStability()
 	}
 
 	private static func makeSpace(id: UUID = UUID(), profileID: UUID = UUID()) -> SpaceRecord {
@@ -365,5 +366,238 @@ enum Phase2COutlineAndDrawerTests {
 		let cardBottomLeft = NSPoint(x: 266, y: 200)
 		precondition(FolderHoverBridgeGeometry.isPointInBridgeTriangle(point: NSPoint(x: 255, y: 320), apex: apex, cardTopLeft: cardTopLeft, cardBottomLeft: cardBottomLeft))
 		precondition(!FolderHoverBridgeGeometry.isPointInBridgeTriangle(point: NSPoint(x: 100, y: 50), apex: apex, cardTopLeft: cardTopLeft, cardBottomLeft: cardBottomLeft))
+	}
+
+	// MARK: - 5. Tab Close & Open Animation, Atomic Active Transfer & Mid-Flight Stability
+
+	static func testTabCloseAndOpenDiffAnimationAtomicActiveTransferAndMidFlightStability() {
+		let space = makeSpace()
+		let pinned = SidebarTreeNode(id: UUID(), kind: .tab, title: "Linear", urlString: "https://linear.app/", isLive: true, depth: 0, section: .pinned)
+		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Loading extension...", urlString: "https://a.example/", isLive: true, depth: 0, section: .today)
+		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Extensions", urlString: "https://b.example/", isLive: true, depth: 0, section: .today)
+		let tabC = SidebarTreeNode(id: UUID(), kind: .tab, title: "AdGuard AdBlocker", urlString: "https://c.example/", isLive: true, depth: 0, section: .today)
+		let tabD = SidebarTreeNode(id: UUID(), kind: .tab, title: "Google", urlString: "https://google.com/", isLive: true, depth: 0, section: .today)
+
+		let model = SidebarViewModel()
+		let initial = SidebarSnapshot(
+			activeItemID: tabA.id,
+			activeSpace: space,
+			activeSpaceID: space.id,
+			pinnedNodes: [pinned],
+			todayNodes: [tabA, tabB, tabC, tabD],
+			animated: true
+		)
+		model.update(initial)
+
+		let window = HeadlessTestWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 260, height: 520),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let container = SidebarOutlineContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 520))
+		window.contentView = container
+		container.bind(model: model)
+		container.layoutSubtreeIfNeeded()
+		window.layoutIfNeeded()
+
+		let outline = container.outlineView
+		outline.allowsOffscreenAnimationForTesting = true
+		let reloadCountBefore = outline.fullReloadCount
+		let tabBItemBefore = outline.nodeStore.item(for: .tab(tabB.id))!
+		let tabCItemBefore = outline.nodeStore.item(for: .tab(tabC.id))!
+		let tabBCellBefore = outline.view(atColumn: 0, row: outline.row(forItem: tabBItemBefore), makeIfNecessary: false) as! SidebarTabRowCellView
+		let tabCCellBefore = outline.view(atColumn: 0, row: outline.row(forItem: tabCItemBefore), makeIfNecessary: false) as! SidebarTabRowCellView
+
+		// Re-binding the same model (as SwiftUI updateNSView does) must NOT consume structural diffs un-animated.
+		var afterCloseActive = initial
+		afterCloseActive.activeItemID = tabB.id
+		afterCloseActive.todayNodes = [tabB, tabC, tabD]
+		model.update(afterCloseActive)
+		container.bind(model: model)
+		precondition(outline.nodeStore.item(for: .tab(tabA.id)) != nil,
+		             "re-binding the same model must not prematurely sync structural diffs with animated: false")
+
+		container.syncFromModel(animated: true)
+
+		precondition(outline.fullReloadCount == reloadCountBefore,
+		             "single active-tab close must use incremental removeItems and never call reloadData()")
+		precondition(outline.nodeStore.item(for: .tab(tabA.id)) == nil,
+		             "closed tab must be removed from outline nodeStore")
+		let tabBRowAfter = outline.row(forItem: tabBItemBefore)
+		let tabCRowAfter = outline.row(forItem: tabCItemBefore)
+		precondition(tabBRowAfter >= 0 && tabCRowAfter >= 0)
+		let tabBCellAfter = outline.view(atColumn: 0, row: tabBRowAfter, makeIfNecessary: false) as! SidebarTabRowCellView
+		let tabCCellAfter = outline.view(atColumn: 0, row: tabCRowAfter, makeIfNecessary: false) as! SidebarTabRowCellView
+		precondition(tabBCellAfter === tabBCellBefore && tabCCellAfter === tabCCellBefore,
+		             "closing active tab must preserve surviving sibling cell identities")
+		precondition(tabBCellAfter.isAccessibilitySelected(),
+		             "new active tab must transfer active selection atomically on the same frame")
+		precondition(outline.rowAnimator.isAnimating,
+		             "closing a visible tab must animate dying row fade and surviving row glide")
+		precondition(outline.rowAnimator.lastAnimatedRemovalCount == 1,
+		             "closing one visible tab must spawn exactly one dying-row fade overlay")
+		precondition(outline.rowAnimator.lastAnimatedClippedRemovalCount == 1,
+		             "closing a non-bottom tab must attach lockstep clip mask so dying text never bleeds through incoming translucent pill")
+		precondition(outline.rowAnimator.lastAnimatedSlideCount >= 3,
+		             "surviving rows below closed tab must animate upward smoothly")
+
+		// A non-structural metadata update arriving mid-flight (e.g. favicon/title refresh) must NOT abort the running animation.
+		let animGenMidFlight = outline.rowAnimator.generation
+		var metadataUpdate = afterCloseActive
+		metadataUpdate.todayNodes[0].title = "Extensions (Updated)"
+		model.update(metadataUpdate)
+		container.syncFromModel(animated: true)
+		precondition(outline.rowAnimator.generation == animGenMidFlight && outline.rowAnimator.isAnimating,
+		             "non-structural metadata refresh mid-flight must not cancel or reset tab-close animation")
+
+		// Closing an inactive tab and then opening a new tab must also avoid reloadData() and animate cleanly.
+		var afterCloseInactive = metadataUpdate
+		afterCloseInactive.todayNodes = [metadataUpdate.todayNodes[0], tabD]
+		model.update(afterCloseInactive)
+		container.syncFromModel(animated: true)
+		precondition(outline.fullReloadCount == reloadCountBefore,
+		             "closing an inactive tab must never call reloadData()")
+		precondition(outline.rowAnimator.lastAnimatedRemovalCount == 1 && outline.rowAnimator.lastAnimatedSlideCount >= 1)
+
+		let insertedTab = SidebarTreeNode(id: UUID(), kind: .tab, title: "New Tab", urlString: "https://new.example/", isLive: true, depth: 0, section: .today)
+		var afterInsert = afterCloseInactive
+		afterInsert.activeItemID = insertedTab.id
+		afterInsert.todayNodes = [insertedTab, metadataUpdate.todayNodes[0], tabD]
+		model.update(afterInsert)
+		container.syncFromModel(animated: true)
+		precondition(outline.fullReloadCount == reloadCountBefore,
+		             "inserting a new tab must never call reloadData()")
+		precondition(outline.rowAnimator.lastAnimatedInsertionCount == 1 && outline.rowAnimator.lastAnimatedSlideCount >= 2,
+		             "inserting a new tab must fade in the inserted row and glide lower rows downward")
+
+		// Closing the bottom-most tab (no surviving row sliding up) uses clean in-place fade without clip collapse.
+		var afterCloseBottom = afterInsert
+		afterCloseBottom.todayNodes = [insertedTab, metadataUpdate.todayNodes[0]]
+		model.update(afterCloseBottom)
+		container.syncFromModel(animated: true)
+		precondition(outline.fullReloadCount == reloadCountBefore,
+		             "closing bottom-most tab must never call reloadData()")
+		precondition(outline.rowAnimator.lastAnimatedRemovalCount == 1 && outline.rowAnimator.lastAnimatedClippedRemovalCount == 0,
+		             "closing bottom-most tab must fade cleanly in place without clip collapse")
+
+		// Full SidebarContainerView end-to-end check: closing a tab through NSHostingView<SidebarView>
+		// must never recreate SidebarOutlineContainerView, never call reloadData(), and stay stable across follow-up updates.
+		let fullSidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 520))
+		let fullWindow = HeadlessTestWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 260, height: 520),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		fullWindow.contentView = fullSidebar
+		let profile = ProfileRecord(id: space.profileID, engineKey: "main", name: "Main")
+		let spaceItem = SidebarSpaceItem(id: space.id, profileID: space.profileID, profileName: "Main", name: "Work", iconName: "terminal", theme: .default, isActive: true)
+		let liveInit = SidebarSnapshot(
+			activeItemID: tabA.id,
+			activeSpace: space,
+			activeProfile: profile,
+			spaces: [spaceItem],
+			profiles: [profile],
+			activeSpaceID: space.id,
+			activeTheme: .default,
+			pinnedNodes: [pinned],
+			todayNodes: [tabA, tabB, tabC],
+			animated: true
+		)
+		fullSidebar.update(liveInit)
+		fullSidebar.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+
+		func findOutlineView(in view: NSView) -> SidebarOutlineView? {
+			if let ov = view as? SidebarOutlineView { return ov }
+			for sub in view.subviews {
+				if let found = findOutlineView(in: sub) { return found }
+			}
+			return nil
+		}
+		let hostedOutlineBefore = findOutlineView(in: fullSidebar)
+		precondition(hostedOutlineBefore != nil, "SidebarContainerView must mount SidebarOutlineView")
+		hostedOutlineBefore!.allowsOffscreenAnimationForTesting = true
+		let hostedReloadsBefore = hostedOutlineBefore!.fullReloadCount
+
+		var liveAfterClose = liveInit
+		liveAfterClose.activeItemID = tabB.id
+		liveAfterClose.todayNodes = [tabB, tabC]
+		fullSidebar.update(liveAfterClose)
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+
+		let hostedOutlineAfter = findOutlineView(in: fullSidebar)
+		precondition(hostedOutlineAfter === hostedOutlineBefore,
+		             "closing a tab in SidebarContainerView must never recreate SidebarOutlineView")
+		precondition(hostedOutlineAfter!.fullReloadCount == hostedReloadsBefore,
+		             "closing a tab in SidebarContainerView must never trigger reloadData()")
+		precondition(hostedOutlineAfter!.rowAnimator.lastAnimatedRemovalCount == 1
+			&& hostedOutlineAfter!.rowAnimator.lastAnimatedClippedRemovalCount == 1
+			&& hostedOutlineAfter!.rowAnimator.lastAnimatedSlideCount >= 2,
+		             "real SidebarContainerView tab close must trigger clipped dying fade and smooth upward glide")
+		let hostedGen = hostedOutlineAfter!.rowAnimator.generation
+		// Follow-up active-selection / URL metadata refresh 10ms later must not cancel the animation.
+		fullSidebar.model.updateActiveSelection(SidebarActiveSelectionUpdate(
+			activeItemID: tabB.id,
+			hasActiveLiveTab: true,
+			isActiveTabDevToolsOpen: false,
+			isActiveTabInSplitView: false,
+			canCreateSplit: false,
+			activeSpace: space,
+			activeSiteOrigin: "https://b.example",
+			activeSitePermissions: [],
+			locationURL: "https://b.example/",
+			locationFavicon: nil,
+			canGoBack: false,
+			canGoForward: false,
+			isLoading: false,
+			loadProgress: 1.0,
+			zoomFactor: 1.0,
+			commandBarFocusTarget: .none,
+			isDeveloperModeEnabled: false,
+			isCapturingPage: false,
+			activeSecurityInfo: nil,
+			animated: true
+		))
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+		precondition(hostedOutlineAfter!.rowAnimator.generation == hostedGen,
+		             "follow-up updateActiveSelection mid-flight must not cancel or restart row animation")
+		hostedOutlineAfter!.rowAnimator.cancelAndSnapToFinalState()
+		fullWindow.orderOut(nil)
+
+		// Closing the last Today tab (with no pinned tabs) removes both divider and tab cleanly without reloadData().
+		var onlyOneToday = SidebarSnapshot(
+			activeItemID: tabD.id,
+			activeSpace: space,
+			activeSpaceID: space.id,
+			pinnedNodes: [],
+			todayNodes: [tabD],
+			animated: true
+		)
+		model.update(onlyOneToday)
+		container.syncFromModel(animated: false)
+		let reloadsBeforeLastClose = outline.fullReloadCount
+		onlyOneToday.activeItemID = nil
+		onlyOneToday.todayNodes = []
+		model.update(onlyOneToday)
+		container.syncFromModel(animated: true)
+		precondition(outline.fullReloadCount == reloadsBeforeLastClose,
+		             "closing the last Today tab and removing divider must not call reloadData()")
+		precondition(outline.nodeStore.rootItems.map(\.nodeID) == [.newTabButton],
+		             "closing the last Today tab must leave only + New Tab row")
+		precondition(outline.rowAnimator.lastAnimatedRemovalCount == 2 && outline.rowAnimator.lastAnimatedSlideCount == 1,
+		             "closing the last Today tab must fade divider + tab and glide + New Tab upward")
+
+		// Cleanup and verify zero stale animations/transforms/alpha after cancel.
+		outline.rowAnimator.cancelAndSnapToFinalState()
+		precondition(!outline.rowAnimator.isAnimating && outline.rowAnimator.activeDyingOverlayCount == 0)
+		for row in 0..<outline.numberOfRows {
+			if let rowView = outline.rowView(atRow: row, makeIfNecessary: false) {
+				precondition(rowView.alphaValue == 1.0 && (rowView.layer?.opacity ?? 1.0) == 1.0)
+				precondition(CATransform3DEqualToTransform(rowView.layer?.transform ?? CATransform3DIdentity, CATransform3DIdentity))
+			}
+		}
+		window.orderOut(nil)
 	}
 }

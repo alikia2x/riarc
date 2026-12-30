@@ -194,6 +194,9 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 
 	private func applyVisualState() {
 		guard let node, let ctx = context else { return }
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
 		let colors = ctx.colors
 		let isDragged = ctx.isDragged(itemID)
 		let active = isHighlightedActive
@@ -251,6 +254,27 @@ final class SidebarSplitSlotView: NSView, NSTextFieldDelegate {
 		} else {
 			ArcTooltipController.shared.cancelOrHide(ownerID: faviconTooltipOwnerID)
 		}
+	}
+
+	func prepareForRemovalSnapshot() {
+		guard let ctx = context, let node else { return }
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
+		layer?.backgroundColor = NSColor.clear.cgColor
+		layer?.shadowOpacity = 0
+		cautionBorderView.isHidden = true
+		closeButton.isHidden = true
+		closeNoDrag.isHidden = true
+		titleLabel.font = NSFont.systemFont(ofSize: SidebarAppearance.splitTabTitleFontSize, weight: .regular)
+		titleLabel.textColor = ctx.colors.tabTitleText
+		faviconView.configure(
+			customIconName: node.iconName,
+			favicon: node.favicon,
+			showsResetIcon: false,
+			resetPillColor: .clear,
+			tint: ctx.colors.tabIcon
+		)
 	}
 
 	override func layout() {

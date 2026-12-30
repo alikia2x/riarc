@@ -334,6 +334,9 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 	private func applyVisualState() {
 		guard let node, let ctx = context else { return }
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
 		let colors = ctx.colors
 		let isDragged = ctx.isDragged(node.id)
 		let isDropInto = ctx.dropTarget == .intoFolder(node.id)
@@ -384,6 +387,15 @@ final class SidebarFolderRowCellView: NSTableCellView, NSTextFieldDelegate {
 		setAccessibilityElement(true)
 		setAccessibilityRole(.button)
 		setAccessibilityLabel("\(displayTitle), \(node.isCollapsed ? "collapsed" : "expanded")")
+	}
+
+	func prepareForRemovalSnapshot() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
+		pillView.layer?.backgroundColor = NSColor.clear.cgColor
+		topInsertionLine.isHidden = true
+		bottomInsertionLine.isHidden = true
 	}
 
 	override func layout() {

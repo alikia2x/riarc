@@ -156,6 +156,9 @@ final class SidebarSplitRowCellView: NSTableCellView {
 
 	private func applyContainerVisuals(previewIndex: Int?) {
 		guard let ctx = context else { return }
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
 		let colors = ctx.colors
 		let isSplitDrop = previewIndex != nil
 		let containsActive = ctx.commandBarFocusTarget != .newTab
@@ -197,6 +200,20 @@ final class SidebarSplitRowCellView: NSTableCellView {
 		topInsertionLine.strokeColor = ctx.insertionStrokeColor
 		bottomInsertionLine.isHidden = !(nodes.last.map { ctx.dropTarget == .after($0.id) } ?? false)
 		bottomInsertionLine.strokeColor = ctx.insertionStrokeColor
+	}
+
+	func prepareForRemovalSnapshot() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
+		containerView.layer?.backgroundColor = NSColor.clear.cgColor
+		containerView.layer?.borderWidth = 0
+		containerView.layer?.borderColor = nil
+		topInsertionLine.isHidden = true
+		bottomInsertionLine.isHidden = true
+		for slot in orderedSlotViews {
+			slot.prepareForRemovalSnapshot()
+		}
 	}
 
 	override func layout() {

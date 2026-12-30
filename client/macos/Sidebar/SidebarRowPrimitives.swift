@@ -61,9 +61,13 @@ final class SidebarTableRowView: NSTableRowView {
 
 	override func prepareForReuse() {
 		super.prepareForReuse()
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		alphaValue = 1.0
+		layer?.opacity = 1.0
 		layer?.removeAllAnimations()
 		layer?.transform = CATransform3DIdentity
+		CATransaction.commit()
 	}
 }
 

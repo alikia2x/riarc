@@ -143,7 +143,14 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		isRowHovered = false; isFaviconHovered = false; isTrailingHovered = false
 		if isRenaming { isRenaming = false; inlineRenameField.isHidden = true }
 		cancelAllTooltips()
-		alphaValue = 1.0; layer?.removeAllAnimations(); layer?.transform = CATransform3DIdentity
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		alphaValue = 1.0
+		layer?.opacity = 1.0
+		layer?.removeAllAnimations()
+		layer?.transform = CATransform3DIdentity
+		pillView.layer?.removeAllAnimations()
+		CATransaction.commit()
 	}
 
 	func configure(node: SidebarTreeNode, context: SidebarOutlineRenderContext, isHovered: Bool) {
@@ -278,6 +285,9 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 
 	private func applyVisualState() {
 		guard let node, let ctx = context else { return }
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
 		let colors = ctx.colors
 		let isDragged = ctx.isDragged(node.id)
 		let active = isHighlightedActive
@@ -398,14 +408,44 @@ final class SidebarTabRowCellView: NSTableCellView, NSTextFieldDelegate {
 		ArcTooltipController.shared.cancelOrHide(ownerID: trailingTooltipOwnerID)
 	}
 
+	func prepareForRemovalSnapshot() {
+		guard let ctx = context, let node else { return }
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
+		pillView.layer?.backgroundColor = NSColor.clear.cgColor
+		pillView.layer?.borderWidth = 0
+		pillView.layer?.borderColor = nil
+		pillView.layer?.shadowOpacity = 0
+		cautionBorderView.isHidden = true
+		closeButton.isHidden = true
+		closeNoDrag.isHidden = true
+		audioButton.isHidden = true
+		audioNoDrag.isHidden = true
+		topInsertionLine.isHidden = true
+		bottomInsertionLine.isHidden = true
+		titleLabel.font = NSFont.systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .regular)
+		titleLabel.textColor = ctx.colors.tabTitleText
+		faviconView.configure(
+			customIconName: node.iconName,
+			favicon: node.favicon,
+			showsResetIcon: false,
+			resetPillColor: .clear,
+			tint: ctx.colors.tabIcon
+		)
+	}
+
 	override func layout() {
 		super.layout()
 		let outerPad = SidebarAppearance.outerHorizontalPadding
 		let halfSpace = SidebarAppearance.rowSpacing * 0.5
 		let pillH = max(1, bounds.height - SidebarAppearance.rowSpacing)
 		let pillW = max(0, bounds.width - outerPad * 2)
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		pillView.frame = NSRect(x: outerPad, y: halfSpace, width: pillW, height: pillH)
 		pillView.layer?.shadowPath = CGPath(roundedRect: pillView.bounds, cornerWidth: SidebarAppearance.rowRadius, cornerHeight: SidebarAppearance.rowRadius, transform: nil)
+		CATransaction.commit()
 		middleClickTarget.frame = pillView.bounds
 		cautionBorderView.frame = pillView.bounds
 

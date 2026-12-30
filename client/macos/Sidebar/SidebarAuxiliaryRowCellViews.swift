@@ -420,11 +420,14 @@ final class SidebarNewTabRowCellView: NSTableCellView {
 		}
 
 		let fill: NSColor = isFocused ? colors.activeTabFill : (effectiveHover ? colors.hover : .clear)
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		pillView.layer?.backgroundColor = BrowserAppearance.resolveSRGB(fill).cgColor
 		pillView.layer?.shadowColor = NSColor.black.cgColor
 		pillView.layer?.shadowOpacity = isFocused ? (colors.isDark ? 0.24 : 0.08) : 0
 		pillView.layer?.shadowRadius = 4
 		pillView.layer?.shadowOffset = CGSize(width: 0, height: 1)
+		CATransaction.commit()
 		setAccessibilityElement(true)
 		setAccessibilityRole(.button)
 		setAccessibilityLabel("New Tab")
