@@ -1,0 +1,174 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint-and-unit:
+    name: Lint, Boundaries, and Unit Tests
+    # macos-14 was retired on 2026-11-02; macos-15 (arm64: 3 vCPU, 7 GB RAM,
+    # 14 GB SSD, 6h timeout) runs client builds and tests without Chromium compilation.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Verify host toolchain
+        run: |
+          set -euo pipefail
+          uname -srm
+          xcodebuild -version
+          python3 --version
+          swift --version
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Run formatting, language, and source boundary checks
+        run: |
+          set -euo pipefail
+          make format-check
+          make lang-check
+          make boundary-check
+
+      - name: Run Python unit tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Build and run Swift layout tests
+        run: |
+          set -euo pipefail
+          ./scripts/build-client.sh --tests
+          ./build/riarc-layout-tests
+
+      - name: Verify client contract dylib builds without Chromium engine
+        run: |
+          set -euo pipefail
+          ./scripts/build-client.sh --dylib-only
+
+      - name: Verify committed SDK manifest matches repository inputs
+        run: |
+          set -euo pipefail
+          if [[ ! -f config/sdk-manifest.json ]]; then
+            echo "::error::Missing config/sdk-manifest.json. Run 'make package-sdk' or the Build Chromium SDK workflow and commit the generated manifest."
+            exit 1
+          fi
+          python3 scripts/sdk_manifest.py verify --manifest config/sdk-manifest.json
+
+      - name: Validate workflow YAML syntax
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e '
+            Dir.glob(".github/workflows/*.{yml,yaml}").sort.each do |path|
+              doc = YAML.safe_load(File.read(path), aliases: true)
+              raise "#{path}: root must be a mapping" unless doc.is_a?(Hash)
+              puts "OK: #{path}"
+            end
+          '
+
+  sdk-smoke:
+    name: Client Build and SDK Contract Smoke Test
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Resolve prebuilt SDK metadata and verify manifest compatibility
+        id: sdk_meta
+        run: |
+          set -euo pipefail
+          if [[ ! -f config/sdk-manifest.json ]]; then
+            echo "::error::Missing config/sdk-manifest.json. Run the Build Chromium SDK workflow and commit config/sdk-manifest.json before running PR smoke tests."
+            exit 1
+          fi
+          if ! python3 scripts/sdk_manifest.py verify --manifest config/sdk-manifest.json --require-archive; then
+            echo "::error::config/sdk-manifest.json failed verification or is missing finalized archive metadata (sha256/sizeBytes). Publish the SDK archive via .github/workflows/build-sdk.yml and commit the finalized manifest."
+            exit 1
+          fi
+          cache_key="$(python3 scripts/sdk_manifest.py digest --cache-key)"
+          release_tag="$(python3 scripts/sdk_manifest.py digest --release-tag)"
+          archive_format="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive"]["format"])' config/sdk-manifest.json)"
+          {
+            echo "cache_key=$cache_key"
+            echo "release_tag=$release_tag"
+            echo "archive_format=$archive_format"
+            echo "cache_dir=${HOME}/Library/Caches/RiArc/sdk"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Ensure zstd is installed for .tar.zst SDK archives
+        if: steps.sdk_meta.outputs.archive_format == 'tar.zst'
+        run: |
+          set -euo pipefail
+          if ! command -v zstd >/dev/null 2>&1; then
+            brew install zstd
+          fi
+          zstd --version
+
+      - name: Restore prebuilt Chromium SDK archive cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.sdk_meta.outputs.cache_dir }}
+          key: riarc-sdk-macos-arm64-${{ steps.sdk_meta.outputs.cache_key }}-${{ hashFiles('config/sdk-manifest.json') }}
+
+      - name: Fetch, verify, and install prebuilt Chromium SDK
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SDK_CACHE_DIR: ${{ steps.sdk_meta.outputs.cache_dir }}
+          SDK_RELEASE_TAG: ${{ steps.sdk_meta.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if ! ./scripts/fetch-sdk.sh \
+            --manifest config/sdk-manifest.json \
+            --cache-dir "$SDK_CACHE_DIR" \
+            --output build/Chromium.app \
+            --auth-token-env GITHUB_TOKEN; then
+            echo "::error::Failed to fetch or verify prebuilt Chromium SDK ($SDK_RELEASE_TAG). Ensure the release asset is published and matches config/sdk-manifest.json."
+            exit 1
+          fi
+          ./scripts/fetch-sdk.sh \
+            --verify-only \
+            --manifest config/sdk-manifest.json \
+            --output build/Chromium.app
+
+      - name: Build native client against prebuilt SDK
+        env:
+          RIARC_CHROMIUM_APP: ${{ github.workspace }}/build/Chromium.app
+        run: |
+          set -euo pipefail
+          make client
+
+      - name: Run SDK contract smoke test
+        env:
+          RIARC_CHROMIUM_APP: ${{ github.workspace }}/build/Chromium.app
+        run: |
+          set -euo pipefail
+          make smoke
+
+      - name: Upload smoke test report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: smoke-report-${{ github.run_id }}
+          path: build/smoke.json
+          if-no-files-found: ignore
+          retention-days: 14

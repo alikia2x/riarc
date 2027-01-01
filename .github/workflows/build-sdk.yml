@@ -1,0 +1,517 @@
+name: Build Chromium SDK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - config/chromium-versions.json
+      - config/chromium-build.json
+      - config/args.gn
+      - config/toolchain.json
+      - patches/chromium/**
+      - sdk/include/**
+      - sdk/chromium/**
+      - scripts/build-sdk.sh
+      - scripts/prepare-source.sh
+      - scripts/apply-patches.sh
+      - scripts/apply-sdk-overlay.sh
+      - scripts/ensure-hermetic-sdk.sh
+      - scripts/install-pinned-tools.py
+      - scripts/verify-source.py
+      - scripts/stamp-source.py
+      - scripts/package-sdk.sh
+      - scripts/sdk_manifest.py
+      - .github/workflows/build-sdk.yml
+  workflow_dispatch:
+    inputs:
+      chromium_version:
+        description: "Chromium version from config/chromium-versions.json (empty uses default)"
+        required: false
+        type: string
+        default: ""
+      runner_mode:
+        description: "Target runner class (standard GitHub-hosted macos-15 cannot complete a full Chromium build)"
+        required: false
+        type: choice
+        default: self-hosted
+        options:
+          - self-hosted
+          - github-hosted
+      archive_format:
+        description: "SDK archive compression format"
+        required: false
+        type: choice
+        default: tar.zst
+        options:
+          - tar.zst
+          - tar.gz
+      source_dir:
+        description: "Optional pre-synced Chromium src directory override on self-hosted runners"
+        required: false
+        type: string
+        default: ""
+      plan_only:
+        description: "Prepare source/GN and print Ninja plan without compiling or publishing"
+        required: false
+        type: boolean
+        default: false
+      publish_release:
+        description: "Publish packaged SDK assets to GitHub Releases after verification"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-chromium-sdk-${{ inputs.chromium_version || 'default' }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+# Runner feasibility notes (verified against Chromium 159.0.8154.113):
+# - macos-14 was retired on 2026-11-02 and must not be used.
+# - Standard GitHub-hosted macos-15 (Sequoia, arm64) and macos-26 (Tahoe, arm64)
+#   provide 3 vCPU, 7 GB RAM, 14 GB SSD, and a 6-hour job timeout.
+# - Paid larger runner macos-15-xlarge (M2 Pro) provides 5 vCPU, 14 GB RAM,
+#   14 GB SSD, and a 6-hour job timeout.
+# - Measured RiArc Chromium 159 build footprint:
+#     * Source tarball download: ~1.0 GiB
+#     * Source tree + pinned toolchains (excl. out/Riarc): ~13 GiB
+#     * Build output (out/Riarc): ~11 GiB (Chromium.app ~598 MiB)
+#     * Hermetic macOS SDK (~979 MiB) + depot_tools (~608 MiB): ~1.6 GiB
+#     * Total workspace peak: ~27+ GiB (build-sdk.sh enforces RIARC_BUILD_MIN_FREE_GIB=25)
+#     * Unique compile CPU time (.ninja_log): 73.64 core-hours (~24+ h on 3 vCPU,
+#       ~14.7 h on 5 vCPU), plus >7 GB RAM peak during lld linking.
+# - Standard GitHub-hosted macos-15/macos-26 runners fail on disk, RAM, and
+#   the 6-hour timeout. Use a self-hosted Apple Silicon runner (>=32-48 GB RAM,
+#   >=60-100 GiB free disk) for full builds. The github-hosted option is kept
+#   only for theoretical runner validation and --plan checks.
+
+jobs:
+  build-sdk:
+    name: Build, Strip, Package, and Verify SDK
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'github-hosted') && fromJSON('["macos-15"]') || fromJSON('["self-hosted", "macOS", "ARM64"]') }}
+    timeout-minutes: 360
+    outputs:
+      chromium_version: ${{ steps.meta.outputs.chromium_version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      archive_filename: ${{ steps.meta.outputs.archive_filename }}
+      archive_format: ${{ steps.meta.outputs.archive_format }}
+      sdk_digest: ${{ steps.meta.outputs.sdk_digest }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      plan_only: ${{ steps.meta.outputs.plan_only }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Validate host architecture and print runner telemetry
+        env:
+          RUNNER_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'github-hosted') && 'github-hosted' || 'self-hosted' }}
+        run: |
+          set -euo pipefail
+          os_name="$(uname -s)"
+          arch_name="$(uname -m)"
+          if [[ "$os_name" != "Darwin" || "$arch_name" != "arm64" ]]; then
+            echo "::error::Chromium SDK builds require macOS arm64 (got ${os_name}/${arch_name})."
+            exit 1
+          fi
+          mem_bytes="$(sysctl -n hw.memsize)"
+          mem_gib=$((mem_bytes / 1024 / 1024 / 1024))
+          ncpu="$(sysctl -n hw.ncpu)"
+          echo "Runner mode : $RUNNER_MODE"
+          echo "Host        : $(sw_vers -productName) $(sw_vers -productVersion) (${arch_name})"
+          echo "CPU cores   : $ncpu"
+          echo "Memory      : ${mem_gib} GiB"
+          xcodebuild -version
+          df -h "$GITHUB_WORKSPACE"
+          if [[ "$RUNNER_MODE" == "github-hosted" ]]; then
+            echo "::warning::Standard GitHub-hosted macOS runners (3 vCPU, 7 GB RAM, 14 GB SSD, 6h timeout) cannot complete a full Chromium 159 build (~27+ GiB workspace, 73.64 core-hours)."
+          fi
+
+      - name: Resolve SDK version, digest, and output metadata
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.chromium_version || '' }}
+          INPUT_FORMAT: ${{ inputs.archive_format || 'tar.zst' }}
+          INPUT_PLAN_ONLY: ${{ inputs.plan_only && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          chromium_version="$INPUT_VERSION"
+          if [[ -z "$chromium_version" ]]; then
+            chromium_version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["default"])' config/chromium-versions.json)"
+          fi
+          python3 - "$chromium_version" config/chromium-versions.json <<'PY'
+          import json
+          import sys
+          version = sys.argv[1]
+          data = json.load(open(sys.argv[2], encoding="utf-8"))
+          if version not in data["versions"]:
+              sys.stderr.write(
+                  f"Unknown Chromium version {version!r}; available: {', '.join(sorted(data['versions']))}\n"
+              )
+              sys.exit(2)
+          PY
+          if [[ "$INPUT_FORMAT" != "tar.zst" && "$INPUT_FORMAT" != "tar.gz" ]]; then
+            echo "::error::Invalid archive format: $INPUT_FORMAT (expected tar.zst or tar.gz)"
+            exit 2
+          fi
+          sdk_digest="$(python3 scripts/sdk_manifest.py digest --version "$chromium_version" --format "$INPUT_FORMAT")"
+          release_tag="$(python3 scripts/sdk_manifest.py digest --version "$chromium_version" --format "$INPUT_FORMAT" --release-tag)"
+          archive_filename="$(python3 scripts/sdk_manifest.py digest --version "$chromium_version" --format "$INPUT_FORMAT" --filename)"
+          gn_output="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["gnOutput"])' config/chromium-build.json)"
+          artifact_name="riarc-sdk-${release_tag}"
+          echo "Chromium version : $chromium_version"
+          echo "SDK digest       : $sdk_digest"
+          echo "Release tag      : $release_tag"
+          echo "Archive filename : $archive_filename"
+          echo "GN output dir    : $gn_output"
+          {
+            echo "chromium_version=$chromium_version"
+            echo "archive_format=$INPUT_FORMAT"
+            echo "sdk_digest=$sdk_digest"
+            echo "release_tag=$release_tag"
+            echo "archive_filename=$archive_filename"
+            echo "gn_output=$gn_output"
+            echo "artifact_name=$artifact_name"
+            echo "plan_only=$INPUT_PLAN_ONLY"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Reclaim disk space on GitHub-hosted runner
+        if: github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'github-hosted'
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleanup:"
+          df -h "$GITHUB_WORKSPACE"
+          # Best-effort removal of preinstalled ecosystems unused by Chromium arm64 builds.
+          # Standard hosted macos-15 runners still start with ~14 GB SSD allocated, so
+          # this step cannot provide the ~27+ GiB required for a full Chromium 159 compile.
+          sudo rm -rf \
+            /Users/runner/Library/Android \
+            /usr/local/share/dotnet \
+            /usr/local/share/powershell \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/Python \
+            2>/dev/null || true
+          if command -v xcrun >/dev/null 2>&1; then
+            xcrun simctl delete all 2>/dev/null || true
+          fi
+          if command -v brew >/dev/null 2>&1; then
+            brew cleanup --prune=all -s 2>/dev/null || true
+          fi
+          echo "Disk usage after cleanup:"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Verify required build tools
+        env:
+          ARCHIVE_FORMAT: ${{ steps.meta.outputs.archive_format }}
+        run: |
+          set -euo pipefail
+          for tool in python3 clang++ git curl tar; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::Required build tool not found in PATH: $tool"
+              exit 1
+            fi
+          done
+          if ! command -v ninja >/dev/null 2>&1 && [[ ! -x /opt/homebrew/opt/ninja/bin/ninja && ! -x /usr/local/opt/ninja/bin/ninja ]]; then
+            if command -v brew >/dev/null 2>&1; then
+              brew install ninja
+            else
+              echo "::error::ninja not found and Homebrew is unavailable."
+              exit 1
+            fi
+          fi
+          if [[ "$ARCHIVE_FORMAT" == "tar.zst" ]] && ! command -v zstd >/dev/null 2>&1; then
+            if command -v brew >/dev/null 2>&1; then
+              brew install zstd
+            else
+              echo "::error::zstd not found and Homebrew is unavailable."
+              exit 1
+            fi
+          fi
+
+      - name: Ensure depot_tools is available
+        id: depot_tools
+        run: |
+          set -euo pipefail
+          depot_tools_dir="${DEPOT_TOOLS_DIR:-}"
+          if [[ -z "$depot_tools_dir" && -d "$GITHUB_WORKSPACE/engine/depot_tools" ]]; then
+            depot_tools_dir="$GITHUB_WORKSPACE/engine/depot_tools"
+          elif [[ -z "$depot_tools_dir" && -d "${RIARC_ENGINE_ROOT:-}/depot_tools" ]]; then
+            depot_tools_dir="${RIARC_ENGINE_ROOT}/depot_tools"
+          fi
+          if [[ -z "$depot_tools_dir" ]]; then
+            depot_tools_dir="$RUNNER_TEMP/depot_tools"
+            depot_tools_repo="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["bootstrap"]["depotToolsRepository"])' config/toolchain.json)"
+            if [[ ! -d "$depot_tools_dir/.git" ]]; then
+              git clone --depth 1 "$depot_tools_repo" "$depot_tools_dir"
+            fi
+          fi
+          [[ -d "$depot_tools_dir" ]] || {
+            echo "::error::depot_tools directory not found: $depot_tools_dir"
+            exit 1
+          }
+          echo "DEPOT_TOOLS_DIR=$depot_tools_dir" >> "$GITHUB_ENV"
+          echo "Using depot_tools at $depot_tools_dir"
+
+      - name: Resolve or download pinned Chromium source tree
+        id: source
+        env:
+          INPUT_SOURCE_DIR: ${{ inputs.source_dir || '' }}
+          CHROMIUM_VERSION: ${{ steps.meta.outputs.chromium_version }}
+        run: |
+          set -euo pipefail
+          min_free_gib="${RIARC_BUILD_MIN_FREE_GIB:-25}"
+          [[ "$min_free_gib" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::RIARC_BUILD_MIN_FREE_GIB must be a positive integer (got: $min_free_gib)"
+            exit 2
+          }
+          src_dir="${INPUT_SOURCE_DIR:-${RIARC_CHROMIUM_SRC:-}}"
+          if [[ -z "$src_dir" ]]; then
+            if [[ -n "${RIARC_ENGINE_ROOT:-}" && -d "${RIARC_ENGINE_ROOT}/versions/${CHROMIUM_VERSION}/src" ]]; then
+              src_dir="${RIARC_ENGINE_ROOT}/versions/${CHROMIUM_VERSION}/src"
+            elif [[ -d "$GITHUB_WORKSPACE/engine/current/src" ]]; then
+              src_dir="$GITHUB_WORKSPACE/engine/current/src"
+            else
+              engine_base="${RIARC_ENGINE_ROOT:-$RUNNER_TEMP/riarc-engine}"
+              src_dir="${engine_base}/versions/${CHROMIUM_VERSION}/src"
+            fi
+          fi
+
+          if [[ -d "$src_dir" ]] && python3 scripts/verify-source.py "$src_dir" --version "$CHROMIUM_VERSION" >/dev/null 2>&1; then
+            echo "Reusing verified Chromium $CHROMIUM_VERSION source at $src_dir"
+          else
+            version_root="$(dirname "$src_dir")"
+            mkdir -p "$version_root/downloads"
+            avail_kib="$(df -Pk "$version_root" | awk 'NR == 2 {print $4}')"
+            avail_gib=$((avail_kib / 1024 / 1024))
+            if ((avail_kib < min_free_gib * 1024 * 1024)); then
+              echo "::error::Insufficient free disk space at $version_root: ${avail_gib} GiB free, need at least ${min_free_gib} GiB (Chromium 159 requires ~27+ GiB total)."
+              exit 1
+            fi
+            archive_info="$(python3 - "$CHROMIUM_VERSION" config/chromium-versions.json <<'PY'
+          import json
+          import sys
+          version = sys.argv[1]
+          entry = json.load(open(sys.argv[2], encoding="utf-8"))["versions"][version]
+          url = entry.get("sourceArchive", "")
+          sha = entry.get("sourceArchiveSha256", "")
+          if not url or not sha:
+              sys.stderr.write(
+                  f"Chromium {version} is missing sourceArchive or sourceArchiveSha256 in config/chromium-versions.json\n"
+              )
+              sys.exit(2)
+          print(url)
+          print(sha)
+          PY
+            )"
+            archive_url="$(printf '%s\n' "$archive_info" | sed -n '1p')"
+            archive_sha="$(printf '%s\n' "$archive_info" | sed -n '2p')"
+            tarball="$version_root/downloads/$(basename "$archive_url")"
+            if [[ ! -f "$tarball" ]] || [[ "$(shasum -a 256 "$tarball" | awk '{print $1}')" != "$archive_sha" ]]; then
+              echo "Downloading Chromium $CHROMIUM_VERSION source archive..."
+              curl --fail --location --retry 3 --retry-delay 5 --proto '=https' --tlsv1.2 \
+                --continue-at - -o "$tarball.part" "$archive_url"
+              actual_sha="$(shasum -a 256 "$tarball.part" | awk '{print $1}')"
+              if [[ "$actual_sha" != "$archive_sha" ]]; then
+                rm -f "$tarball.part"
+                echo "::error::Chromium source archive SHA-256 mismatch (expected $archive_sha, got $actual_sha)."
+                exit 1
+              fi
+              mv "$tarball.part" "$tarball"
+            fi
+            if [[ -d "$src_dir" ]]; then
+              echo "::error::Existing directory $src_dir failed scripts/verify-source.py; remove or fix it before syncing."
+              exit 1
+            fi
+            extract_stage="$(mktemp -d "$version_root/.extract.XXXXXX")"
+            trap 'rm -rf "$extract_stage"' EXIT
+            echo "Extracting $tarball..."
+            tar -xJf "$tarball" -C "$extract_stage"
+            extracted_root="$extract_stage/chromium-${CHROMIUM_VERSION}"
+            [[ -d "$extracted_root" ]] || {
+              echo "::error::Unexpected tarball layout; expected $extracted_root"
+              exit 1
+            }
+            mv "$extracted_root" "$src_dir"
+            python3 scripts/stamp-source.py "$src_dir" "$tarball" --version "$CHROMIUM_VERSION"
+          fi
+
+          python3 scripts/verify-source.py "$src_dir" --version "$CHROMIUM_VERSION"
+          echo "src_dir=$src_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Build Chromium engine
+        env:
+          SRC_DIR: ${{ steps.source.outputs.src_dir }}
+          CHROMIUM_VERSION: ${{ steps.meta.outputs.chromium_version }}
+          PLAN_ONLY: ${{ steps.meta.outputs.plan_only }}
+        run: |
+          set -euo pipefail
+          # Developer SDK archives must keep is_official_build = false so
+          # --riarc-client works in make smoke, and generate_about_credits = true
+          # so chrome://credits contains real third-party license notices.
+          # Delegate GN bool parsing to sdk_manifest.py (ignores comments and
+          # catches whitespace variants like is_official_build=true).
+          python3 scripts/sdk_manifest.py generate --version "$CHROMIUM_VERSION" --stdout >/dev/null
+          build_cmd=(./scripts/build-sdk.sh --source "$SRC_DIR" --version "$CHROMIUM_VERSION" --engine-only --no-package)
+          if [[ "$PLAN_ONLY" == "true" ]]; then
+            build_cmd+=(--plan)
+          fi
+          "${build_cmd[@]}"
+
+      - name: Strip, package, and emit SDK manifest
+        if: steps.meta.outputs.plan_only != 'true'
+        env:
+          SRC_DIR: ${{ steps.source.outputs.src_dir }}
+          GN_OUTPUT: ${{ steps.meta.outputs.gn_output }}
+          CHROMIUM_VERSION: ${{ steps.meta.outputs.chromium_version }}
+          ARCHIVE_FORMAT: ${{ steps.meta.outputs.archive_format }}
+          URL_TEMPLATE: "https://github.com/${{ github.repository }}/releases/download/{releaseTag}/{filename}"
+        run: |
+          set -euo pipefail
+          engine_app="$SRC_DIR/$GN_OUTPUT/Chromium.app"
+          if [[ ! -d "$engine_app" ]]; then
+            echo "::error::Expected engine bundle not found: $engine_app"
+            exit 1
+          fi
+          rm -rf build/sdk-dist
+          ./scripts/package-sdk.sh \
+            --engine "$engine_app" \
+            --output-dir build/sdk-dist \
+            --version "$CHROMIUM_VERSION" \
+            --format "$ARCHIVE_FORMAT" \
+            --url-template "$URL_TEMPLATE" \
+            --chromium-src "$SRC_DIR" \
+            --sign-identity "-"
+          ls -lh build/sdk-dist
+
+      - name: Smoke-verify packaged SDK archive independently of engine tree
+        if: steps.meta.outputs.plan_only != 'true'
+        env:
+          ARCHIVE_FILENAME: ${{ steps.meta.outputs.archive_filename }}
+        run: |
+          set -euo pipefail
+          rm -rf build/Chromium.app build/.Chromium.app.riarc-sdk.json
+          ./scripts/fetch-sdk.sh \
+            --manifest build/sdk-dist/sdk-manifest.json \
+            --archive "build/sdk-dist/$ARCHIVE_FILENAME" \
+            --output build/Chromium.app \
+            --force
+          ./scripts/fetch-sdk.sh \
+            --verify-only \
+            --manifest build/sdk-dist/sdk-manifest.json \
+            --output build/Chromium.app
+          RIARC_CHROMIUM_APP="$PWD/build/Chromium.app" make client
+          RIARC_CHROMIUM_APP="$PWD/build/Chromium.app" make smoke
+
+      - name: Upload SDK distribution artifact
+        if: steps.meta.outputs.plan_only != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: |
+            build/sdk-dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload SDK smoke report
+        if: always() && steps.meta.outputs.plan_only != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sdk-smoke-report-${{ github.run_id }}
+          path: build/smoke.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  publish-sdk:
+    name: Publish Prebuilt SDK Release
+    needs: build-sdk
+    if: ${{ needs.build-sdk.outputs.plan_only != 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - name: Download packaged SDK artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build-sdk.outputs.artifact_name }}
+          path: sdk-dist
+
+      - name: Verify archive checksum and manifest consistency
+        env:
+          ARCHIVE_FILENAME: ${{ needs.build-sdk.outputs.archive_filename }}
+          EXPECTED_DIGEST: ${{ needs.build-sdk.outputs.sdk_digest }}
+          EXPECTED_TAG: ${{ needs.build-sdk.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          cd sdk-dist
+          sha256sum -c "${ARCHIVE_FILENAME}.sha256"
+          python3 - "$EXPECTED_DIGEST" "$EXPECTED_TAG" "$ARCHIVE_FILENAME" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+
+          expected_digest, expected_tag, archive_name = sys.argv[1:4]
+          manifest = json.loads(Path("sdk-manifest.json").read_text(encoding="utf-8"))
+          if manifest.get("sdkDigest") != expected_digest:
+              raise SystemExit(f"Manifest sdkDigest mismatch: {manifest.get('sdkDigest')} != {expected_digest}")
+          archive = manifest.get("archive", {})
+          if archive.get("releaseTag") != expected_tag:
+              raise SystemExit(f"Manifest releaseTag mismatch: {archive.get('releaseTag')} != {expected_tag}")
+          if archive.get("filename") != archive_name:
+              raise SystemExit(f"Manifest filename mismatch: {archive.get('filename')} != {archive_name}")
+          digest = hashlib.sha256(Path(archive_name).read_bytes()).hexdigest()
+          if archive.get("sha256") != digest:
+              raise SystemExit(f"Manifest sha256 mismatch: {archive.get('sha256')} != {digest}")
+          if manifest.get("isOfficialBuild") is not False:
+              raise SystemExit("Refusing to publish developer SDK with isOfficialBuild != false")
+          print(f"Verified {archive_name} ({digest})")
+          PY
+
+      - name: Create or update GitHub Release for SDK
+        uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
+        with:
+          tag_name: ${{ needs.build-sdk.outputs.release_tag }}
+          name: "Prebuilt Chromium SDK ${{ needs.build-sdk.outputs.chromium_version }} (${{ needs.build-sdk.outputs.release_tag }})"
+          prerelease: true
+          make_latest: "false"
+          body: |
+            Prebuilt macOS arm64 developer Chromium SDK archive for RiArc.
+
+            - Chromium version: `${{ needs.build-sdk.outputs.chromium_version }}`
+            - SDK digest: `${{ needs.build-sdk.outputs.sdk_digest }}`
+            - Archive: `${{ needs.build-sdk.outputs.archive_filename }}`
+            - Build mode: `is_official_build = false` (supports `--riarc-client` for `make smoke`)
+
+            Download `sdk-manifest.json` from this release to update `config/sdk-manifest.json` in a pull request.
+          files: |
+            sdk-dist/${{ needs.build-sdk.outputs.archive_filename }}
+            sdk-dist/${{ needs.build-sdk.outputs.archive_filename }}.sha256
+            sdk-dist/sdk-manifest.json
+
+      - name: Write job summary
+        env:
+          RELEASE_TAG: ${{ needs.build-sdk.outputs.release_tag }}
+          ARCHIVE_FILENAME: ${{ needs.build-sdk.outputs.archive_filename }}
+          SDK_DIGEST: ${{ needs.build-sdk.outputs.sdk_digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Published Prebuilt Chromium SDK"
+            echo "- Release tag: \`$RELEASE_TAG\`"
+            echo "- Archive: \`$ARCHIVE_FILENAME\`"
+            echo "- Digest: \`$SDK_DIGEST\`"
+            echo ""
+            echo "Update \`config/sdk-manifest.json\` with the published \`sdk-manifest.json\` asset so contributor PR CI uses this SDK."
+          } >> "$GITHUB_STEP_SUMMARY"

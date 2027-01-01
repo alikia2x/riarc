@@ -1,0 +1,599 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: "Release short version (CFBundleShortVersionString, e.g. 1.0.0)"
+        required: true
+        type: string
+      bundle_version:
+        description: "Monotonic build version (CFBundleVersion, e.g. 100); empty uses run number"
+        required: false
+        type: string
+        default: ""
+      channel:
+        description: "Update channel for Sparkle appcast and GitHub prerelease flag"
+        required: false
+        type: choice
+        default: stable
+        options:
+          - stable
+          - beta
+          - nightly
+      update_feed_url:
+        description: "Optional override for SUFeedURL (HTTPS); defaults to repo var RIARC_UPDATE_FEED_URL"
+        required: false
+        type: string
+        default: ""
+      create_dmg:
+        description: "Also build, sign, notarize, staple, and verify a DMG installer"
+        required: false
+        type: boolean
+        default: true
+      dry_run:
+        description: "Build, sign, notarize, and verify without publishing a GitHub Release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-and-sign:
+    name: Build, Sign, Notarize, and Verify Release
+    # Runs on macos-15 (arm64: 3 vCPU, 7 GB RAM, 14 GB SSD, 6h timeout).
+    # Consumes the prebuilt Chromium SDK (~170-200 MiB compressed) instead of compiling Chromium.
+    runs-on: macos-15
+    timeout-minutes: 90
+    outputs:
+      tag_name: ${{ steps.version.outputs.tag_name }}
+      app_version: ${{ steps.version.outputs.app_version }}
+      bundle_version: ${{ steps.version.outputs.bundle_version }}
+      channel: ${{ steps.version.outputs.channel }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      archive_base: ${{ steps.version.outputs.archive_base }}
+      artifact_name: ${{ steps.version.outputs.artifact_name }}
+      dry_run: ${{ steps.version.outputs.dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Resolve release version and validate inputs
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_APP_VERSION: ${{ inputs.app_version || '' }}
+          INPUT_BUNDLE_VERSION: ${{ inputs.bundle_version || '' }}
+          INPUT_CHANNEL: ${{ inputs.channel || '' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag_name="$REF_NAME"
+            app_version="${tag_name#v}"
+            if [[ -z "$INPUT_CHANNEL" ]]; then
+              if [[ "$app_version" == *-* ]]; then
+                channel="beta"
+              else
+                channel="stable"
+              fi
+            else
+              channel="$INPUT_CHANNEL"
+            fi
+          else
+            app_version="${INPUT_APP_VERSION#v}"
+            tag_name="v${app_version}"
+            channel="${INPUT_CHANNEL:-stable}"
+          fi
+
+          if [[ ! "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "::error::Invalid app_version '$app_version'. Expected semantic version such as 1.0.0 or 1.0.0-beta.1."
+            exit 2
+          fi
+
+          bundle_version="${INPUT_BUNDLE_VERSION:-$RUN_NUMBER}"
+          if [[ ! "$bundle_version" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Invalid bundle_version '$bundle_version'. Expected numeric CFBundleVersion."
+            exit 2
+          fi
+
+          case "$channel" in
+            stable|beta|nightly) ;;
+            *)
+              echo "::error::Invalid channel '$channel' (expected stable, beta, or nightly)."
+              exit 2
+              ;;
+          esac
+
+          is_prerelease="false"
+          if [[ "$channel" != "stable" || "$app_version" == *-* ]]; then
+            is_prerelease="true"
+          fi
+
+          archive_base="RiArc-${app_version}-macos-arm64"
+          artifact_name="riarc-release-${app_version}-b${bundle_version}"
+          echo "Tag name       : $tag_name"
+          echo "App version    : $app_version"
+          echo "Bundle version : $bundle_version"
+          echo "Channel        : $channel (prerelease=$is_prerelease)"
+          echo "Archive base   : $archive_base"
+          {
+            echo "tag_name=$tag_name"
+            echo "app_version=$app_version"
+            echo "bundle_version=$bundle_version"
+            echo "channel=$channel"
+            echo "is_prerelease=$is_prerelease"
+            echo "archive_base=$archive_base"
+            echo "artifact_name=$artifact_name"
+            echo "dry_run=$INPUT_DRY_RUN"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify required signing and notarization secrets
+        env:
+          HAS_CERT_P12: ${{ secrets.MACOS_DEVELOPER_ID_CERT_P12 != '' }}
+          HAS_CERT_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERT_PASSWORD != '' }}
+          HAS_NOTARY_KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 != '' }}
+          HAS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID != '' }}
+          HAS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID != '' }}
+          HAS_UPDATE_PUBKEY: ${{ vars.RIARC_UPDATE_PUBLIC_KEY != '' }}
+          HAS_UPDATE_PRIVKEY: ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY_PEM != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ "$HAS_CERT_P12" == "true" ]] || missing+=("MACOS_DEVELOPER_ID_CERT_P12")
+          [[ "$HAS_CERT_PASSWORD" == "true" ]] || missing+=("MACOS_DEVELOPER_ID_CERT_PASSWORD")
+          [[ "$HAS_NOTARY_KEY_P8" == "true" ]] || missing+=("MACOS_NOTARY_KEY_P8")
+          [[ "$HAS_NOTARY_KEY_ID" == "true" ]] || missing+=("MACOS_NOTARY_KEY_ID")
+          [[ "$HAS_NOTARY_ISSUER_ID" == "true" ]] || missing+=("MACOS_NOTARY_ISSUER_ID")
+          if ((${#missing[@]} > 0)); then
+            echo "::error::Missing required GitHub Secrets for Developer ID signing and notarization: ${missing[*]}"
+            exit 1
+          fi
+          if [[ "$HAS_UPDATE_PUBKEY" == "true" && "$HAS_UPDATE_PRIVKEY" != "true" ]]; then
+            echo "::error::RIARC_UPDATE_PUBLIC_KEY variable is configured, but SPARKLE_ED25519_PRIVATE_KEY_PEM secret is missing."
+            exit 1
+          fi
+
+      - name: Verify SDK manifest and resolve cache metadata
+        id: sdk_meta
+        run: |
+          set -euo pipefail
+          if [[ ! -f config/sdk-manifest.json ]]; then
+            echo "::error::Missing config/sdk-manifest.json. Publish and commit the SDK manifest before cutting a release."
+            exit 1
+          fi
+          if ! python3 scripts/sdk_manifest.py verify --manifest config/sdk-manifest.json --require-archive; then
+            echo "::error::config/sdk-manifest.json failed verification or is missing finalized archive metadata (sha256/sizeBytes). Publish the SDK archive via .github/workflows/build-sdk.yml and commit the finalized manifest."
+            exit 1
+          fi
+          cache_key="$(python3 scripts/sdk_manifest.py digest --cache-key)"
+          chromium_version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["chromiumVersion"])' config/sdk-manifest.json)"
+          archive_format="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["archive"]["format"])' config/sdk-manifest.json)"
+          {
+            echo "cache_key=$cache_key"
+            echo "chromium_version=$chromium_version"
+            echo "archive_format=$archive_format"
+            echo "cache_dir=${HOME}/Library/Caches/RiArc/sdk"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Ensure zstd is installed for .tar.zst SDK archives
+        if: steps.sdk_meta.outputs.archive_format == 'tar.zst'
+        run: |
+          set -euo pipefail
+          if ! command -v zstd >/dev/null 2>&1; then
+            brew install zstd
+          fi
+
+      - name: Restore prebuilt Chromium SDK archive cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.sdk_meta.outputs.cache_dir }}
+          key: riarc-sdk-macos-arm64-${{ steps.sdk_meta.outputs.cache_key }}-${{ hashFiles('config/sdk-manifest.json') }}
+
+      - name: Fetch, verify, and install prebuilt Chromium SDK
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SDK_CACHE_DIR: ${{ steps.sdk_meta.outputs.cache_dir }}
+        run: |
+          set -euo pipefail
+          ./scripts/fetch-sdk.sh \
+            --manifest config/sdk-manifest.json \
+            --cache-dir "$SDK_CACHE_DIR" \
+            --output build/Chromium.app \
+            --auth-token-env GITHUB_TOKEN
+          ./scripts/fetch-sdk.sh \
+            --verify-only \
+            --manifest config/sdk-manifest.json \
+            --output build/Chromium.app
+
+      - name: Import Developer ID certificate and notarytool credentials into ephemeral keychain
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_DEVELOPER_ID_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERT_PASSWORD }}
+          REQUESTED_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY || '' }}
+          NOTARY_KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          keychain_path="$RUNNER_TEMP/riarc-signing.keychain-db"
+          orig_keychains_file="$RUNNER_TEMP/riarc-orig-keychains.txt"
+          cert_path="$RUNNER_TEMP/riarc-dev-id.p12"
+          notary_key_path="$RUNNER_TEMP/riarc-notary-key.p8"
+          notary_profile="riarc-release-notary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          keychain_password="$(openssl rand -base64 32)"
+          echo "::add-mask::$keychain_password"
+
+          # Persist paths early so the always() cleanup step removes them on any failure.
+          {
+            echo "RIARC_CI_KEYCHAIN_PATH=$keychain_path"
+            echo "RIARC_CI_ORIG_KEYCHAINS_FILE=$orig_keychains_file"
+            echo "RIARC_CI_CERT_PATH=$cert_path"
+            echo "RIARC_CI_NOTARY_KEY_PATH=$notary_key_path"
+            echo "RIARC_CI_NOTARY_PROFILE=$notary_profile"
+          } >> "$GITHUB_ENV"
+
+          # Save existing user keychain search list before prepending the temp keychain.
+          security list-keychains -d user > "$orig_keychains_file"
+
+          security create-keychain -p "$keychain_password" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$keychain_password" "$keychain_path"
+
+          printf '%s' "$CERT_P12_B64" | base64 --decode > "$cert_path"
+          security import "$cert_path" \
+            -k "$keychain_path" \
+            -P "$CERT_PASSWORD" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security \
+            -T /usr/bin/productsign
+          rm -f "$cert_path"
+
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" \
+            "$keychain_path"
+
+          # Prepend the temp keychain without discarding system/user search entries.
+          existing_keychains=()
+          while IFS= read -r line; do
+            trimmed="$(echo "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+            if [[ -n "$trimmed" && "$trimmed" != "$keychain_path" ]]; then
+              existing_keychains+=("$trimmed")
+            fi
+          done < "$orig_keychains_file"
+          security list-keychains -d user -s "$keychain_path" "${existing_keychains[@]}"
+
+          # Select and validate a single Developer ID Application identity in the temp keychain.
+          signing_sha1="$(python3 - "$keychain_path" "$REQUESTED_IDENTITY" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          keychain_path, requested = sys.argv[1], sys.argv[2].strip()
+          proc = subprocess.run(
+              ["security", "find-identity", "-v", "-p", "codesigning", keychain_path],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          pattern = re.compile(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"\s*$')
+          matches = {}
+          for line in proc.stdout.splitlines():
+              m = pattern.match(line)
+              if not m:
+                  continue
+              sha1, name = m.group(1).upper(), m.group(2)
+              if not name.startswith("Developer ID Application:"):
+                  continue
+              if requested and requested.upper() != sha1 and requested != name:
+                  continue
+              matches[sha1] = name
+
+          if not matches:
+              sys.stderr.write(
+                  "No valid 'Developer ID Application:' signing identity found in the imported certificate.\n"
+              )
+              sys.exit(2)
+          if len(matches) > 1:
+              sys.stderr.write(
+                  "Multiple 'Developer ID Application:' identities found; set repository variable MACOS_SIGNING_IDENTITY to the exact 40-character SHA-1.\n"
+              )
+              sys.exit(2)
+          print(next(iter(matches.keys())))
+          PY
+          )"
+          echo "RIARC_CI_SIGNING_SHA1=$signing_sha1" >> "$GITHUB_ENV"
+
+          # Store App Store Connect API credentials inside the ephemeral keychain.
+          printf '%s\n' "$NOTARY_KEY_P8" > "$notary_key_path"
+          chmod 600 "$notary_key_path"
+          env -u SDKROOT xcrun notarytool store-credentials "$notary_profile" \
+            --key "$notary_key_path" \
+            --key-id "$NOTARY_KEY_ID" \
+            --issuer "$NOTARY_ISSUER_ID" \
+            --keychain "$keychain_path"
+          rm -f "$notary_key_path"
+
+      - name: Build, sign, notarize, staple, and spctl-verify RiArc.app
+        env:
+          RIARC_SIGN_MODE: release
+          RIARC_LOCAL_CONFIG: ""
+          RIARC_CHROMIUM_APP: ${{ github.workspace }}/build/Chromium.app
+          RIARC_CODESIGN_IDENTITY: ${{ env.RIARC_CI_SIGNING_SHA1 }}
+          RIARC_CODESIGN_KEYCHAIN: ${{ env.RIARC_CI_KEYCHAIN_PATH }}
+          RIARC_NOTARY_PROFILE: ${{ env.RIARC_CI_NOTARY_PROFILE }}
+          RIARC_NOTARY_KEYCHAIN: ${{ env.RIARC_CI_KEYCHAIN_PATH }}
+          RIARC_MACOS_DEPLOYMENT_TARGET: ${{ vars.RIARC_MACOS_MIN_VERSION || '14.0' }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          BUNDLE_VERSION: ${{ steps.version.outputs.bundle_version }}
+          BUNDLE_ID: ${{ vars.RIARC_APP_BUNDLE_ID || 'com.riarc.browser' }}
+          DISPLAY_NAME: ${{ vars.RIARC_APP_NAME || 'RiArc' }}
+          APP_ICON: ${{ vars.RIARC_APP_ICON || '' }}
+          UPDATE_FEED_URL: ${{ inputs.update_feed_url || vars.RIARC_UPDATE_FEED_URL || '' }}
+          UPDATE_PUBLIC_KEY: ${{ vars.RIARC_UPDATE_PUBLIC_KEY || '' }}
+        run: |
+          set -euo pipefail
+          pkg_args=(
+            --output "$PWD/build/Riarc.app"
+            --bundle-id "$BUNDLE_ID"
+            --name "$DISPLAY_NAME"
+            --app-version "$APP_VERSION"
+            --bundle-version "$BUNDLE_VERSION"
+            --clean
+            --notarize
+            --notary-profile "$RIARC_NOTARY_PROFILE"
+            --notary-keychain "$RIARC_NOTARY_KEYCHAIN"
+            --spctl
+          )
+          if [[ -n "$APP_ICON" ]]; then
+            if [[ ! -f "$APP_ICON" ]]; then
+              echo "::error::RIARC_APP_ICON path does not exist: $APP_ICON"
+              exit 2
+            fi
+            pkg_args+=(--icon "$APP_ICON")
+          fi
+          if [[ -n "$UPDATE_FEED_URL" ]]; then
+            pkg_args+=(--update-feed-url "$UPDATE_FEED_URL")
+          fi
+          if [[ -n "$UPDATE_PUBLIC_KEY" ]]; then
+            pkg_args+=(--update-public-key "$UPDATE_PUBLIC_KEY")
+          fi
+
+          ./scripts/package-app.sh "${pkg_args[@]}"
+
+          # Confirm the final shipped bundle signature, stapled ticket, and Gatekeeper status.
+          codesign --verify --deep --strict --verbose=2 build/Riarc.app
+          env -u SDKROOT xcrun stapler validate -v build/Riarc.app
+          spctl --assess --type execute --verbose=4 build/Riarc.app
+
+      - name: Package release ZIP, optional notarized DMG, and dSYM archive
+        env:
+          ARCHIVE_BASE: ${{ steps.version.outputs.archive_base }}
+          DISPLAY_NAME: ${{ vars.RIARC_APP_NAME || 'RiArc' }}
+          CREATE_DMG: ${{ github.event_name != 'workflow_dispatch' && 'true' || (inputs.create_dmg && 'true' || 'false') }}
+          SIGNING_SHA1: ${{ env.RIARC_CI_SIGNING_SHA1 }}
+          KEYCHAIN_PATH: ${{ env.RIARC_CI_KEYCHAIN_PATH }}
+          NOTARY_PROFILE: ${{ env.RIARC_CI_NOTARY_PROFILE }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+
+          # Zip after stapling so the offline notarization ticket is preserved inside Riarc.app.
+          zip_name="${ARCHIVE_BASE}.zip"
+          ditto -c -k --keepParent build/Riarc.app "dist/$zip_name"
+          (cd dist && shasum -a 256 "$zip_name" > "${zip_name}.sha256")
+
+          if [[ "$CREATE_DMG" == "true" ]]; then
+            dmg_name="${ARCHIVE_BASE}.dmg"
+            dmg_stage="$(mktemp -d "$RUNNER_TEMP/riarc-dmg.XXXXXX")"
+            ditto build/Riarc.app "$dmg_stage/${DISPLAY_NAME}.app"
+            ln -s /Applications "$dmg_stage/Applications"
+            hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$dmg_stage" -ov -format UDZO "dist/$dmg_name"
+            rm -rf "$dmg_stage"
+
+            codesign --force --sign "$SIGNING_SHA1" --keychain "$KEYCHAIN_PATH" --timestamp "dist/$dmg_name"
+            dmg_submit_json="$(env -u SDKROOT xcrun notarytool submit "dist/$dmg_name" \
+              --keychain-profile "$NOTARY_PROFILE" \
+              --keychain "$KEYCHAIN_PATH" \
+              --wait \
+              --output-format json)"
+            python3 - "$dmg_submit_json" <<'PY'
+          import json
+          import sys
+          data = json.loads(sys.argv[1])
+          status = str(data.get("status", ""))
+          if status != "Accepted":
+              raise SystemExit(
+                  f"DMG notarization failed with status={status!r} (id={data.get('id', 'unknown')}): {data.get('message', '')}"
+              )
+          PY
+            env -u SDKROOT xcrun stapler staple -v "dist/$dmg_name"
+            env -u SDKROOT xcrun stapler validate -v "dist/$dmg_name"
+            spctl --assess --type open --context context:primary-signature --verbose=4 "dist/$dmg_name"
+            (cd dist && shasum -a 256 "$dmg_name" > "${dmg_name}.sha256")
+          fi
+
+          if [[ -d build/RiArc.dSYM ]]; then
+            dsym_name="${ARCHIVE_BASE}.dSYM.zip"
+            ditto -c -k --keepParent build/RiArc.dSYM "dist/$dsym_name"
+            (cd dist && shasum -a 256 "$dsym_name" > "${dsym_name}.sha256")
+          fi
+
+          ls -lh dist
+
+      - name: Generate Sparkle appcast XML
+        env:
+          ARCHIVE_BASE: ${{ steps.version.outputs.archive_base }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          BUNDLE_VERSION: ${{ steps.version.outputs.bundle_version }}
+          CHANNEL: ${{ steps.version.outputs.channel }}
+          CHROMIUM_VERSION: ${{ steps.sdk_meta.outputs.chromium_version }}
+          MIN_MACOS_VERSION: ${{ vars.RIARC_MACOS_MIN_VERSION || '14.0' }}
+          DOWNLOAD_BASE_URL: ${{ vars.RIARC_RELEASE_DOWNLOAD_BASE_URL || '' }}
+          EXISTING_FEED_URL: ${{ inputs.update_feed_url || vars.RIARC_UPDATE_FEED_URL || '' }}
+          ED_PRIVATE_KEY_PEM: ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY_PEM || '' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          zip_name="${ARCHIVE_BASE}.zip"
+          if [[ -n "$DOWNLOAD_BASE_URL" ]]; then
+            download_url="${DOWNLOAD_BASE_URL%/}/${TAG_NAME}/${zip_name}"
+          else
+            download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/${zip_name}"
+          fi
+
+          appcast_args=(
+            --archive "dist/$zip_name"
+            --url "$download_url"
+            --version "$BUNDLE_VERSION"
+            --short-version "$APP_VERSION"
+            --chromium-version "$CHROMIUM_VERSION"
+            --min-system-version "$MIN_MACOS_VERSION"
+            --channel "$CHANNEL"
+            --mime-type "application/zip"
+            --output "dist/appcast.xml"
+          )
+
+          existing_feed="$RUNNER_TEMP/riarc-existing-appcast.xml"
+          if [[ -n "$EXISTING_FEED_URL" ]]; then
+            http_status="$(curl --silent --show-error --location --proto '=https' --tlsv1.2 \
+              --output "$existing_feed" --write-out '%{http_code}' "$EXISTING_FEED_URL" || true)"
+            if [[ "$http_status" == "200" ]]; then
+              appcast_args+=(--existing "$existing_feed")
+            elif [[ "$http_status" == "404" ]]; then
+              echo "No existing appcast found at $EXISTING_FEED_URL (HTTP 404); creating a new feed."
+              rm -f "$existing_feed"
+            else
+              rm -f "$existing_feed"
+              echo "::error::Failed to fetch existing appcast from $EXISTING_FEED_URL (HTTP $http_status)."
+              exit 1
+            fi
+          fi
+
+          ed_key_path="$RUNNER_TEMP/riarc-sparkle-ed25519.pem"
+          echo "RIARC_CI_ED_KEY_PATH=$ed_key_path" >> "$GITHUB_ENV"
+          if [[ -n "$ED_PRIVATE_KEY_PEM" ]]; then
+            printf '%s\n' "$ED_PRIVATE_KEY_PEM" > "$ed_key_path"
+            chmod 600 "$ed_key_path"
+            appcast_args+=(--ed-private-key "$ed_key_path")
+          fi
+
+          python3 scripts/generate-appcast.py "${appcast_args[@]}"
+          rm -f "$ed_key_path" "$existing_feed"
+
+      - name: Clean up signing credentials and ephemeral keychain
+        if: always()
+        run: |
+          set +e
+          if [[ -n "${RIARC_CI_ORIG_KEYCHAINS_FILE:-}" && -f "$RIARC_CI_ORIG_KEYCHAINS_FILE" ]]; then
+            orig_list=()
+            while IFS= read -r line; do
+              trimmed="$(echo "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+              if [[ -n "$trimmed" ]]; then
+                orig_list+=("$trimmed")
+              fi
+            done < "$RIARC_CI_ORIG_KEYCHAINS_FILE"
+            if ((${#orig_list[@]} > 0)); then
+              security list-keychains -d user -s "${orig_list[@]}" >/dev/null 2>&1
+            fi
+            rm -f "$RIARC_CI_ORIG_KEYCHAINS_FILE"
+          fi
+          if [[ -n "${RIARC_CI_KEYCHAIN_PATH:-}" && -f "$RIARC_CI_KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$RIARC_CI_KEYCHAIN_PATH" >/dev/null 2>&1
+          fi
+          for secret_file in \
+            "${RIARC_CI_CERT_PATH:-}" \
+            "${RIARC_CI_NOTARY_KEY_PATH:-}" \
+            "${RIARC_CI_ED_KEY_PATH:-}" \
+            "$RUNNER_TEMP/riarc-existing-appcast.xml"; do
+            if [[ -n "$secret_file" && -f "$secret_file" ]]; then
+              rm -P "$secret_file" 2>/dev/null || rm -f "$secret_file"
+            fi
+          done
+
+      - name: Upload release distribution artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.version.outputs.artifact_name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish GitHub Release
+    needs: build-and-sign
+    if: ${{ needs.build-and-sign.outputs.dry_run != 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - name: Download release distribution artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build-and-sign.outputs.artifact_name }}
+          path: dist
+
+      - name: Verify release artifact checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          checksum_files=(*.sha256)
+          if ((${#checksum_files[@]} == 0)); then
+            echo "::error::No .sha256 checksum files found in dist/."
+            exit 1
+          fi
+          for file in "${checksum_files[@]}"; do
+            sha256sum -c "$file"
+          done
+          test -f appcast.xml
+
+      - name: Publish GitHub Release and upload assets
+        uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
+        with:
+          tag_name: ${{ needs.build-and-sign.outputs.tag_name }}
+          name: "RiArc ${{ needs.build-and-sign.outputs.app_version }}"
+          prerelease: ${{ needs.build-and-sign.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/*
+
+      - name: Write release summary
+        env:
+          TAG_NAME: ${{ needs.build-and-sign.outputs.tag_name }}
+          APP_VERSION: ${{ needs.build-and-sign.outputs.app_version }}
+          BUNDLE_VERSION: ${{ needs.build-and-sign.outputs.bundle_version }}
+          CHANNEL: ${{ needs.build-and-sign.outputs.channel }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Published RiArc Release"
+            echo "- Tag: \`$TAG_NAME\`"
+            echo "- Version: \`$APP_VERSION\` (build \`$BUNDLE_VERSION\`)"
+            echo "- Channel: \`$CHANNEL\`"
+            echo "- Assets: signed, notarized, stapled, and spctl-verified archives + \`appcast.xml\`"
+          } >> "$GITHUB_STEP_SUMMARY"
