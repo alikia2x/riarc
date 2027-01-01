@@ -354,8 +354,9 @@ jobs:
           UPDATE_PUBLIC_KEY: ${{ vars.RIARC_UPDATE_PUBLIC_KEY || '' }}
         run: |
           set -euo pipefail
+          app_bundle="$PWD/build/${DISPLAY_NAME}.app"
           pkg_args=(
-            --output "$PWD/build/Riarc.app"
+            --output "$app_bundle"
             --bundle-id "$BUNDLE_ID"
             --name "$DISPLAY_NAME"
             --app-version "$APP_VERSION"
@@ -383,9 +384,9 @@ jobs:
           ./scripts/package-app.sh "${pkg_args[@]}"
 
           # Confirm the final shipped bundle signature, stapled ticket, and Gatekeeper status.
-          codesign --verify --deep --strict --verbose=2 build/Riarc.app
-          env -u SDKROOT xcrun stapler validate -v build/Riarc.app
-          spctl --assess --type execute --verbose=4 build/Riarc.app
+          codesign --verify --deep --strict --verbose=2 "$app_bundle"
+          env -u SDKROOT xcrun stapler validate -v "$app_bundle"
+          spctl --assess --type execute --verbose=4 "$app_bundle"
 
       - name: Package release ZIP, optional notarized DMG, and dSYM archive
         env:
@@ -399,16 +400,17 @@ jobs:
           set -euo pipefail
           rm -rf dist
           mkdir -p dist
+          app_bundle="build/${DISPLAY_NAME}.app"
 
-          # Zip after stapling so the offline notarization ticket is preserved inside Riarc.app.
+          # Zip after stapling so the offline notarization ticket is preserved inside RiArc.app.
           zip_name="${ARCHIVE_BASE}.zip"
-          ditto -c -k --keepParent build/Riarc.app "dist/$zip_name"
+          ditto -c -k --keepParent "$app_bundle" "dist/$zip_name"
           (cd dist && shasum -a 256 "$zip_name" > "${zip_name}.sha256")
 
           if [[ "$CREATE_DMG" == "true" ]]; then
             dmg_name="${ARCHIVE_BASE}.dmg"
             dmg_stage="$(mktemp -d "$RUNNER_TEMP/riarc-dmg.XXXXXX")"
-            ditto build/Riarc.app "$dmg_stage/${DISPLAY_NAME}.app"
+            ditto "$app_bundle" "$dmg_stage/${DISPLAY_NAME}.app"
             ln -s /Applications "$dmg_stage/Applications"
             hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$dmg_stage" -ov -format UDZO "dist/$dmg_name"
             rm -rf "$dmg_stage"
@@ -578,6 +580,7 @@ jobs:
           tag_name: ${{ needs.build-and-sign.outputs.tag_name }}
           name: "RiArc ${{ needs.build-and-sign.outputs.app_version }}"
           prerelease: ${{ needs.build-and-sign.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.build-and-sign.outputs.is_prerelease == 'false' && 'true' || 'false' }}
           generate_release_notes: true
           files: |
             dist/*

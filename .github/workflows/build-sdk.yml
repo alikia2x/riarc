@@ -42,10 +42,10 @@ on:
         description: "SDK archive compression format"
         required: false
         type: choice
-        default: tar.zst
+        default: tar.gz
         options:
-          - tar.zst
           - tar.gz
+          - tar.zst
       source_dir:
         description: "Optional pre-synced Chromium src directory override on self-hosted runners"
         required: false
@@ -139,7 +139,7 @@ jobs:
         id: meta
         env:
           INPUT_VERSION: ${{ inputs.chromium_version || '' }}
-          INPUT_FORMAT: ${{ inputs.archive_format || 'tar.zst' }}
+          INPUT_FORMAT: ${{ inputs.archive_format || 'tar.gz' }}
           INPUT_PLAN_ONLY: ${{ inputs.plan_only && 'true' || 'false' }}
         run: |
           set -euo pipefail
@@ -239,7 +239,7 @@ jobs:
             fi
           fi
 
-      - name: Ensure depot_tools is available
+      - name: Ensure depot_tools and persistent SDK paths are configured
         id: depot_tools
         run: |
           set -euo pipefail
@@ -262,6 +262,10 @@ jobs:
           }
           echo "DEPOT_TOOLS_DIR=$depot_tools_dir" >> "$GITHUB_ENV"
           echo "Using depot_tools at $depot_tools_dir"
+          if [[ -z "${RIARC_HERMETIC_SDK_PATH:-}" && -n "${RIARC_ENGINE_ROOT:-}" ]]; then
+            echo "RIARC_HERMETIC_SDK_PATH=${RIARC_ENGINE_ROOT}/sdk/MacOSX.sdk" >> "$GITHUB_ENV"
+            echo "Using hermetic macOS SDK at ${RIARC_ENGINE_ROOT}/sdk/MacOSX.sdk"
+          fi
 
       - name: Resolve or download pinned Chromium source tree
         id: source
@@ -347,6 +351,57 @@ jobs:
           fi
 
           python3 scripts/verify-source.py "$src_dir" --version "$CHROMIUM_VERSION"
+          if [[ -f "$src_dir/.riarc-patches.json" ]]; then
+            python3 - "$src_dir" "$CHROMIUM_VERSION" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+
+          src_dir = Path(sys.argv[1])
+          version = sys.argv[2]
+          milestone = version.split(".", 1)[0]
+          patch_dir = None
+          for candidate in (Path("patches/chromium") / version, Path("patches/chromium") / milestone):
+              if candidate.is_dir():
+                  patch_dir = candidate
+                  break
+          if patch_dir is None:
+              raise SystemExit(f"No patch directory found for Chromium {version}")
+
+          marker = json.loads((src_dir / ".riarc-patches.json").read_text(encoding="utf-8"))
+          recorded_version = marker.get("version")
+          recorded = {
+              entry["name"]: entry["sha256"]
+              for entry in marker.get("patches", [])
+              if isinstance(entry, dict) and "name" in entry and "sha256" in entry
+          }
+          expected = {
+              p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+              for p in sorted(patch_dir.glob("*.patch"))
+              if p.is_file()
+          }
+          drifted = []
+          if recorded_version != version:
+              drifted.append(f"marker version {recorded_version!r} != {version!r}")
+          for name in sorted(set(recorded) | set(expected)):
+              if name not in recorded:
+                  drifted.append(f"added: {name}")
+              elif name not in expected:
+                  drifted.append(f"removed: {name}")
+              elif recorded[name] != expected[name]:
+                  drifted.append(f"modified: {name}")
+          if drifted:
+              details = ", ".join(drifted)
+              raise SystemExit(
+                  f"Reused source tree at {src_dir} has drifted patches vs {patch_dir} ({details}). "
+                  "scripts/apply-patches.sh cannot upgrade modified patches in place; restore the "
+                  "affected upstream files from the pinned Chromium tarball (or re-extract a clean "
+                  "source tree), remove .riarc-patches.json, and re-run."
+              )
+          print(f"Verified {len(expected)} applied patch hash(es) match {patch_dir}")
+          PY
+          fi
           echo "src_dir=$src_dir" >> "$GITHUB_OUTPUT"
 
       - name: Build Chromium engine
