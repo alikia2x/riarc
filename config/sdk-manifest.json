@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "chromiumVersion": "159.0.8154.113",
+  "chromiumCommit": "d5259508ce2741a8a95a777bc5322901f84ffbf2",
+  "targetArch": "arm64",
+  "minMacOSVersion": "14.0",
+  "engineMinSystemVersion": "13.0",
+  "isOfficialBuild": false,
+  "sdkDigest": "267616deb8e7c31cb1febcb15d034f42c428b9ad50618a6379ece9e5bc66252f",
+  "sdkShortId": "267616deb8e7",
+  "inputs": {
+    "riarcHeaderSha256": "08b72f4750bfd59239cf988d448a9005f5573485e8a97172d9096104dd090d96",
+    "sdkChromiumSha256": "61721dd2e6a9d627b6c14b0788ab2c42c3c3894336c9f7b6d1ce54489a72c672",
+    "patchesSha256": "0119581d36cdeedb50462b8522a0a75a5b0b8ee934935e9f9c1b7faa758368b0",
+    "engineConfigSha256": "5664fbac29726647c9aa54428717ecb3d258c746f696af6b50e54d78b6767d78",
+    "sdkFileCount": 25,
+    "patchCount": 14
+  },
+  "build": {
+    "symbolsStripped": true,
+    "stripMode": "local-and-debug",
+    "localOsoRemoved": true,
+    "signing": "ad-hoc",
+    "codesignIdentity": null
+  },
+  "archive": {
+    "format": "tar.zst",
+    "filename": "riarc-chromium-sdk-159.0.8154.113-macos-arm64-267616deb8e7.tar.zst",
+    "releaseTag": "sdk-159.0.8154.113-267616deb8e7",
+    "urlTemplate": "https://github.com/alikia2x/riarc/releases/download/{releaseTag}/{filename}",
+    "url": null,
+    "sha256": null,
+    "sizeBytes": null,
+    "uncompressedSizeBytes": null
+  }
+}

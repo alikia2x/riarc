@@ -72,7 +72,10 @@ if [[ -z "$chromium_bin" || ! -x "$chromium_bin" ]]; then
 	echo "  $repo/build/Riarc.app/Contents/MacOS/RiArc" >&2
 	echo "  $repo/engine/current/src/out/Riarc/Chromium.app" >&2
 	echo "" >&2
-	echo "Build the engine and package the bundle:" >&2
+	echo "Download the prebuilt SDK:" >&2
+	echo "  make fetch-sdk" >&2
+	echo "" >&2
+	echo "Or build the engine and package the bundle:" >&2
 	echo "  make sdk" >&2
 	echo "" >&2
 	echo "Or configure an existing host:" >&2

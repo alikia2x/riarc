@@ -78,22 +78,50 @@ esac
 swift_target="${target_arch}-apple-macos${deployment_target}"
 
 framework_dir=""
+discovered_app=""
 if [[ "$target_mode" == "all" || "$target_mode" == "app" ]]; then
-	framework_dir="$repo/engine/current/src/out/Riarc/Chromium.app/Contents/Frameworks"
+	explicit_engine=0
 	if [[ -n "${RIARC_FRAMEWORK_DIR:-}" ]]; then
 		framework_dir="$RIARC_FRAMEWORK_DIR"
+		explicit_engine=1
 	elif [[ -n "${RIARC_ENGINE_OUT:-}" ]]; then
 		framework_dir="$RIARC_ENGINE_OUT/Chromium.app/Contents/Frameworks"
-	elif [[ ! -d "$framework_dir/Chromium Framework.framework" && -d "$repo/build/Riarc.app/Contents/Frameworks/Chromium Framework.framework" ]]; then
-		framework_dir="$repo/build/Riarc.app/Contents/Frameworks"
+		discovered_app="$RIARC_ENGINE_OUT/Chromium.app"
+		explicit_engine=1
+	elif [[ -n "${RIARC_CHROMIUM_APP:-}" ]]; then
+		framework_dir="$RIARC_CHROMIUM_APP/Contents/Frameworks"
+		discovered_app="$RIARC_CHROMIUM_APP"
+		explicit_engine=1
+	else
+		for candidate_app in \
+			"$repo/engine/current/src/out/Riarc/Chromium.app" \
+			"$repo/build/Chromium.app" \
+			"$repo/build/Riarc.app"; do
+			if [[ -d "$candidate_app/Contents/Frameworks/Chromium Framework.framework" ]]; then
+				framework_dir="$candidate_app/Contents/Frameworks"
+				discovered_app="$candidate_app"
+				break
+			fi
+		done
+		if [[ -z "$framework_dir" ]]; then
+			framework_dir="$repo/engine/current/src/out/Riarc/Chromium.app/Contents/Frameworks"
+		fi
 	fi
 	if [[ ! -d "$framework_dir/Chromium Framework.framework" ]]; then
-		if [[ "$target_mode" == "app" ]]; then
+		if [[ "$target_mode" == "app" || "$explicit_engine" == "1" ]]; then
 			echo "Chromium Framework not found at $framework_dir" >&2
+			echo "Run 'make fetch-sdk' to install the prebuilt SDK into build/Chromium.app," >&2
+			echo "'make sdk' to build from source, or set RIARC_CHROMIUM_APP / RIARC_FRAMEWORK_DIR." >&2
 			exit 1
 		fi
-		echo "warning: Chromium Framework not found at $framework_dir; skipping build/RiArc" >&2
+		echo "warning: Chromium Framework not found at $framework_dir (also checked build/Chromium.app and build/Riarc.app); skipping build/RiArc" >&2
 		framework_dir=""
+		discovered_app=""
+	elif [[ -n "$discovered_app" && "${RIARC_SKIP_SDK_COMPAT_CHECK:-0}" != "1" && -f "$repo/scripts/sdk_manifest.py" ]]; then
+		trimmed_app="${discovered_app%/}"
+		if [[ -f "$(dirname "$trimmed_app")/.$(basename "$trimmed_app").riarc-sdk.json" ]]; then
+			python3 "$repo/scripts/sdk_manifest.py" --repo "$repo" verify-installed --app "$trimmed_app" --quiet
+		fi
 	fi
 fi
 

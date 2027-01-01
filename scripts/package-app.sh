@@ -998,10 +998,15 @@ if [[ -z "$engine" ]]; then
 fi
 [[ -n "$engine" && -d "$engine" ]] || {
 	echo "Engine application bundle not found." >&2
-	echo "Pass --engine or set RIARC_CHROMIUM_APP." >&2
+	echo "Run 'make fetch-sdk' to download the prebuilt SDK into build/Chromium.app," >&2
+	echo "run 'make sdk' to build from source, or pass --engine / set RIARC_CHROMIUM_APP." >&2
 	exit 2
 }
 engine="$(cd "$engine" && pwd)"
+
+if [[ "${RIARC_SKIP_SDK_COMPAT_CHECK:-0}" != "1" && -f "$repo/scripts/sdk_manifest.py" && -f "$(dirname "$engine")/.$(basename "$engine").riarc-sdk.json" ]]; then
+	python3 "$repo/scripts/sdk_manifest.py" --repo "$repo" verify-installed --app "$engine" --quiet
+fi
 
 if [[ -n "$icon" && ! -f "$icon" ]]; then
 	echo "Icon not found: $icon" >&2

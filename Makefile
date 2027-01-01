@@ -4,7 +4,7 @@
 CLANG_FORMAT ?= clang-format
 PYTHON ?= python3
 
-.PHONY: all help format format-check lang-check boundary-check test lint archive-arc sdk client package sample smoke run parity-doctor parity-oracle parity-run
+.PHONY: all help format format-check lang-check boundary-check test lint archive-arc sdk fetch-sdk verify-sdk package-sdk sdk-digest client package sample smoke run parity-doctor parity-oracle parity-run
 
 all: help
 
@@ -50,6 +50,22 @@ boundary-check:
 ## sdk: Build the engine, apply reviewed patches, and package build/Riarc.app
 sdk:
 	@./scripts/build-sdk.sh --engine-only
+
+## fetch-sdk: Download, verify SHA-256, and install the prebuilt Chromium.app SDK
+fetch-sdk:
+	@./scripts/fetch-sdk.sh
+
+## verify-sdk: Verify installed build/Chromium.app against config/sdk-manifest.json
+verify-sdk:
+	@./scripts/fetch-sdk.sh --verify-only
+
+## package-sdk: Strip, verify, archive, and emit manifest for the built Chromium.app SDK
+package-sdk:
+	@./scripts/package-sdk.sh
+
+## sdk-digest: Print the computed SDK compatibility digest for the current repo state
+sdk-digest:
+	@$(PYTHON) scripts/sdk_manifest.py digest
 
 ## package: Repackage the built engine as build/Riarc.app without rebuilding
 package:
