@@ -232,6 +232,10 @@ class SDKManifestTests(unittest.TestCase):
     def test_committed_repo_manifest_matches_current_inputs(self):
         manifest_path = REPO / "config/sdk-manifest.json"
         self.assertTrue(manifest_path.is_file(), "config/sdk-manifest.json must be committed")
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["archive"]["format"], "tar.gz")
+        self.assertTrue(data["archive"]["filename"].endswith(".tar.gz"))
+        self.assertEqual(data["isOfficialBuild"], False)
         proc = subprocess.run(
             [sys.executable, str(SCRIPTS / "sdk_manifest.py"), "verify", "--manifest", str(manifest_path)],
             capture_output=True,
@@ -348,8 +352,6 @@ class PackageFetchAndDiscoveryTests(unittest.TestCase):
                     str(chromium_src),
                     "--output-dir",
                     str(dist_dir),
-                    "--format",
-                    "tar.gz",
                     "--write-config",
                 ],
                 capture_output=True,
@@ -362,6 +364,8 @@ class PackageFetchAndDiscoveryTests(unittest.TestCase):
 
             manifest_path = dist_dir / "sdk-manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["archive"]["format"], "tar.gz")
+            self.assertTrue(manifest["archive"]["filename"].endswith(".tar.gz"))
             archive_path = dist_dir / manifest["archive"]["filename"]
             sha_file = dist_dir / f"{manifest['archive']['filename']}.sha256"
             self.assertTrue(archive_path.is_file())

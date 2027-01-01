@@ -1,6 +1,9 @@
 target_cpu = "arm64"
 is_official_build = false
 generate_about_credits = true
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+enable_platform_hevc = true
 is_debug = false
 is_component_build = false
 dcheck_always_on = false

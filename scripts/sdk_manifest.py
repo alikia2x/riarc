@@ -25,7 +25,7 @@ from typing import Any, Mapping, Sequence
 
 SCHEMA_VERSION = 1
 DEFAULT_MIN_MACOS = "14.0"
-DEFAULT_ARCHIVE_FORMAT = "tar.zst"
+DEFAULT_ARCHIVE_FORMAT = "tar.gz"
 DEFAULT_URL_TEMPLATE = "https://github.com/alikia2x/riarc/releases/download/{releaseTag}/{filename}"
 DEFAULT_SOURCE_DATE_EPOCH = 1704067200  # 2024-01-01T00:00:00Z
 MACHO_MAGICS = {

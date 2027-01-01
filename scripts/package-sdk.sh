@@ -8,7 +8,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 engine="${RIARC_CHROMIUM_APP:-}"
 output_dir="${RIARC_SDK_OUTPUT_DIR:-$repo/build/sdk-dist}"
-format="${RIARC_SDK_FORMAT:-tar.zst}"
+format="${RIARC_SDK_FORMAT:-tar.gz}"
 compression_level="${RIARC_SDK_COMPRESSION_LEVEL:-}"
 default_url_template='https://github.com/alikia2x/riarc/releases/download/{releaseTag}/{filename}'
 url_template="${RIARC_SDK_URL_TEMPLATE:-$default_url_template}"
@@ -35,7 +35,7 @@ Options:
   --output-dir DIR          Output directory for archive, .sha256, and
                             sdk-manifest.json (default: build/sdk-dist)
   --version VERSION         Expected Chromium version (default: config/chromium-versions.json)
-  --format tar.zst|tar.gz   Archive compression format (default: tar.zst)
+  --format tar.gz|tar.zst   Archive compression format (default: tar.gz)
   --compression-level N     Optional zstd (1-19) or gzip (1-9) compression level
   --url-template TEMPLATE   Release URL template with {releaseTag}, {filename},
                             {chromiumVersion}, {targetArch}, {sdkShortId}
@@ -56,7 +56,7 @@ Options:
 Environment variables:
   RIARC_CHROMIUM_APP          Default source Chromium.app path
   RIARC_SDK_OUTPUT_DIR        Default output directory
-  RIARC_SDK_FORMAT            Default archive format (tar.zst or tar.gz)
+  RIARC_SDK_FORMAT            Default archive format (tar.gz or tar.zst)
   RIARC_SDK_COMPRESSION_LEVEL Default compression level
   RIARC_SDK_URL_TEMPLATE      Default URL template
   RIARC_SDK_URL               Default explicit download URL
